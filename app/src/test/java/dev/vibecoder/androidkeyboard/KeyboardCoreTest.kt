@@ -1,0 +1,185 @@
+package dev.vibecoder.androidkeyboard
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class KeyboardCoreTest {
+
+    @Test
+    fun defaultsToEnglishLowercaseLetters() {
+        val state = KeyboardState()
+        assertEquals(Language.EN, state.language)
+        assertEquals(ShiftState.LOWER, state.shiftState)
+        assertEquals(KeyboardPage.LETTERS, state.page)
+        assertEquals(EnterAction.NEWLINE, state.enterAction)
+    }
+
+    @Test
+    fun shiftSingleTapOneShotAndDoubleTapCapsLock() {
+        var now = 1_000L
+        val state = KeyboardState(clockMs = { now })
+
+        // First tap -> SHIFTED
+        state.onShiftPressed()
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+
+        // Character commit clears one-shot SHIFTED
+        state.onCharacterCommitted()
+        assertEquals(ShiftState.LOWER, state.shiftState)
+
+        // Double tap within 300ms -> CAPS_LOCK
+        now = 2_000L
+        state.onShiftPressed()
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+        now = 2_200L
+        state.onShiftPressed()
+        assertEquals(ShiftState.CAPS_LOCK, state.shiftState)
+
+        // Character commit preserves CAPS_LOCK
+        state.onCharacterCommitted()
+        assertEquals(ShiftState.CAPS_LOCK, state.shiftState)
+
+        // Next tap clears CAPS_LOCK
+        now = 2_500L
+        state.onShiftPressed()
+        assertEquals(ShiftState.LOWER, state.shiftState)
+
+        // Slow second tap (>300ms) cancels SHIFTED instead of locking Caps
+        now = 5_000L
+        state.onShiftPressed()
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+        now = 5_450L
+        state.onShiftPressed()
+        assertEquals(ShiftState.LOWER, state.shiftState)
+    }
+
+    @Test
+    fun languageToggleSwitchesBetweenEnglishAndRussianAndResetsPage() {
+        val state = KeyboardState()
+        state.onSwitchPage(KeyboardPage.SYMBOLS_1)
+        state.onToggleLanguage()
+        assertEquals(Language.RU, state.language)
+        assertEquals(KeyboardPage.LETTERS, state.page)
+
+        state.onToggleLanguage()
+        assertEquals(Language.EN, state.language)
+    }
+
+    @Test
+    fun startInputSwitchesToNumpadForNumericFieldsAndResolvesEnterAction() {
+        val state = KeyboardState()
+        state.onStartInput(
+            inputType = KeyboardState.TYPE_CLASS_NUMBER,
+            imeOptions = KeyboardState.IME_ACTION_DONE,
+        )
+        assertEquals(KeyboardPage.NUMPAD, state.page)
+        assertEquals(EnterAction.DONE, state.enterAction)
+
+        state.onStartInput(
+            inputType = KeyboardState.TYPE_CLASS_TEXT,
+            imeOptions = KeyboardState.IME_ACTION_SEARCH,
+        )
+        assertEquals(KeyboardPage.LETTERS, state.page)
+        assertEquals(EnterAction.SEARCH, state.enterAction)
+
+        // Multiline text fields force NEWLINE even if imeOptions requests SEND
+        state.onStartInput(
+            inputType = KeyboardState.TYPE_CLASS_TEXT or KeyboardState.TYPE_TEXT_FLAG_MULTI_LINE,
+            imeOptions = KeyboardState.IME_ACTION_SEND,
+        )
+        assertEquals(EnterAction.NEWLINE, state.enterAction)
+    }
+
+    @Test
+    fun englishAndRussianLayoutsMatchExpectedKeyCountsAndCurrencySwap() {
+        val enRows = Layouts.buildRows(Language.EN, KeyboardPage.LETTERS, ShiftState.LOWER)
+        assertEquals(listOf(10, 10, 9, 9, 6), enRows.map { it.keys.size })
+        assertEquals("English", enRows[4].keys[3].label)
+        assertEquals("$", enRows[2].keys[2].hint) // 'd' key
+
+        val ruRows = Layouts.buildRows(Language.RU, KeyboardPage.LETTERS, ShiftState.LOWER)
+        assertEquals(listOf(10, 11, 11, 11, 6), ruRows.map { it.keys.size })
+        assertEquals("Русский", ruRows[4].keys[3].label)
+        assertEquals("ё", ruRows[1].keys[4].hint) // 'е' key
+        assertEquals("₽", ruRows[2].keys[2].hint) // 'в' key
+        assertEquals("ъ", ruRows[3].keys[7].hint) // 'ь' key
+
+        // Uppercase Russian uppercases 'ё' and 'ъ' hints too
+        val ruUpper = Layouts.buildRows(Language.RU, KeyboardPage.LETTERS, ShiftState.SHIFTED)
+        assertEquals("Е", ruUpper[1].keys[4].label)
+        assertEquals("Ё", ruUpper[1].keys[4].hint)
+        assertEquals("Ъ", ruUpper[3].keys[7].hint)
+
+        // EN and RU letters share identical typography scale (lowercase 27.5dp, uppercase 26.0dp)
+        assertEquals(Theme.TEXT_LETTER_LOWER_DP, enRows[1].keys[0].textSizeDp)
+        assertEquals(Theme.TEXT_LETTER_LOWER_DP, ruRows[1].keys[0].textSizeDp)
+        assertEquals(Theme.TEXT_LETTER_UPPER_DP, ruUpper[1].keys[0].textSizeDp)
+
+        // Symbols Page 1 swaps $ and ₽ by language
+        val enSym1 = Layouts.buildRows(Language.EN, KeyboardPage.SYMBOLS_1, ShiftState.LOWER)
+        val ruSym1 = Layouts.buildRows(Language.RU, KeyboardPage.SYMBOLS_1, ShiftState.LOWER)
+        assertEquals("$", enSym1[2].keys[2].label)
+        assertEquals("₽", enSym1[2].keys[2].hint)
+        assertEquals("₽", ruSym1[2].keys[2].label)
+        assertEquals("$", ruSym1[2].keys[2].hint)
+
+        // Symbols Page 2 & Numpad row shapes
+        val enSym2 = Layouts.buildRows(Language.EN, KeyboardPage.SYMBOLS_2, ShiftState.LOWER)
+        assertEquals(listOf(10, 10, 10, 10, 6), enSym2.map { it.keys.size })
+        val numpad = Layouts.buildRows(Language.EN, KeyboardPage.NUMPAD, ShiftState.LOWER)
+        assertEquals(listOf(8, 5, 5, 5, 7), numpad.map { it.keys.size })
+
+        // Period 2x8 popup
+        assertEquals(2, Layouts.periodPopup.rows.size)
+        assertEquals(8, Layouts.periodPopup.rows[0].size)
+        assertEquals(8, Layouts.periodPopup.rows[1].size)
+        assertEquals(",", Layouts.periodPopup.charAt(Layouts.periodPopup.defaultRow, Layouts.periodPopup.defaultCol))
+
+        // Functional key styles across letter and numpad pages
+        assertEquals(KeyStyle.DIGIT, enRows[0].keys[0].style)
+        assertEquals(KeyStyle.CHARACTER, enRows[1].keys[0].style)
+        assertEquals(KeyStyle.MODIFIER, enRows[3].keys[0].style) // Shift
+        assertEquals(KeyStyle.MODIFIER, enRows[3].keys[8].style) // Backspace
+        assertEquals(KeyStyle.MODIFIER, enRows[4].keys[0].style) // #1?
+        assertEquals(KeyStyle.MODIFIER, enRows[4].keys[1].style) // Globe
+        assertEquals(KeyStyle.PUNCTUATION, enRows[4].keys[2].style) // ,
+        assertEquals(KeyStyle.SPACE, enRows[4].keys[3].style) // Space bar
+        assertEquals(KeyStyle.PUNCTUATION, enRows[4].keys[4].style) // .
+        assertEquals(KeyStyle.ENTER, enRows[4].keys[5].style) // Enter
+        assertEquals(KeyStyle.DIGIT, numpad[0].keys[0].style)
+        assertEquals(KeyStyle.PUNCTUATION, numpad[1].keys[0].style) // +
+        assertEquals(KeyStyle.CHARACTER, numpad[1].keys[1].style) // 1
+        assertEquals(KeyStyle.MODIFIER, numpad[2].keys[4].style) // Numpad space
+    }
+
+    @Test
+    fun layoutEngineHasZeroDeadZonesAcrossFullKeyboardCanvas() {
+        val density = 2.625f
+        val widthPx = 1080f
+        val heightPx = Theme.TOTAL_HEIGHT_DP * density
+
+        for (lang in Language.entries) {
+            for (page in KeyboardPage.entries) {
+                val keys = LayoutEngine.computeKeys(
+                    rows = Layouts.buildRows(lang, page, ShiftState.LOWER),
+                    totalWidthPx = widthPx,
+                    density = density,
+                )
+                assertTrue(keys.isNotEmpty())
+                // Sample a dense grid across the full keyboard area (including all gaps & margins)
+                var x = 0f
+                while (x <= widthPx) {
+                    var y = 0f
+                    while (y <= heightPx - 1f) {
+                        val hit = LayoutEngine.findKeyAt(keys, x, y)
+                        assertNotNull("Dead zone at ($x, $y) for $lang/$page", hit)
+                        y += 11f
+                    }
+                    x += 13f
+                }
+            }
+        }
+    }
+}
