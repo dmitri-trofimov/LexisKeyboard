@@ -1,7 +1,9 @@
 package dev.vibecoder.lexiskeyboard
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -229,9 +231,10 @@ class KeyboardCoreTest {
     }
 
     @Test
-    fun layoutEngineHasZeroDeadZonesAcrossFullKeyboardCanvas() {
+    fun layoutEngineIsolatesTopBarAndHasZeroDeadZonesAcrossFiveKeyRows() {
         val density = 2.625f
         val widthPx = 1080f
+        val topBarPx = Theme.TOP_BAR_HEIGHT_DP * density
         val heightPx = Theme.TOTAL_HEIGHT_DP * density
 
         for (lang in Language.entries) {
@@ -242,10 +245,19 @@ class KeyboardCoreTest {
                     density = density,
                 )
                 assertTrue(keys.isNotEmpty())
-                // Sample a dense grid across the full keyboard area (including all gaps & margins)
                 var x = 0f
                 while (x <= widthPx) {
-                    var y = 0f
+                    // Top bar area never leaks touches into the digit row below
+                    var barY = 0f
+                    while (barY < topBarPx - 0.5f) {
+                        assertNull(
+                            "Top bar leaked into key at ($x, $barY) for $lang/$page",
+                            LayoutEngine.findKeyAt(keys, x, barY),
+                        )
+                        barY += 11f
+                    }
+                    // Every coordinate across the 5-row keypad area maps to a key with zero dead zones
+                    var y = topBarPx + 0.5f
                     while (y <= heightPx - 1f) {
                         val hit = LayoutEngine.findKeyAt(keys, x, y)
                         assertNotNull("Dead zone at ($x, $y) for $lang/$page", hit)
@@ -256,4 +268,38 @@ class KeyboardCoreTest {
             }
         }
     }
+
+    @Test
+    fun clipboardAndVoicePanelsAreMutuallyExclusiveAndResetOnStartInput() {
+        val state = KeyboardState()
+        assertFalse(state.clipboardPanelVisible)
+        assertFalse(state.voiceUiState.visible)
+
+        state.toggleClipboardPanel()
+        assertTrue(state.clipboardPanelVisible)
+
+        // Entering voice dictation closes clipboard history panel
+        state.updateVoiceUiState(visible = true, phase = VoicePhase.CONNECTING)
+        assertFalse(state.clipboardPanelVisible)
+        assertTrue(state.voiceUiState.visible)
+
+        // Opening clipboard history closes voice panel
+        state.toggleClipboardPanel()
+        assertTrue(state.clipboardPanelVisible)
+        assertFalse(state.voiceUiState.visible)
+
+        // Switching input field closes any open overlay panel
+        state.onStartInput(
+            inputType = KeyboardState.TYPE_CLASS_TEXT,
+            imeOptions = KeyboardState.IME_ACTION_NONE_FALLBACK,
+        )
+        assertFalse(state.clipboardPanelVisible)
+        assertFalse(state.voiceUiState.visible)
+
+        assertEquals("Paste", Language.EN.pasteLabel)
+        assertEquals("Вставить", Language.RU.pasteLabel)
+    }
 }
+
+private val KeyboardState.Companion.IME_ACTION_NONE_FALLBACK: Int
+    get() = 0

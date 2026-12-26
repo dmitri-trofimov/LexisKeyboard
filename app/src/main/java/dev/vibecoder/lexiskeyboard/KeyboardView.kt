@@ -9,10 +9,15 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.text.TextPaint
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.animation.LinearInterpolator
+import androidx.core.graphics.withClip
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -21,6 +26,7 @@ import kotlin.math.sin
 class KeyboardView(
     context: Context,
     private val state: KeyboardState,
+    private val clipboardController: ClipboardController,
     private val listener: Listener,
 ) : View(context) {
 
@@ -32,6 +38,19 @@ class KeyboardView(
         fun onVoiceMicTapped()
         fun onVoiceCloseTapped()
         fun onVoiceEnterTapped()
+        fun onOpenSettings()
+        fun onQuickPasteTapped()
+        fun onToggleClipboardPanel()
+        fun onClipboardEntryTapped(entry: ClipboardEntry)
+        fun onClipboardEntryDeleted(entryId: Long)
+        fun onClipboardClearAll()
+    }
+
+    private enum class TopBarTarget {
+        SETTINGS,
+        QUICK_PASTE,
+        CLIPBOARD_HISTORY,
+        MIC,
     }
 
     private enum class VoiceTarget {
@@ -41,10 +60,18 @@ class KeyboardView(
         ENTER,
     }
 
+    private enum class ClipboardPanelTarget {
+        CLOSE,
+        CLEAR_ALL,
+        CARD,
+        CARD_DELETE,
+    }
+
     private val density: Float
         get() = resources.displayMetrics.density
     private val cornerRadiusPx: Float
         get() = Theme.KEY_CORNER_RADIUS_DP * density
+    private val touchSlopPx: Float = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val popupOverlay = KeyPopupOverlay(context)
 
     private var placedKeys: List<PlacedKey> = emptyList()
@@ -52,6 +79,27 @@ class KeyboardView(
     private var activeKey: PlacedKey? = null
     private var activeActionConsumedOnDown: Boolean = false
     private var inLongPressPicker: Boolean = false
+
+    private var inTopBarGesture: Boolean = false
+    private var activeTopBarTarget: TopBarTarget? = null
+    private val topBarSettingsRect = RectF()
+    private val topBarPasteRect = RectF()
+    private val topBarClipboardRect = RectF()
+    private val topBarMicRect = RectF()
+    private var topBarPasteVisible: Boolean = false
+    private var topBarPasteIconOnly: Boolean = false
+
+    private var inClipboardPanelGesture: Boolean = false
+    private var activeClipboardTarget: ClipboardPanelTarget? = null
+    private var activeClipboardCardIndex: Int = -1
+    private var isScrollingClipboard: Boolean = false
+    private var clipboardTouchDownY: Float = 0f
+    private var clipboardLastMoveY: Float = 0f
+    private var clipboardScrollY: Float = 0f
+    private val clipboardCloseRect = RectF()
+    private val clipboardClearRect = RectF()
+    private var clipboardListTop: Float = 0f
+    private var clipboardListBottom: Float = 0f
 
     private var activeVoiceTarget: VoiceTarget? = null
     private var smoothedVoiceAmp: Float = 0f
@@ -65,9 +113,18 @@ class KeyboardView(
     private var voiceMicRadius: Float = 0f
 
     private val keyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val pillBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Theme.POPUP_SELECTED_BG
+    }
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Theme.TEXT_PRIMARY
         textAlign = Paint.Align.CENTER
+        typeface = Typeface.SANS_SERIF
+    }
+    private val leftTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Theme.TEXT_PRIMARY
+        textAlign = Paint.Align.LEFT
         typeface = Typeface.SANS_SERIF
     }
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -123,6 +180,7 @@ class KeyboardView(
     private val backspaceRepeatRunnable = object : Runnable {
         override fun run() {
             val isKeyBackspace = !state.voiceUiState.visible &&
+                !state.clipboardPanelVisible &&
                 activeKey?.spec?.action == KeyAction.Backspace
             val isVoiceBackspace = state.voiceUiState.visible &&
                 activeVoiceTarget == VoiceTarget.BACKSPACE
@@ -139,11 +197,25 @@ class KeyboardView(
 
     fun refreshLayout() {
         val w = width.toFloat()
+        val h = height.toFloat()
         if (w > 0f) {
             placedKeys = LayoutEngine.computeKeys(state.currentRows(), w, density)
-            computeVoicePanelBounds(w, height.toFloat())
+            computeTopBarBounds(w)
+            computeClipboardPanelBounds(w, h)
+            computeVoicePanelBounds(w, h)
+        }
+        if (!state.clipboardPanelVisible) {
+            clipboardScrollY = 0f
         }
         syncVoiceAnimator()
+        invalidate()
+    }
+
+    fun onClipboardStateChanged() {
+        if (width > 0) {
+            computeTopBarBounds(width.toFloat())
+            computeClipboardPanelBounds(width.toFloat(), height.toFloat())
+        }
         invalidate()
     }
 
@@ -158,6 +230,12 @@ class KeyboardView(
         activePointerId = MotionEvent.INVALID_POINTER_ID
         activeKey = null
         activeVoiceTarget = null
+        inTopBarGesture = false
+        activeTopBarTarget = null
+        inClipboardPanelGesture = false
+        activeClipboardTarget = null
+        activeClipboardCardIndex = -1
+        isScrollingClipboard = false
         activeActionConsumedOnDown = false
         inLongPressPicker = false
         syncVoiceAnimator()
@@ -173,8 +251,12 @@ class KeyboardView(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w > 0) {
-            placedKeys = LayoutEngine.computeKeys(state.currentRows(), w.toFloat(), density)
-            computeVoicePanelBounds(w.toFloat(), h.toFloat())
+            val wf = w.toFloat()
+            val hf = h.toFloat()
+            placedKeys = LayoutEngine.computeKeys(state.currentRows(), wf, density)
+            computeTopBarBounds(wf)
+            computeClipboardPanelBounds(wf, hf)
+            computeVoicePanelBounds(wf, hf)
         }
     }
 
@@ -204,6 +286,20 @@ class KeyboardView(
             return
         }
 
+        if (width > 0) {
+            computeTopBarBounds(width.toFloat())
+        }
+        drawTopBar(canvas)
+
+        if (state.clipboardPanelVisible) {
+            drawClipboardPanel(canvas)
+            return
+        }
+
+        drawKeypad(canvas)
+    }
+
+    private fun drawKeypad(canvas: Canvas) {
         val d = density
         val radius = cornerRadiusPx
         hintPaint.textSize = Theme.TEXT_HINT_DP * d
@@ -258,10 +354,392 @@ class KeyboardView(
         }
     }
 
+    private fun computeTopBarBounds(w: Float) {
+        val d = density
+        val barH = Theme.TOP_BAR_HEIGHT_DP * d
+        val slotW = Theme.TOP_BAR_SLOT_WIDTH_DP * d
+        val sidePad = 2f * d
+
+        topBarSettingsRect.set(0f, 0f, sidePad + slotW, barH)
+
+        if (state.isVoiceInputAvailable) {
+            topBarMicRect.set(w - sidePad - slotW, 0f, w, barH)
+            topBarClipboardRect.set(topBarMicRect.left - slotW, 0f, topBarMicRect.left, barH)
+        } else {
+            topBarMicRect.setEmpty()
+            topBarClipboardRect.set(w - sidePad - slotW, 0f, w, barH)
+        }
+
+        val showPaste = !state.clipboardPanelVisible && clipboardController.isQuickPasteVisible()
+        topBarPasteVisible = showPaste
+        if (!showPaste) {
+            topBarPasteRect.setEmpty()
+            topBarPasteIconOnly = false
+            return
+        }
+
+        val stripLeft = topBarSettingsRect.right + 4f * d
+        val stripRight = topBarClipboardRect.left - 4f * d
+        val availW = (stripRight - stripLeft).coerceAtLeast(0f)
+
+        val label = state.language.pasteLabel
+        leftTextPaint.textSize = Theme.TEXT_TOP_BAR_CHIP_DP * d
+        val textW = leftTextPaint.measureText(label)
+        val iconSpan = 13.5f * d
+        val iconGap = 5.5f * d
+        val hPad = 12.5f * d
+        val fullPillW = hPad * 2f + iconSpan + iconGap + textW
+
+        val iconOnly = fullPillW > availW
+        val pillW = if (iconOnly) (38f * d).coerceAtMost(availW) else fullPillW
+        val pillH = Theme.TOP_BAR_PILL_HEIGHT_DP * d
+        val maxLeft = (stripRight - pillW).coerceAtLeast(stripLeft)
+        val pillLeft = (w * 0.5f - pillW * 0.5f).coerceIn(stripLeft, maxLeft)
+        val pillTop = (barH - pillH) * 0.5f
+
+        topBarPasteRect.set(pillLeft, pillTop, pillLeft + pillW, pillTop + pillH)
+        topBarPasteIconOnly = iconOnly
+    }
+
+    private fun drawTopBar(canvas: Canvas) {
+        val d = density
+        val barH = Theme.TOP_BAR_HEIGHT_DP * d
+        val cy = barH * 0.52f
+        val hitHighlightR = 17f * d
+
+        // Left: Settings gear icon
+        val settingsCx = topBarSettingsRect.centerX()
+        if (activeTopBarTarget == TopBarTarget.SETTINGS) {
+            keyPaint.color = Theme.KEY_MOD_BG
+            canvas.drawCircle(settingsCx, cy, hitHighlightR, keyPaint)
+        }
+        drawSettingsGearIcon(canvas, settingsCx, cy, Theme.TEXT_MOD)
+
+        // Center: Dynamic compact Paste pill
+        if (topBarPasteVisible && !topBarPasteRect.isEmpty) {
+            val pillRadius = topBarPasteRect.height() * 0.5f
+            val pastePressed = activeTopBarTarget == TopBarTarget.QUICK_PASTE
+            keyPaint.color = if (pastePressed) Theme.KEY_SPACE_PRESSED_BG else Theme.KEY_SPACE_BG
+            canvas.drawRoundRect(topBarPasteRect, pillRadius, pillRadius, keyPaint)
+
+            pillBorderPaint.strokeWidth = 1f * d
+            canvas.drawRoundRect(topBarPasteRect, pillRadius, pillRadius, pillBorderPaint)
+
+            val pillCy = topBarPasteRect.centerY()
+            if (topBarPasteIconOnly) {
+                drawClipboardIcon(
+                    canvas = canvas,
+                    cx = topBarPasteRect.centerX(),
+                    cy = pillCy,
+                    scale = 0.86f,
+                    color = Theme.TEXT_SPACE,
+                )
+            } else {
+                val label = state.language.pasteLabel
+                leftTextPaint.color = Theme.TEXT_SPACE
+                leftTextPaint.textSize = Theme.TEXT_TOP_BAR_CHIP_DP * d
+                val iconCx = topBarPasteRect.left + 12.5f * d + 6.5f * d
+                drawClipboardIcon(
+                    canvas = canvas,
+                    cx = iconCx,
+                    cy = pillCy,
+                    scale = 0.82f,
+                    color = Theme.TEXT_SPACE,
+                )
+                val fm = leftTextPaint.fontMetrics
+                val baseline = pillCy - (fm.ascent + fm.descent) * 0.5f
+                val textX = topBarPasteRect.left + 12.5f * d + 13.5f * d + 5.5f * d
+                canvas.drawText(label, textX, baseline, leftTextPaint)
+            }
+        }
+
+        // Right 1: Clipboard History toggle icon
+        val clipCx = topBarClipboardRect.centerX()
+        val clipPressed = activeTopBarTarget == TopBarTarget.CLIPBOARD_HISTORY
+        if (state.clipboardPanelVisible || clipPressed) {
+            keyPaint.color = if (state.clipboardPanelVisible) {
+                if (clipPressed) Theme.KEY_SPACE_PRESSED_BG else Theme.KEY_SPACE_BG
+            } else {
+                Theme.KEY_MOD_BG
+            }
+            canvas.drawCircle(clipCx, cy, hitHighlightR, keyPaint)
+        }
+        val clipIconColor = if (state.clipboardPanelVisible) Theme.TEXT_SPACE else Theme.TEXT_MOD
+        drawClipboardIcon(canvas, clipCx, cy, scale = 0.96f, color = clipIconColor)
+
+        // Right 2: Microphone icon (when voice input is available)
+        if (!topBarMicRect.isEmpty) {
+            val micCx = topBarMicRect.centerX()
+            if (activeTopBarTarget == TopBarTarget.MIC) {
+                keyPaint.color = Theme.KEY_MOD_BG
+                canvas.drawCircle(micCx, cy, hitHighlightR, keyPaint)
+            }
+            drawMicrophoneIcon(
+                canvas = canvas,
+                cx = micCx,
+                cy = cy,
+                scale = 1.12f,
+                color = Theme.TEXT_MOD,
+            )
+        }
+    }
+
+    private fun computeClipboardPanelBounds(w: Float, h: Float) {
+        val d = density
+        val side = 8f * d
+        val bottomY = h - Theme.PADDING_BOTTOM_DP * d
+        val barH = 44f * d
+        val barTopY = bottomY - barH
+
+        clipboardCloseRect.set(side, barTopY, side + 68f * d, bottomY)
+
+        labelPaint.textSize = 14.2f * d
+        val clearTextW = labelPaint.measureText(state.language.clearLabel)
+        val clearW = (clearTextW + 30f * d).coerceAtLeast(88f * d)
+        clipboardClearRect.set(w - side - clearW, barTopY, w - side, bottomY)
+
+        clipboardListTop = Theme.TOP_BAR_HEIGHT_DP * d + 4f * d
+        clipboardListBottom = (barTopY - 8f * d).coerceAtLeast(clipboardListTop + 1f)
+    }
+
+    private fun maxClipboardScrollPx(entryCount: Int): Float {
+        if (entryCount <= 0) return 0f
+        val d = density
+        val cardH = CLIPBOARD_CARD_HEIGHT_DP * d
+        val cardGap = CLIPBOARD_CARD_GAP_DP * d
+        val contentH = entryCount * cardH + (entryCount - 1).coerceAtLeast(0) * cardGap
+        val viewportH = (clipboardListBottom - clipboardListTop).coerceAtLeast(1f)
+        return (contentH - viewportH).coerceAtLeast(0f)
+    }
+
+    private fun drawClipboardPanel(canvas: Canvas) {
+        val d = density
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (clipboardListBottom <= clipboardListTop && w > 0f) {
+            computeClipboardPanelBounds(w, h)
+        }
+
+        val entries = clipboardController.entries
+        val maxScroll = maxClipboardScrollPx(entries.size)
+        clipboardScrollY = clipboardScrollY.coerceIn(0f, maxScroll)
+
+        if (entries.isEmpty()) {
+            val midY = (clipboardListTop + clipboardListBottom) * 0.5f
+            drawClipboardIcon(
+                canvas = canvas,
+                cx = w * 0.5f,
+                cy = midY - 14f * d,
+                scale = 1.6f,
+                color = Theme.TEXT_HINT,
+            )
+            labelPaint.color = Theme.TEXT_HINT
+            labelPaint.textSize = 14.8f * d
+            canvas.drawText(state.language.clipboardEmptyLabel, w * 0.5f, midY + 18f * d, labelPaint)
+        } else {
+            val cardMargin = 8f * d
+            val cardLeft = cardMargin
+            val cardRight = w - cardMargin
+            val cardH = CLIPBOARD_CARD_HEIGHT_DP * d
+            val cardGap = CLIPBOARD_CARD_GAP_DP * d
+            val cardR = 8f * d
+            val deleteZoneW = 40f * d
+
+            canvas.withClip(0f, clipboardListTop, w, clipboardListBottom) {
+                for (i in entries.indices) {
+                    val top = clipboardListTop + i * (cardH + cardGap) - clipboardScrollY
+                    val bottom = top + cardH
+                    if (bottom < clipboardListTop || top > clipboardListBottom) continue
+
+                    val cardPressed = !isScrollingClipboard &&
+                        activeClipboardTarget == ClipboardPanelTarget.CARD &&
+                        activeClipboardCardIndex == i
+                    val deletePressed = !isScrollingClipboard &&
+                        activeClipboardTarget == ClipboardPanelTarget.CARD_DELETE &&
+                        activeClipboardCardIndex == i
+
+                    keyPaint.color = if (cardPressed) Theme.KEY_CHAR_BG else Theme.KEY_DIGIT_BG
+                    drawRectF.set(cardLeft, top, cardRight, bottom)
+                    drawRoundRect(drawRectF, cardR, cardR, keyPaint)
+
+                    // Text preview (1 or 2 lines)
+                    val textLeft = cardLeft + 13f * d
+                    val textMaxW = (cardRight - deleteZoneW - 6f * d - textLeft).coerceAtLeast(20f * d)
+                    drawClipboardCardText(
+                        canvas = this,
+                        rawText = entries[i].text,
+                        left = textLeft,
+                        centerY = (top + bottom) * 0.5f,
+                        maxWidth = textMaxW,
+                    )
+
+                    // Delete '×' icon on right edge of card
+                    val delCx = cardRight - deleteZoneW * 0.5f
+                    val delCy = (top + bottom) * 0.5f
+                    if (deletePressed) {
+                        keyPaint.color = Theme.KEY_MOD_BG
+                        drawCircle(delCx, delCy, 15f * d, keyPaint)
+                    }
+                    iconStrokePaint.color = if (deletePressed) Theme.TEXT_PRIMARY else Theme.TEXT_HINT
+                    iconStrokePaint.strokeWidth = 1.75f * d
+                    val r = 4.3f * d
+                    drawLine(delCx - r, delCy - r, delCx + r, delCy + r, iconStrokePaint)
+                    drawLine(delCx + r, delCy - r, delCx - r, delCy + r, iconStrokePaint)
+                }
+
+                if (maxScroll > 0f) {
+                    val viewportH = clipboardListBottom - clipboardListTop
+                    val contentH = viewportH + maxScroll
+                    val thumbH = (viewportH * (viewportH / contentH)).coerceAtLeast(20f * d)
+                    val thumbTop = clipboardListTop + (viewportH - thumbH) * (clipboardScrollY / maxScroll)
+                    keyPaint.color = Theme.KEY_CHAR_BG
+                    drawRectF.set(w - 4.5f * d, thumbTop, w - 2.0f * d, thumbTop + thumbH)
+                    drawRoundRect(drawRectF, 1.5f * d, 1.5f * d, keyPaint)
+                }
+            }
+        }
+
+        // Bottom bar: Return to keyboard (left), count hint (center), Clear (right)
+        val btnRadius = cornerRadiusPx
+        keyPaint.color = resolveKeyBackground(
+            KeyStyle.MODIFIER,
+            pressed = activeClipboardTarget == ClipboardPanelTarget.CLOSE,
+        )
+        canvas.drawRoundRect(clipboardCloseRect, btnRadius, btnRadius, keyPaint)
+        drawKeyboardReturnIcon(
+            canvas = canvas,
+            cx = clipboardCloseRect.centerX(),
+            cy = clipboardCloseRect.centerY(),
+            color = Theme.TEXT_MOD,
+        )
+
+        if (entries.isNotEmpty()) {
+            labelPaint.color = Theme.TEXT_HINT
+            labelPaint.textSize = 12.2f * d
+            val countFm = labelPaint.fontMetrics
+            val countBaseline = clipboardCloseRect.centerY() - (countFm.ascent + countFm.descent) * 0.5f
+            canvas.drawText(
+                "${entries.size} / ${ClipboardController.MAX_HISTORY_ITEMS}",
+                w * 0.5f,
+                countBaseline,
+                labelPaint,
+            )
+
+            keyPaint.color = resolveKeyBackground(
+                KeyStyle.MODIFIER,
+                pressed = activeClipboardTarget == ClipboardPanelTarget.CLEAR_ALL,
+            )
+            canvas.drawRoundRect(clipboardClearRect, btnRadius, btnRadius, keyPaint)
+            labelPaint.color = Theme.TEXT_MOD
+            labelPaint.textSize = 14.2f * d
+            val fm = labelPaint.fontMetrics
+            val baseline = clipboardClearRect.centerY() - (fm.ascent + fm.descent) * 0.5f
+            canvas.drawText(
+                state.language.clearLabel,
+                clipboardClearRect.centerX(),
+                baseline,
+                labelPaint,
+            )
+        }
+    }
+
+    private fun drawClipboardCardText(
+        canvas: Canvas,
+        rawText: String,
+        left: Float,
+        centerY: Float,
+        maxWidth: Float,
+    ) {
+        val d = density
+        val snippet = formatClipboardPreview(rawText)
+        leftTextPaint.color = Theme.TEXT_PRIMARY
+        leftTextPaint.textSize = Theme.TEXT_CLIPBOARD_ITEM_DP * d
+        val fm = leftTextPaint.fontMetrics
+        val textCenterOffset = -(fm.ascent + fm.descent) * 0.5f
+
+        val firstCount = leftTextPaint.breakText(snippet, true, maxWidth, null)
+        if (firstCount >= snippet.length) {
+            canvas.drawText(snippet, left, centerY + textCenterOffset, leftTextPaint)
+            return
+        }
+
+        // Split cleanly at a space boundary on line 1 when reasonably close to end
+        var splitAt = firstCount
+        val lastSpace = snippet.lastIndexOf(' ', startIndex = (firstCount - 1).coerceAtLeast(0))
+        if (lastSpace >= (firstCount * 0.6f).toInt()) {
+            splitAt = lastSpace + 1
+        }
+        val line1 = snippet.substring(0, splitAt).trimEnd()
+        val remainder = snippet.substring(splitAt).trimStart()
+        val secondCount = leftTextPaint.breakText(remainder, true, maxWidth, null)
+        val line2 = if (secondCount >= remainder.length) {
+            remainder
+        } else {
+            val safeEnd = (secondCount - 1).coerceAtLeast(0)
+            remainder.substring(0, safeEnd).trimEnd() + "…"
+        }
+
+        val lineHalfGap = 8.8f * d
+        canvas.drawText(line1, left, centerY - lineHalfGap + textCenterOffset, leftTextPaint)
+        if (line2.isNotEmpty()) {
+            leftTextPaint.color = Theme.TEXT_DIGIT
+            canvas.drawText(line2, left, centerY + lineHalfGap + textCenterOffset, leftTextPaint)
+        }
+    }
+
+    private fun formatClipboardPreview(raw: String): String {
+        val limit = raw.length.coerceAtMost(220)
+        val sb = StringBuilder(limit)
+        var lastWasSpace = false
+        var i = 0
+        while (i < limit) {
+            val ch = raw[i]
+            when {
+                ch == '\r' -> {
+                    if (i + 1 < limit && raw[i + 1] == '\n') i++
+                    if (sb.isNotEmpty() && !lastWasSpace) sb.append(' ')
+                    sb.append('↵')
+                    sb.append(' ')
+                    lastWasSpace = true
+                }
+                ch == '\n' -> {
+                    if (sb.isNotEmpty() && !lastWasSpace) sb.append(' ')
+                    sb.append('↵')
+                    sb.append(' ')
+                    lastWasSpace = true
+                }
+                ch.isWhitespace() -> {
+                    if (sb.isNotEmpty() && !lastWasSpace) {
+                        sb.append(' ')
+                        lastWasSpace = true
+                    }
+                }
+                else -> {
+                    sb.append(ch)
+                    lastWasSpace = false
+                }
+            }
+            i++
+        }
+        if (raw.length > limit) {
+            sb.append('…')
+        }
+        return sb.toString().trim()
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (state.voiceUiState.visible) {
             return handleVoicePanelTouch(event)
+        }
+
+        val topBarBottomPx = Theme.TOP_BAR_HEIGHT_DP * density
+        if (inTopBarGesture || (event.actionMasked == MotionEvent.ACTION_DOWN && event.y < topBarBottomPx)) {
+            return handleTopBarTouch(event)
+        }
+
+        if (state.clipboardPanelVisible || inClipboardPanelGesture) {
+            return handleClipboardPanelTouch(event)
         }
 
         when (event.actionMasked) {
@@ -273,10 +751,13 @@ class KeyboardView(
 
             MotionEvent.ACTION_POINTER_DOWN -> {
                 // Multi-touch fast typing: commit current held key immediately before activating new key
-                finishActivePointer(commit = true)
                 val idx = event.actionIndex
-                val pointerId = event.getPointerId(idx)
-                startPointerOnKey(pointerId, event.getX(idx), event.getY(idx))
+                val newY = event.getY(idx)
+                finishActivePointer(commit = true)
+                if (newY >= topBarBottomPx) {
+                    val pointerId = event.getPointerId(idx)
+                    startPointerOnKey(pointerId, event.getX(idx), newY)
+                }
                 return true
             }
 
@@ -316,6 +797,241 @@ class KeyboardView(
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    private fun handleTopBarTouch(event: MotionEvent): Boolean {
+        if (width > 0) {
+            computeTopBarBounds(width.toFloat())
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                cancelTimers()
+                popupOverlay.dismiss()
+                inTopBarGesture = true
+                activePointerId = event.getPointerId(0)
+                val target = findTopBarTargetAt(event.x, event.y)
+                activeTopBarTarget = target
+                if (target != null) {
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                }
+                invalidate()
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                val idx = event.findPointerIndex(activePointerId)
+                if (idx >= 0 && activeTopBarTarget != null) {
+                    val current = findTopBarTargetAt(event.getX(idx), event.getY(idx))
+                    if (current != activeTopBarTarget) {
+                        activeTopBarTarget = null
+                        invalidate()
+                    }
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                if (event.actionMasked == MotionEvent.ACTION_POINTER_UP &&
+                    event.getPointerId(event.actionIndex) != activePointerId
+                ) {
+                    return true
+                }
+                val target = activeTopBarTarget
+                inTopBarGesture = false
+                activeTopBarTarget = null
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                invalidate()
+                when (target) {
+                    TopBarTarget.SETTINGS -> listener.onOpenSettings()
+                    TopBarTarget.QUICK_PASTE -> listener.onQuickPasteTapped()
+                    TopBarTarget.CLIPBOARD_HISTORY -> listener.onToggleClipboardPanel()
+                    TopBarTarget.MIC -> listener.onStartVoiceInput()
+                    null -> Unit
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                inTopBarGesture = false
+                activeTopBarTarget = null
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                invalidate()
+                return true
+            }
+        }
+        return true
+    }
+
+    private fun findTopBarTargetAt(x: Float, y: Float): TopBarTarget? {
+        val d = density
+        val barH = Theme.TOP_BAR_HEIGHT_DP * d
+        if (y < 0f || y > barH + 4f * d) return null
+        if (topBarSettingsRect.contains(x, y.coerceIn(0f, barH - 0.1f))) {
+            return TopBarTarget.SETTINGS
+        }
+        if (!topBarMicRect.isEmpty && topBarMicRect.contains(x, y.coerceIn(0f, barH - 0.1f))) {
+            return TopBarTarget.MIC
+        }
+        if (topBarClipboardRect.contains(x, y.coerceIn(0f, barH - 0.1f))) {
+            return TopBarTarget.CLIPBOARD_HISTORY
+        }
+        if (topBarPasteVisible &&
+            !topBarPasteRect.isEmpty &&
+            x >= topBarPasteRect.left - 6f * d &&
+            x <= topBarPasteRect.right + 6f * d
+        ) {
+            return TopBarTarget.QUICK_PASTE
+        }
+        return null
+    }
+
+    private fun handleClipboardPanelTouch(event: MotionEvent): Boolean {
+        if (width > 0 && clipboardListBottom <= clipboardListTop) {
+            computeClipboardPanelBounds(width.toFloat(), height.toFloat())
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                cancelTimers()
+                inClipboardPanelGesture = true
+                isScrollingClipboard = false
+                activePointerId = event.getPointerId(0)
+                clipboardTouchDownY = event.y
+                clipboardLastMoveY = event.y
+                val hit = findClipboardTargetAt(event.x, event.y)
+                activeClipboardTarget = hit.first
+                activeClipboardCardIndex = hit.second
+                if (hit.first != null) {
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                }
+                invalidate()
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                val idx = event.findPointerIndex(activePointerId)
+                if (idx < 0) return true
+                val x = event.getX(idx)
+                val y = event.getY(idx)
+                val entriesCount = clipboardController.entries.size
+                val maxScroll = maxClipboardScrollPx(entriesCount)
+
+                if (!isScrollingClipboard &&
+                    maxScroll > 0f &&
+                    clipboardTouchDownY in clipboardListTop..clipboardListBottom &&
+                    abs(y - clipboardTouchDownY) > touchSlopPx
+                ) {
+                    isScrollingClipboard = true
+                    activeClipboardTarget = null
+                    activeClipboardCardIndex = -1
+                }
+
+                if (isScrollingClipboard) {
+                    val dy = clipboardLastMoveY - y
+                    clipboardScrollY = (clipboardScrollY + dy).coerceIn(0f, maxScroll)
+                    clipboardLastMoveY = y
+                    invalidate()
+                } else if (activeClipboardTarget != null) {
+                    val current = findClipboardTargetAt(x, y)
+                    if (current.first != activeClipboardTarget || current.second != activeClipboardCardIndex) {
+                        activeClipboardTarget = null
+                        activeClipboardCardIndex = -1
+                        invalidate()
+                    }
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                if (event.actionMasked == MotionEvent.ACTION_POINTER_UP &&
+                    event.getPointerId(event.actionIndex) != activePointerId
+                ) {
+                    return true
+                }
+                val target = activeClipboardTarget
+                val cardIdx = activeClipboardCardIndex
+                val wasScrolling = isScrollingClipboard
+
+                inClipboardPanelGesture = false
+                isScrollingClipboard = false
+                activeClipboardTarget = null
+                activeClipboardCardIndex = -1
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                invalidate()
+
+                if (!wasScrolling) {
+                    val entries = clipboardController.entries
+                    when (target) {
+                        ClipboardPanelTarget.CLOSE -> listener.onToggleClipboardPanel()
+                        ClipboardPanelTarget.CLEAR_ALL -> listener.onClipboardClearAll()
+                        ClipboardPanelTarget.CARD -> {
+                            entries.getOrNull(cardIdx)?.let { listener.onClipboardEntryTapped(it) }
+                        }
+                        ClipboardPanelTarget.CARD_DELETE -> {
+                            entries.getOrNull(cardIdx)?.let { listener.onClipboardEntryDeleted(it.id) }
+                        }
+                        null -> Unit
+                    }
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                inClipboardPanelGesture = false
+                isScrollingClipboard = false
+                activeClipboardTarget = null
+                activeClipboardCardIndex = -1
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                invalidate()
+                return true
+            }
+        }
+        return true
+    }
+
+    private fun findClipboardTargetAt(x: Float, y: Float): Pair<ClipboardPanelTarget?, Int> {
+        val d = density
+        val pad = 4f * d
+        if (x >= clipboardCloseRect.left - pad &&
+            x <= clipboardCloseRect.right + pad &&
+            y >= clipboardCloseRect.top - pad &&
+            y <= clipboardCloseRect.bottom + pad
+        ) {
+            return ClipboardPanelTarget.CLOSE to -1
+        }
+        val entries = clipboardController.entries
+        if (entries.isNotEmpty() &&
+            x >= clipboardClearRect.left - pad &&
+            x <= clipboardClearRect.right + pad &&
+            y >= clipboardClearRect.top - pad &&
+            y <= clipboardClearRect.bottom + pad
+        ) {
+            return ClipboardPanelTarget.CLEAR_ALL to -1
+        }
+
+        if (y in clipboardListTop..clipboardListBottom && entries.isNotEmpty()) {
+            val cardMargin = 8f * d
+            val cardLeft = cardMargin
+            val cardRight = width - cardMargin
+            if (x in cardLeft..cardRight) {
+                val cardH = CLIPBOARD_CARD_HEIGHT_DP * d
+                val cardGap = CLIPBOARD_CARD_GAP_DP * d
+                val stride = cardH + cardGap
+                val relY = y - clipboardListTop + clipboardScrollY
+                if (relY >= 0f) {
+                    val idx = (relY / stride).toInt()
+                    val offsetInStride = relY - idx * stride
+                    if (idx in entries.indices && offsetInStride <= cardH) {
+                        val deleteZoneLeft = cardRight - 42f * d
+                        return if (x >= deleteZoneLeft) {
+                            ClipboardPanelTarget.CARD_DELETE to idx
+                        } else {
+                            ClipboardPanelTarget.CARD to idx
+                        }
+                    }
+                }
+            }
+        }
+        return null to -1
     }
 
     private fun startPointerOnKey(pointerId: Int, x: Float, y: Float) {
@@ -688,6 +1404,88 @@ class KeyboardView(
         }
     }
 
+    private fun drawSettingsGearIcon(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        color: Int,
+    ) {
+        val s = density
+        iconStrokePaint.color = color
+        iconStrokePaint.strokeWidth = 1.65f * s
+
+        val teeth = 8
+        val step = (Math.PI * 2.0 / teeth).toFloat()
+        val rInner = 7.0f * s
+        val rOuter = 9.4f * s
+
+        iconPath.reset()
+        for (i in 0 until teeth) {
+            val base = i * step
+            val a0 = base
+            val a1 = base + step * 0.17f
+            val a2 = base + step * 0.50f
+            val a3 = base + step * 0.67f
+
+            val x0 = cx + rInner * cos(a0)
+            val y0 = cy + rInner * sin(a0)
+            if (i == 0) {
+                iconPath.moveTo(x0, y0)
+            } else {
+                iconPath.lineTo(x0, y0)
+            }
+            iconPath.lineTo(cx + rOuter * cos(a1), cy + rOuter * sin(a1))
+            iconPath.lineTo(cx + rOuter * cos(a2), cy + rOuter * sin(a2))
+            iconPath.lineTo(cx + rInner * cos(a3), cy + rInner * sin(a3))
+        }
+        iconPath.close()
+        canvas.drawPath(iconPath, iconStrokePaint)
+
+        canvas.drawCircle(cx, cy, 3.1f * s, iconStrokePaint)
+    }
+
+    private fun drawClipboardIcon(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        scale: Float,
+        color: Int,
+    ) {
+        val s = density * scale
+        iconStrokePaint.color = color
+        iconFillPaint.color = color
+        iconStrokePaint.strokeWidth = 1.7f * s
+
+        // Board body with top gap for the clip tab
+        val left = cx - 6.4f * s
+        val right = cx + 6.4f * s
+        val top = cy - 6.4f * s
+        val bottom = cy + 8.4f * s
+        val corner = 1.8f * s
+        val tabHalf = 3.2f * s
+
+        iconPath.reset()
+        iconPath.moveTo(cx - tabHalf, top)
+        iconPath.lineTo(left + corner, top)
+        iconPath.quadTo(left, top, left, top + corner)
+        iconPath.lineTo(left, bottom - corner)
+        iconPath.quadTo(left, bottom, left + corner, bottom)
+        iconPath.lineTo(right - corner, bottom)
+        iconPath.quadTo(right, bottom, right, bottom - corner)
+        iconPath.lineTo(right, top + corner)
+        iconPath.quadTo(right, top, right - corner, top)
+        iconPath.lineTo(cx + tabHalf, top)
+        canvas.drawPath(iconPath, iconStrokePaint)
+
+        // Top clip tab
+        drawRectF.set(cx - tabHalf, cy - 8.3f * s, cx + tabHalf, cy - 4.7f * s)
+        canvas.drawRoundRect(drawRectF, 1.3f * s, 1.3f * s, iconStrokePaint)
+
+        // Two subtle horizontal lines on the board
+        canvas.drawLine(cx - 3.3f * s, cy - 0.3f * s, cx + 3.3f * s, cy - 0.3f * s, iconStrokePaint)
+        canvas.drawLine(cx - 3.3f * s, cy + 3.6f * s, cx + 1.8f * s, cy + 3.6f * s, iconStrokePaint)
+    }
+
     private fun drawMicrophoneIcon(
         canvas: Canvas,
         cx: Float,
@@ -883,5 +1681,10 @@ class KeyboardView(
         canvas.drawText("2", cx + dx, cy - dy + baselineShift, labelPaint)
         canvas.drawText("3", cx - dx, cy + dy + baselineShift, labelPaint)
         canvas.drawText("4", cx + dx, cy + dy + baselineShift, labelPaint)
+    }
+
+    companion object {
+        private const val CLIPBOARD_CARD_HEIGHT_DP: Float = 48.0f
+        private const val CLIPBOARD_CARD_GAP_DP: Float = 6.0f
     }
 }

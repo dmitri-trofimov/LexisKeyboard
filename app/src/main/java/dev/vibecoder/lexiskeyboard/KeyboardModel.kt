@@ -1,8 +1,23 @@
 package dev.vibecoder.lexiskeyboard
 
-enum class Language(val spaceLabel: String) {
-    EN("English"),
-    RU("Русский"),
+enum class Language(
+    val spaceLabel: String,
+    val pasteLabel: String,
+    val clipboardEmptyLabel: String,
+    val clearLabel: String,
+) {
+    EN(
+        spaceLabel = "English",
+        pasteLabel = "Paste",
+        clipboardEmptyLabel = "Clipboard is empty",
+        clearLabel = "Clear",
+    ),
+    RU(
+        spaceLabel = "Русский",
+        pasteLabel = "Вставить",
+        clipboardEmptyLabel = "Буфер обмена пуст",
+        clearLabel = "Очистить",
+    ),
 }
 
 enum class ShiftState {

@@ -30,7 +30,10 @@ object Theme {
     const val VOICE_HALO_INNER: Int = 0x4D4169E1
     const val VOICE_ERROR_TEXT: Int = 0xFFFF8A80.toInt()
 
-    // Exact 5-row geometry in dp (derived from 1080x2340 @ 420 dpi = 2.625 px/dp, no top bar)
+    // Exact 5-row keypad + permanent 43.43 dp top bar geometry in dp (derived from 1080x2340 @ 420 dpi = 2.625 px/dp)
+    const val TOP_BAR_HEIGHT_DP: Float = 43.43f
+    const val TOP_BAR_PILL_HEIGHT_DP: Float = 30.0f
+    const val TOP_BAR_SLOT_WIDTH_DP: Float = 44.0f
     const val PADDING_TOP_DP: Float = 4.57f
     const val PADDING_BOTTOM_DP: Float = 4.57f
     const val ROW_HEIGHT_DP: Float = 47.24f
@@ -43,12 +46,14 @@ object Theme {
     const val EN_ROW3_INSET_DP: Float = 22.48f
     const val EN_ROW4_EXTRA_SIDE_GAP_DP: Float = 4.19f
 
-    val TOTAL_HEIGHT_DP: Float =
+    val KEYPAD_HEIGHT_DP: Float =
         PADDING_TOP_DP +
             4f * ROW_HEIGHT_DP +
             4f * ROW_GAP_DP +
             BOTTOM_ROW_HEIGHT_DP +
             PADDING_BOTTOM_DP
+
+    val TOTAL_HEIGHT_DP: Float = TOP_BAR_HEIGHT_DP + KEYPAD_HEIGHT_DP
 
     // Typography sizes in dp (calibrated pixel-exact against Yandex Keyboard at 110% font scale)
     const val TEXT_LETTER_LOWER_DP: Float = 27.5f
@@ -57,6 +62,8 @@ object Theme {
     const val TEXT_NUMPAD_DIGIT_DP: Float = 30.0f
     const val TEXT_MOD_DP: Float = 18.5f
     const val TEXT_SPACE_DP: Float = 15.5f
+    const val TEXT_TOP_BAR_CHIP_DP: Float = 13.8f
+    const val TEXT_CLIPBOARD_ITEM_DP: Float = 14.2f
     const val TEXT_HINT_DP: Float = 12.5f
     const val TEXT_POPUP_DP: Float = 30.0f
 
@@ -65,4 +72,5 @@ object Theme {
     const val LONG_PRESS_DELAY_MS: Long = 280L
     const val BACKSPACE_INITIAL_DELAY_MS: Long = 400L
     const val BACKSPACE_REPEAT_INTERVAL_MS: Long = 50L
+    const val QUICK_PASTE_TTL_MS: Long = 180_000L
 }

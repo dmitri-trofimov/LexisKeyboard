@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Pure single-color monochrome Enter-L stencil for Material You Themed Icons -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M40.96,39.48L40.96,63.53L65.75,63.53M60.57,57.24L67.23,63.53L60.57,69.82"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="4.62" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M52.43,43.92L52.43,48.36M59.09,39.85L59.09,51.32M65.75,43.92L65.75,48.36"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.98" />
+</vector>

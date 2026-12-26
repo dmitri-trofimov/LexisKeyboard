@@ -83,6 +83,7 @@ val checkImeUiIsolation by tasks.registering {
     description = "Verify IME core files stay pure Kotlin + Android Canvas without Compose/Material imports."
     val imeFiles = listOf(
         "AutoCapitalizer.kt",
+        "ClipboardController.kt",
         "GeminiLiveTranscriber.kt",
         "LexisKeyboardService.kt",
         "InputController.kt",
@@ -157,6 +158,10 @@ val checkSpecHygiene by tasks.registering {
         }
         val internalNames = listOf(
             "AutoCapitalizer",
+            "ClipboardController",
+            "ClipboardEntry",
+            "TopBarTarget",
+            "ClipboardPanelTarget",
             "GeminiLiveTranscriber",
             "VoiceInputController",
             "VoiceTranscriptionMode",

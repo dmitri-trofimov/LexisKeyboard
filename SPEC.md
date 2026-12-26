@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-**Lexis Keyboard** (`dev.vibecoder.lexiskeyboard`) is a standalone Android Input Method Editor (`InputMethodService`) with a pure Kotlin + Canvas keyboard engine (zero third-party UI dependencies in the IME) and a companion app built with Material 3 Expressive supporting both Light and Dark themes. The IME replicates the fixed dark visual style, exact 5-row geometry, English/Russian layouts, symbol pages, numpad, long-press popups, and space-bar voice dictation trigger of the user's Yandex Keyboard configuration, powered by Gemini Live Transcription without a top bar, suggestions, or autocorrection.
+**Lexis Keyboard** (`dev.vibecoder.lexiskeyboard`) is a standalone Android Input Method Editor (`InputMethodService`) with a pure Kotlin + Canvas keyboard engine (zero third-party UI dependencies in the IME) and a companion app built with Material 3 Expressive supporting both Light and Dark themes. The IME replicates the fixed dark visual style, permanent top toolbar, exact 5-row keypad geometry, English/Russian layouts, symbol pages, numpad, long-press popups, clipboard quick-paste/history, and voice dictation of the user's Yandex Keyboard configuration, powered by Gemini Live Transcription without word predictions or autocorrection.
 
 ## 2. Visual Palette & Geometry
 
@@ -15,8 +15,8 @@ The keyboard always renders in its fixed dark theme regardless of Android system
 | Primary character, symbol, and numpad digit keys | `#323439` | `#26282C` | `#F0F2F6` |
 | Top digit row (`1–0`) and numpad top symbol row | `#25272B` | `#1C1E21` | `#BEC4D0` |
 | Punctuation (`,`, `.`) and numpad operator (`+`, `-`, `*`, `/`, `=`) keys | `#272A30` | `#1D2025` | `#D5DAE4` |
-| Bottom language space bar | `#1F2E4D` | `#17233B` | `#B0C7F5` (mic icon `#8AA5DF`) |
-| Modifier keys (`Shift`, `Backspace`, `#1?`, `ABC`, `Globe`, `12/34`, `=\<`, numpad space, voice close) | `#1D2026` | `#15181D` | `#9EB2D6` |
+| Bottom language space bar & top-bar quick-paste capsule | `#1F2E4D` | `#17233B` | `#B0C7F5` (mic icon `#8AA5DF`, capsule border `#2A3F6B`) |
+| Modifier keys (`Shift`, `Backspace`, `#1?`, `ABC`, `Globe`, `12/34`, `=\<`, numpad space, panel close/clear) & top-bar icons | `#1D2026` | `#15181D` | `#9EB2D6` |
 | `Enter` action key & active voice microphone button | `#4169E1` | `#3154C2` | `#FFFFFF` |
 | Voice microphone amplitude pulse halos (outer / inner) | `#264169E1` / `#4D4169E1` | — | — |
 | Voice error status caption | — | — | `#FF8A80` |
@@ -24,16 +24,16 @@ The keyboard always renders in its fixed dark theme regardless of Android system
 | Tap preview bubble & long-press popup background / border | `#323439` / `#1D2026` | — | `#F0F2F6` |
 | Long-press popup active/selected cell | `#2A3F6B` | — | `#F0F2F6` |
 
-### 5-Row Geometry (No Top Bar)
-- Total keyboard height in portrait: `285 dp` (matching the 5-row keypad height on a `420 dpi` display without the `43.4 dp` top bar, keeping all 5 key rows at the exact same vertical coordinates from the bottom edge).
-- Top and bottom outer padding: `4.6 dp` each.
+### Top Toolbar & 5-Row Geometry
+- Total keyboard height in portrait: `328.4 dp` across all modes (keypad, clipboard history, and voice dictation), consisting of a permanent `43.4 dp` top toolbar above the `285.0 dp` 5-row keypad (matching the exact 5-row key coordinates from the bottom edge on a `420 dpi` display so host app content never shifts when switching modes or copying text).
+- Keypad top and bottom outer padding: `4.6 dp` each (with row 1 positioned directly below the `43.4 dp` top toolbar).
 - Row heights: rows 1–4 are `47.2 dp`; row 5 (bottom row) is `51.8 dp`.
 - Vertical gap between rows: `8.8 dp`.
-- Key corner radius: `6.1 dp`.
+- Key corner radius: `6.1 dp`; top-bar quick-paste capsule height `30.0 dp` with full `15.0 dp` pill rounding.
 - Horizontal side margin: `2.3 dp` (except English row 3 `a–l`, which is inset `22.5 dp` on both sides).
 - Horizontal gap between keys: `3.8 dp`–`4.6 dp` (wider `8.0 dp` flanking gap next to Shift/Backspace on English row 4).
-- Key hit-testing partitions the full width and height of each row between neighboring keys so gaps between keys contain zero dead zones.
-- Typography scale (density-based `dp`, calibrated to match Yandex Keyboard at `110%` font scale for both English and Russian): lowercase letters `27.5 dp`, uppercase letters `26.0 dp`, digits `25.3 dp`, numpad digits `30.0 dp`, modifier text (`#1?`, `ABC`, `=\<`) `18.5 dp`, space bar label `15.5 dp`, corner hints `12.5 dp`.
+- Touch hit-testing strictly isolates the `43.4 dp` top toolbar from row 1 digits below, while partitioning the full width and height of all 5 key rows between neighboring keys so the keypad contains zero dead zones.
+- Typography scale (density-based `dp`, calibrated to match Yandex Keyboard at `110%` font scale for both English and Russian): lowercase letters `27.5 dp`, uppercase letters `26.0 dp`, digits `25.3 dp`, numpad digits `30.0 dp`, modifier text (`#1?`, `ABC`, `=\<`) `18.5 dp`, space bar label `15.5 dp`, clipboard history item `14.2 dp`, quick-paste capsule label `13.8 dp`, corner hints `12.5 dp`.
 - Display density is read dynamically and geometry is recalculated on configuration changes so switching displays (e.g., connecting/disconnecting Android Auto) cannot freeze stale metrics.
 
 ## 3. Layouts & Symbols
@@ -85,17 +85,26 @@ Long-pressing `.` opens a `2×8` popup grid directly above the key:
 - Top row: `& % + " - : ' @`
 - Bottom row: `; / ( ) # ! , ?`
 
-## 4. Input Behavior, Voice Dictation & Touch Contracts
+## 4. Top Toolbar, Clipboard, Input Behavior & Voice Dictation
 
+- **Permanent Top Toolbar & Dynamic Quick-Paste Capsule:**
+  - **Left slot:** Flat **Settings** gear icon button (`44 dp` touch slot) opening the companion Settings screen.
+  - **Center strip:** Dynamic compact **Quick-Paste** capsule (`Paste` in English / `Вставить` in Russian with a clipboard icon, automatically compacting to an icon-only capsule if horizontal space is constrained). Appears centered whenever the system clipboard holds fresh text copied within the last `3 min` (evaluated from `ClipDescription.getTimestamp()` and live clipboard change notifications) that has not yet been pasted via the capsule. Normal typing does not dismiss the capsule prematurely; tapping it commits the clipboard text into the target field and immediately hides the capsule.
+  - **Right slots:** **Clipboard History** toggle icon button and, on the far right whenever voice input is available, a one-tap **Microphone** icon button that starts hands-free voice dictation directly.
+- **In-IME Mini-Clipboard History Panel:**
+  - Tapping the top-bar Clipboard History icon replaces the 5 key rows below the top toolbar (inside the same `328.4 dp` frame) with a vertically scrollable Pure Canvas card list of up to `10` recent non-empty text clips (up to `4,000` characters per item, stored strictly in process RAM without disk persistence; re-copying an existing snippet bumps it to the top).
+  - Each card displays a 1–2 line preview (with newlines rendered inline as `↵`) and a trailing `×` button to remove that item; tapping a card pastes its text and returns to the keypad. A bottom control row provides a left-hand keyboard-return button, item count indicator, and right-hand `Clear` / `Очистить` button (or a localized empty-state placeholder when history is empty).
+  - **Sensitive clipboard protection:** Clips flagged by Android with `ClipDescription.EXTRA_IS_SENSITIVE` (such as passwords from password managers) are never read into or stored in Mini-Clipboard History, while still activating the preview-free Quick-Paste capsule so passwords can be pasted in one tap without exposing them on screen.
+  - Switching input fields, dismissing the IME, or starting voice dictation automatically closes the Clipboard History panel.
 - **Shift, Caps Lock & Auto-Capitalization:**
   - Single tap from lowercase enters one-shot uppercase (`Shift`), displayed as a filled white upward arrow; committing any letter automatically returns to lowercase.
   - Double-tapping `Shift` within `300 ms` (from lowercase or from an active auto-shift) locks `Caps Lock`, displayed as a filled white upward arrow with an underline bar; tapping `Shift` again returns to lowercase.
   - Uppercase letters render uppercase primary labels and uppercase letter hints (`Ё`, `Ъ`).
   - **Auto-capitalization** (enabled by default, configurable in Settings): when enabled, inspects the target field's `EditorInfo.inputType` capitalization flags (`TYPE_TEXT_FLAG_CAP_SENTENCES`, `TYPE_TEXT_FLAG_CAP_WORDS`, `TYPE_TEXT_FLAG_CAP_CHARACTERS`) while suppressing passwords, email addresses, URIs, filters, phonetic fields, and non-text fields. In sentence mode, one-shot `Shift` activates automatically at the start of a field, after a newline (`\n`), and after `.`, `!`, `?`, or `…` (optionally followed by closing quotes/brackets) plus at least one space, including after opening quotes/brackets at those boundaries. Auto-shift recalculates live on typing, voice commits, `Backspace`, cursor moves, language switches (`Globe` preserves active auto-shift), and returning from symbol pages; tapping `Shift` once dismisses auto-shift at the current cursor position, and `Caps Lock` is never downgraded automatically.
-- **Voice Dictation (Space Bar Long-Press & Gemini Live Transcription):**
-  - **Trigger & Suppression:** When voice input is enabled in Settings (on by default), holding anywhere on the language space bar (`English` / `Русский`) for `280 ms` triggers long-press haptics, suppresses space insertion, and enters hands-free voice dictation mode. Voice input and the space-bar microphone icon are hidden when disabled in Settings, on the Numpad, and on all password input types (`TYPE_TEXT_VARIATION_PASSWORD`, `VISIBLE_PASSWORD`, `WEB_PASSWORD`, `TYPE_NUMBER_VARIATION_PASSWORD`).
-  - **Prerequisite Onboarding:** If no Gemini API key is configured, holding the space bar opens Settings directly focused on the API key field. If an API key is saved but `RECORD_AUDIO` has not yet been granted, a translucent system permission prompt appears over the host app and begins dictation automatically as soon as access is granted.
-  - **In-IME Voice Panel (`285 dp` Canvas):** Replaces the 5 key rows inside the exact same `285 dp` `#121212` frame so host app content never shifts. Displays a live status/error header, a central circular microphone button with dual concentric Sapphire amplitude-reactive pulse halos (tapping stops active dictation or retries on error), a bottom-left keyboard-return button, and bottom-right repeating `Backspace` and contextual `Enter` buttons (tapping `Enter` flushes active dictation, returns to the keypad, and executes the field's Enter/Send/Search action).
+- **Voice Dictation (Space Bar Long-Press, Top-Bar Mic & Gemini Live Transcription):**
+  - **Trigger & Suppression:** When voice input is enabled in Settings (on by default), holding anywhere on the language space bar (`English` / `Русский`) for `280 ms` (triggers long-press haptics and suppresses space insertion) or tapping the top-bar microphone icon enters hands-free voice dictation mode. Voice input, the top-bar microphone icon, and the space-bar microphone icon are hidden when disabled in Settings, on the Numpad, and on all password input types (`TYPE_TEXT_VARIATION_PASSWORD`, `VISIBLE_PASSWORD`, `WEB_PASSWORD`, `TYPE_NUMBER_VARIATION_PASSWORD`).
+  - **Prerequisite Onboarding:** If no Gemini API key is configured, triggering voice input opens Settings directly focused on the API key field. If an API key is saved but `RECORD_AUDIO` has not yet been granted, a translucent system permission prompt appears over the host app and begins dictation automatically as soon as access is granted.
+  - **In-IME Voice Panel (`328.4 dp` Canvas):** Replaces the toolbar and 5 key rows inside the exact same `328.4 dp` `#121212` frame so host app content never shifts. Displays a live status/error header, a central circular microphone button with dual concentric Sapphire amplitude-reactive pulse halos (tapping stops active dictation or retries on error), a bottom-left keyboard-return button, and bottom-right repeating `Backspace` and contextual `Enter` buttons (tapping `Enter` flushes active dictation, returns to the keypad, and executes the field's Enter/Send/Search action).
   - **Streaming Audio & Gemini Live Protocol:** Captures `16 kHz` mono `PCM16` microphone audio in `40 ms` (`1280 B`) frames (`VOICE_RECOGNITION` with `MIC` fallback and exclusive transient audio focus) and streams directly to `models/gemini-transcribe-live-1` over `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent` (`responseModalities: ["TEXT"]`, `languageCodes` ordered by the active keyboard language `["ru-RU", "en-US"]` or `["en-US", "ru-RU"]`, and `mode` set to `SMART` or `VERBATIM`). Buffers up to `2.0 s` of early audio before `setupComplete` so opening words spoken right after the long-press haptic are never clipped.
   - **Live Insertion & Lifecycle:** Provisional `interimInputTranscription` hypotheses update inline via `InputConnection.setComposingText`, and finalized `inputTranscription` segments commit via `commitText` with automatic leading space insertion after existing words or closing punctuation. Stopping dictation immediately releases the microphone, sends `audioStreamEnd: true`, and drains trailing transcripts for up to `650 ms` (finalizing any remaining composing span on timeout, error, field switch, or IME dismissal). Hands-free dictation auto-stops after `10 s` of initial silence, `8 s` of post-speech silence, `9.5 min` continuous duration, or loss of audio focus.
 - **No text rewriting or predictions on typed keys:** No double-space period, no `--` smart dash, no spacebar cursor movement, no swipe typing, no autocorrection, and no suggestion strip.
@@ -110,6 +119,7 @@ Long-pressing `.` opens a `2×8` popup grid directly above the key:
 ## 5. Companion App, Settings & Permissions
 
 ### Companion App Design Invariants
+- **Adaptive & Monochrome Launcher Icon:** Uses an adaptive vector launcher icon (`Enter-L` glyph combining an `#F0F2F6` `L`-shaped return arrow and three `#4169E1` Sapphire voice-wave bars on a `#121212` obsidian background) paired with a dedicated single-color monochrome vector stencil for Android Material You themed icons.
 - **Material 3 Expressive:** All companion app screens use Material 3 Expressive (expressive motion physics, flexible top app bars, emphasized typography, segmented radio lists, and shape-morphing controls).
 - **Light & Dark Theme Support:** All companion app screens automatically adapt to the Android system Light and Dark theme with edge-to-edge system bar styling, using Dynamic Color on Android 12+ (`API 31+`) and an accessible Sapphire-seeded Light/Dark static color scheme fallback on Android 8–11 (`API 26–30`).
 

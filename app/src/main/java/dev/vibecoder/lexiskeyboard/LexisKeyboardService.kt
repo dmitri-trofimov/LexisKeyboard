@@ -1,10 +1,14 @@
 package dev.vibecoder.lexiskeyboard
 
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
@@ -12,16 +16,27 @@ import android.view.inputmethod.EditorInfo
 class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     private val state = KeyboardState()
+    private val clipboardController = ClipboardController()
     private val inputController = InputController()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val voiceInputController = VoiceInputController(
         onTextCommitted = {
             state.onCharacterCommitted()
             syncAutoCapsFromConnection(forceRefresh = true)
         },
     )
+    private var clipboardManager: ClipboardManager? = null
     private var transcriber: GeminiLiveTranscriber? = null
     private var keyboardView: KeyboardView? = null
     private var pendingEnterAfterVoiceStop: Boolean = false
+
+    private val quickPasteExpiryRunnable = Runnable {
+        keyboardView?.onClipboardStateChanged()
+    }
+
+    private val primaryClipChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
+        syncFromSystemClipboard(isChangeEvent = true)
+    }
 
     private val editorSink: VoiceInputController.EditorSink?
         get() {
@@ -69,6 +84,11 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         state.setAutoCapitalizationEnabled(KeyboardSettings.isAutoCapitalizationEnabled(this))
         state.setVoiceInputEnabled(KeyboardSettings.isVoiceInputEnabled(this))
         KeyboardSettings.registerListener(this, preferenceListener)
+
+        clipboardManager = (getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager)?.also { cm ->
+            runCatching { cm.addPrimaryClipChangedListener(primaryClipChangedListener) }
+        }
+        syncFromSystemClipboard(isChangeEvent = false)
 
         transcriber = GeminiLiveTranscriber(
             context = this,
@@ -126,6 +146,11 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(quickPasteExpiryRunnable)
+        clipboardManager?.let { cm ->
+            runCatching { cm.removePrimaryClipChangedListener(primaryClipChangedListener) }
+        }
+        clipboardManager = null
         MicPermissionActivity.onPermissionGranted = null
         KeyboardSettings.unregisterListener(this, preferenceListener)
         transcriber?.shutdown()
@@ -135,7 +160,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     override fun onCreateInputView(): View {
         styleNavigationBar()
-        return KeyboardView(this, state, this).also { keyboardView = it }
+        return KeyboardView(this, state, clipboardController, this).also { keyboardView = it }
     }
 
     override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
@@ -150,9 +175,11 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             inputType = editorInfo?.inputType ?: 0,
             imeOptions = editorInfo?.imeOptions ?: 0,
         )
+        syncFromSystemClipboard(isChangeEvent = false)
         syncAutoCapsFromConnection(forceRefresh = false)
         keyboardView?.resetTouchState()
         keyboardView?.refreshLayout()
+        scheduleQuickPasteExpiryIfNeeded()
     }
 
     override fun onUpdateSelection(
@@ -182,9 +209,11 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        mainHandler.removeCallbacks(quickPasteExpiryRunnable)
         if (state.voiceUiState.visible) {
             abortVoiceSession()
         }
+        state.hideClipboardPanel()
         keyboardView?.resetTouchState()
     }
 
@@ -196,14 +225,74 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     override fun onEvaluateFullscreenMode(): Boolean = false
 
+    override fun onOpenSettings() {
+        if (state.voiceUiState.visible) {
+            abortVoiceSession()
+        }
+        state.hideClipboardPanel()
+        keyboardView?.resetTouchState()
+        keyboardView?.refreshLayout()
+        startActivity(
+            Intent(this, SettingsActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            },
+        )
+    }
+
+    override fun onQuickPasteTapped() {
+        val text = readCurrentSystemClipText()
+        clipboardController.consumeQuickPaste()
+        mainHandler.removeCallbacks(quickPasteExpiryRunnable)
+        if (!text.isNullOrEmpty()) {
+            onCommitText(text)
+        }
+        keyboardView?.onClipboardStateChanged()
+    }
+
+    override fun onToggleClipboardPanel() {
+        if (!state.clipboardPanelVisible) {
+            syncFromSystemClipboard(isChangeEvent = false)
+        }
+        state.toggleClipboardPanel()
+        keyboardView?.resetTouchState()
+        keyboardView?.refreshLayout()
+    }
+
+    override fun onClipboardEntryTapped(entry: ClipboardEntry) {
+        clipboardController.onHistoryEntryPasted(entry.text)
+        if (!clipboardController.isQuickPasteVisible()) {
+            mainHandler.removeCallbacks(quickPasteExpiryRunnable)
+        }
+        state.hideClipboardPanel()
+        onCommitText(entry.text)
+        keyboardView?.resetTouchState()
+        keyboardView?.refreshLayout()
+    }
+
+    override fun onClipboardEntryDeleted(entryId: Long) {
+        if (clipboardController.removeEntry(entryId)) {
+            if (!clipboardController.isQuickPasteVisible()) {
+                mainHandler.removeCallbacks(quickPasteExpiryRunnable)
+            }
+            keyboardView?.onClipboardStateChanged()
+        }
+    }
+
+    override fun onClipboardClearAll() {
+        clipboardController.clearHistory()
+        mainHandler.removeCallbacks(quickPasteExpiryRunnable)
+        keyboardView?.onClipboardStateChanged()
+    }
+
     override fun onStartVoiceInput() {
         if (!state.isVoiceInputAvailable) return
+        state.hideClipboardPanel()
 
         val apiKey = KeyboardSettings.getGeminiApiKey(this)
         if (apiKey.isBlank()) {
             startActivity(
                 Intent(this, SettingsActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                     putExtra(SettingsActivity.EXTRA_FOCUS_API_KEY, true)
                 },
             )
@@ -380,6 +469,79 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
+    private fun syncFromSystemClipboard(isChangeEvent: Boolean) {
+        val cm = clipboardManager ?: (getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager)?.also {
+            clipboardManager = it
+        } ?: return
+
+        val hasClip = runCatching { cm.hasPrimaryClip() }.getOrDefault(false)
+        if (!hasClip) {
+            clipboardController.onSystemClipboardCleared()
+            mainHandler.removeCallbacks(quickPasteExpiryRunnable)
+            keyboardView?.onClipboardStateChanged()
+            return
+        }
+
+        val desc = runCatching { cm.primaryClipDescription }.getOrNull()
+        if (desc == null || !hasTextMimeType(desc)) {
+            clipboardController.onSystemClipboardCleared()
+            mainHandler.removeCallbacks(quickPasteExpiryRunnable)
+            keyboardView?.onClipboardStateChanged()
+            return
+        }
+
+        val clipTimestampMs = desc.timestamp
+        val isSensitive = desc.extras?.getBoolean(EXTRA_IS_SENSITIVE_KEY, false) == true
+        if (isSensitive) {
+            clipboardController.onSensitiveSystemClip(
+                clipTimestampMs = clipTimestampMs,
+                isChangeEvent = isChangeEvent,
+            )
+        } else if (isChangeEvent || clipboardController.shouldInspectPassiveTextClip(clipTimestampMs)) {
+            val text = readCurrentSystemClipText()
+            if (text.isNullOrBlank()) {
+                clipboardController.onSystemClipboardCleared()
+            } else {
+                clipboardController.onTextSystemClip(
+                    rawText = text,
+                    clipTimestampMs = clipTimestampMs,
+                    isChangeEvent = isChangeEvent,
+                )
+            }
+        }
+
+        scheduleQuickPasteExpiryIfNeeded()
+        keyboardView?.onClipboardStateChanged()
+    }
+
+    private fun hasTextMimeType(desc: ClipDescription): Boolean =
+        desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) ||
+            desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML) ||
+            desc.hasMimeType("text/*")
+
+    private fun readCurrentSystemClipText(): String? {
+        val cm = clipboardManager ?: return null
+        val clip = runCatching { cm.primaryClip }.getOrNull() ?: return null
+        if (clip.itemCount <= 0) return null
+        val item = clip.getItemAt(0) ?: return null
+        val direct = item.text?.toString()
+        if (!direct.isNullOrEmpty()) return direct
+        val desc = clip.description
+        if (desc != null && hasTextMimeType(desc)) {
+            return runCatching { item.coerceToText(this)?.toString() }.getOrNull()
+        }
+        return null
+    }
+
+    private fun scheduleQuickPasteExpiryIfNeeded() {
+        mainHandler.removeCallbacks(quickPasteExpiryRunnable)
+        if (!isInputViewShown) return
+        val remainingMs = clipboardController.remainingQuickPasteMs()
+        if (remainingMs > 0L) {
+            mainHandler.postDelayed(quickPasteExpiryRunnable, remainingMs + 25L)
+        }
+    }
+
     private fun syncAutoCapsFromConnection(forceRefresh: Boolean) {
         val effectiveModes = AutoCapitalizer.effectiveCapsMode(state.inputType)
         if (!state.autoCapitalizationEnabled || effectiveModes == 0 || state.page == KeyboardPage.NUMPAD) {
@@ -467,5 +629,9 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             decor.systemUiVisibility =
                 decor.systemUiVisibility and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
         }
+    }
+
+    companion object {
+        private const val EXTRA_IS_SENSITIVE_KEY = "android.content.extra.IS_SENSITIVE"
     }
 }

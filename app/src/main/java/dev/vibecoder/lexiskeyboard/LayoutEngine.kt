@@ -29,14 +29,16 @@ object LayoutEngine {
         rows: List<RowSpec>,
         totalWidthPx: Float,
         density: Float,
+        topOffsetDp: Float = Theme.TOP_BAR_HEIGHT_DP,
     ): List<PlacedKey> {
         if (rows.isEmpty() || totalWidthPx <= 0f || density <= 0f) return emptyList()
 
         val placed = ArrayList<PlacedKey>(50)
+        val topOffsetPx = topOffsetDp * density
         val topPadPx = Theme.PADDING_TOP_DP * density
         val bottomPadPx = Theme.PADDING_BOTTOM_DP * density
         val rowGapPx = Theme.ROW_GAP_DP * density
-        var y = topPadPx
+        var y = topOffsetPx + topPadPx
         var nextId = 0
 
         for (rIndex in rows.indices) {
@@ -45,8 +47,8 @@ object LayoutEngine {
             val drawTop = y
             val drawBottom = y + rowHeightPx
 
-            // Vertical hit bounds absorb half the vertical gap above/below (full outer padding at edges)
-            val hitTop = if (rIndex == 0) 0f else drawTop - rowGapPx * 0.5f
+            // Vertical hit bounds absorb half the vertical gap above/below (respecting top bar boundary)
+            val hitTop = if (rIndex == 0) topOffsetPx else drawTop - rowGapPx * 0.5f
             val hitBottom = if (rIndex == rows.lastIndex) {
                 drawBottom + bottomPadPx
             } else {

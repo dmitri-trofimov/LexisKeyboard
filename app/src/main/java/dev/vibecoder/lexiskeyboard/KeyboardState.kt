@@ -29,6 +29,9 @@ class KeyboardState(
     var voiceUiState: VoiceUiState = VoiceUiState()
         private set
 
+    var clipboardPanelVisible: Boolean = false
+        private set
+
     val isPasswordField: Boolean
         get() = isPasswordInputType(inputType)
 
@@ -62,6 +65,9 @@ class KeyboardState(
         amplitude: Float = voiceUiState.amplitude,
         errorKind: VoiceErrorKind? = voiceUiState.errorKind,
     ) {
+        if (visible) {
+            clipboardPanelVisible = false
+        }
         voiceUiState = VoiceUiState(
             visible = visible,
             phase = phase,
@@ -74,9 +80,21 @@ class KeyboardState(
         voiceUiState = VoiceUiState()
     }
 
+    fun toggleClipboardPanel() {
+        clipboardPanelVisible = !clipboardPanelVisible
+        if (clipboardPanelVisible) {
+            voiceUiState = VoiceUiState()
+        }
+    }
+
+    fun hideClipboardPanel() {
+        clipboardPanelVisible = false
+    }
+
     fun onStartInput(inputType: Int, imeOptions: Int) {
         this.inputType = inputType
         voiceUiState = VoiceUiState()
+        clipboardPanelVisible = false
         val inputClass = inputType and TYPE_MASK_CLASS
         page = if (inputClass == TYPE_CLASS_NUMBER || inputClass == TYPE_CLASS_PHONE) {
             KeyboardPage.NUMPAD
