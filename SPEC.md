@@ -85,11 +85,12 @@ Long-pressing `.` opens a `2×8` popup grid directly above the key:
 
 ## 4. Input Behavior & Touch Contracts
 
-- **Shift & Caps Lock:**
+- **Shift, Caps Lock & Auto-Capitalization:**
   - Single tap from lowercase enters one-shot uppercase (`Shift`), displayed as a filled white upward arrow; committing any letter automatically returns to lowercase.
-  - Double-tapping `Shift` within `300 ms` locks `Caps Lock`, displayed as a filled white upward arrow with an underline bar; tapping `Shift` again returns to lowercase.
+  - Double-tapping `Shift` within `300 ms` (from lowercase or from an active auto-shift) locks `Caps Lock`, displayed as a filled white upward arrow with an underline bar; tapping `Shift` again returns to lowercase.
   - Uppercase letters render uppercase primary labels and uppercase letter hints (`Ё`, `Ъ`).
-- **Strictly manual input:** No auto-capitalization, no double-space period, no `--` smart dash, no spacebar cursor movement, no swipe typing, no autocorrection, and no suggestions.
+  - **Auto-capitalization** (enabled by default, configurable in Settings): when enabled, inspects the target field's `EditorInfo.inputType` capitalization flags (`TYPE_TEXT_FLAG_CAP_SENTENCES`, `TYPE_TEXT_FLAG_CAP_WORDS`, `TYPE_TEXT_FLAG_CAP_CHARACTERS`) while suppressing passwords, email addresses, URIs, filters, phonetic fields, and non-text fields. In sentence mode, one-shot `Shift` activates automatically at the start of a field, after a newline (`\n`), and after `.`, `!`, `?`, or `…` (optionally followed by closing quotes/brackets) plus at least one space, including after opening quotes/brackets at those boundaries. Auto-shift recalculates live on typing, `Backspace`, cursor moves, language switches (`Globe` preserves active auto-shift), and returning from symbol pages; tapping `Shift` once dismisses auto-shift at the current cursor position, and `Caps Lock` is never downgraded automatically.
+- **No text rewriting or predictions:** No double-space period, no `--` smart dash, no spacebar cursor movement, no swipe typing, no autocorrection, and no suggestions.
 - **Multi-touch:** Pressing a second key with another finger while a first character key is still held down immediately commits the first key and activates the second key.
 - **Popups:**
   - Pressing a character/digit key displays a floating preview bubble above the key.
@@ -106,11 +107,11 @@ Long-pressing `.` opens a `2×8` popup grid directly above the key:
 
 ### Launcher Setup Screen
 - Displays a medium flexible top app bar titled *Lexis Keyboard* with a trailing filled-tonal **Settings** icon button that opens the Settings screen.
-- Shows a live enabled/selected status card, *Enable Lexis Keyboard* (opens `ACTION_INPUT_METHOD_SETTINGS`) and *Select Lexis Keyboard* (opens the system IME picker) buttons, and a single test text input field.
+- Shows a live enabled/selected status card, *Enable Lexis Keyboard* (opens `ACTION_INPUT_METHOD_SETTINGS`) and *Select Lexis Keyboard* (opens the system IME picker) buttons, and a single sentence-capitalized test text input field.
 
 ### Settings Screen
 - Accessible both from the setup screen's top app bar **Settings** button and from Android System Keyboard Settings (registered as the IME's `settingsActivity`).
-- Displays a medium flexible top app bar titled *Settings* with a leading back navigation button and an empty themed surface body.
+- Displays a medium flexible top app bar titled *Settings* with a leading back navigation button and a **Typing** section containing the **Auto-capitalization** toggle (*Capitalize the first letter of each sentence*, enabled by default, persisted via `SharedPreferences` and applied immediately to the active IME).
 
 ### Permissions Invariant
 - Only `android.permission.VIBRATE` is declared. No network, microphone, storage, or contact permissions are permitted.

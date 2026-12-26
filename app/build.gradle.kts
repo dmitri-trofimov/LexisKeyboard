@@ -76,9 +76,11 @@ val checkImeUiIsolation by tasks.registering {
     group = "verification"
     description = "Verify IME core files stay pure Kotlin + Android Canvas without Compose/Material imports."
     val imeFiles = listOf(
+        "AutoCapitalizer.kt",
         "LexisKeyboardService.kt",
         "InputController.kt",
         "KeyboardModel.kt",
+        "KeyboardSettings.kt",
         "KeyboardState.kt",
         "KeyboardView.kt",
         "KeyPopupOverlay.kt",
@@ -146,6 +148,8 @@ val checkSpecHygiene by tasks.registering {
             throw GradleException("SPEC.md must describe current state only (found roadmap/planned heading)")
         }
         val internalNames = listOf(
+            "AutoCapitalizer",
+            "KeyboardSettings",
             "KeyboardView",
             "KeyboardState",
             "InputController",

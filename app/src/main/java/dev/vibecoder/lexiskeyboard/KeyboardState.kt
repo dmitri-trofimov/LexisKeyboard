@@ -2,6 +2,7 @@ package dev.vibecoder.lexiskeyboard
 
 class KeyboardState(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
+    autoCapitalizationEnabled: Boolean = KeyboardSettings.DEFAULT_AUTO_CAPITALIZATION,
 ) {
     var language: Language = Language.EN
         private set
@@ -15,18 +16,38 @@ class KeyboardState(
     var enterAction: EnterAction = EnterAction.NEWLINE
         private set
 
+    var inputType: Int = 0
+        private set
+
+    var autoCapitalizationEnabled: Boolean = autoCapitalizationEnabled
+        private set
+
+    private var isAutoShifted: Boolean = false
+    private var autoCapsSuppressedForCursor: Boolean = false
     private var lastShiftTapMs: Long = Long.MIN_VALUE
 
     fun currentRows(): List<RowSpec> = Layouts.buildRows(language, page, shiftState)
 
+    fun setAutoCapitalizationEnabled(enabled: Boolean) {
+        autoCapitalizationEnabled = enabled
+        if (!enabled && isAutoShifted && shiftState == ShiftState.SHIFTED) {
+            shiftState = ShiftState.LOWER
+            isAutoShifted = false
+        }
+    }
+
     fun onStartInput(inputType: Int, imeOptions: Int) {
+        this.inputType = inputType
         val inputClass = inputType and TYPE_MASK_CLASS
         page = if (inputClass == TYPE_CLASS_NUMBER || inputClass == TYPE_CLASS_PHONE) {
             KeyboardPage.NUMPAD
         } else {
             KeyboardPage.LETTERS
         }
-        if (shiftState == ShiftState.SHIFTED) {
+        isAutoShifted = false
+        autoCapsSuppressedForCursor = false
+        lastShiftTapMs = Long.MIN_VALUE
+        if (shiftState == ShiftState.SHIFTED || page == KeyboardPage.NUMPAD) {
             shiftState = ShiftState.LOWER
         }
         enterAction = resolveEnterAction(inputType, imeOptions)
@@ -34,33 +55,97 @@ class KeyboardState(
 
     fun onShiftPressed() {
         val now = clockMs()
-        shiftState = when (shiftState) {
+        when (shiftState) {
             ShiftState.LOWER -> {
-                lastShiftTapMs = now
-                ShiftState.SHIFTED
+                val delta = now - lastShiftTapMs
+                if (autoCapsSuppressedForCursor &&
+                    lastShiftTapMs != Long.MIN_VALUE &&
+                    delta in 0L..Theme.DOUBLE_TAP_SHIFT_MS
+                ) {
+                    // Rapid double-tap starting from auto-shifted locks Caps Lock
+                    shiftState = ShiftState.CAPS_LOCK
+                    isAutoShifted = false
+                    autoCapsSuppressedForCursor = false
+                    lastShiftTapMs = Long.MIN_VALUE
+                } else {
+                    lastShiftTapMs = now
+                    shiftState = ShiftState.SHIFTED
+                    isAutoShifted = false
+                    autoCapsSuppressedForCursor = false
+                }
             }
             ShiftState.SHIFTED -> {
                 val delta = now - lastShiftTapMs
-                if (lastShiftTapMs != Long.MIN_VALUE && delta in 0L..Theme.DOUBLE_TAP_SHIFT_MS) {
-                    ShiftState.CAPS_LOCK
+                if (!isAutoShifted &&
+                    lastShiftTapMs != Long.MIN_VALUE &&
+                    delta in 0L..Theme.DOUBLE_TAP_SHIFT_MS
+                ) {
+                    shiftState = ShiftState.CAPS_LOCK
+                    isAutoShifted = false
+                    autoCapsSuppressedForCursor = false
+                    lastShiftTapMs = Long.MIN_VALUE
                 } else {
-                    ShiftState.LOWER
+                    lastShiftTapMs = if (isAutoShifted) now else Long.MIN_VALUE
+                    autoCapsSuppressedForCursor = isAutoShifted
+                    shiftState = ShiftState.LOWER
+                    isAutoShifted = false
                 }
             }
-            ShiftState.CAPS_LOCK -> ShiftState.LOWER
+            ShiftState.CAPS_LOCK -> {
+                shiftState = ShiftState.LOWER
+                isAutoShifted = false
+                autoCapsSuppressedForCursor = true
+                lastShiftTapMs = Long.MIN_VALUE
+            }
         }
     }
 
     fun onCharacterCommitted() {
+        autoCapsSuppressedForCursor = false
         if (shiftState == ShiftState.SHIFTED) {
             shiftState = ShiftState.LOWER
+            isAutoShifted = false
+        }
+    }
+
+    fun onTextModified() {
+        autoCapsSuppressedForCursor = false
+    }
+
+    fun onCursorMoved() {
+        autoCapsSuppressedForCursor = false
+    }
+
+    fun applyAutoCaps(shouldCapitalize: Boolean) {
+        if (shiftState == ShiftState.CAPS_LOCK) return
+
+        if (!autoCapitalizationEnabled || page == KeyboardPage.NUMPAD) {
+            if (isAutoShifted && shiftState == ShiftState.SHIFTED) {
+                shiftState = ShiftState.LOWER
+                isAutoShifted = false
+            }
+            return
+        }
+
+        if (shouldCapitalize) {
+            if (autoCapsSuppressedForCursor) return
+            if (shiftState == ShiftState.LOWER) {
+                shiftState = ShiftState.SHIFTED
+                isAutoShifted = true
+            }
+        } else {
+            autoCapsSuppressedForCursor = false
+            if (isAutoShifted && shiftState == ShiftState.SHIFTED) {
+                shiftState = ShiftState.LOWER
+                isAutoShifted = false
+            }
         }
     }
 
     fun onToggleLanguage() {
         language = if (language == Language.EN) Language.RU else Language.EN
         page = KeyboardPage.LETTERS
-        if (shiftState == ShiftState.SHIFTED) {
+        if (!isAutoShifted && shiftState == ShiftState.SHIFTED) {
             shiftState = ShiftState.LOWER
         }
     }

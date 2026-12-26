@@ -7,29 +7,52 @@ import java.text.BreakIterator
 
 class InputController {
 
+    data class TextPrefix(
+        val text: CharSequence,
+        val truncated: Boolean,
+    )
+
     fun commitText(ic: InputConnection?, text: String) {
         ic?.commitText(text, 1)
     }
 
-    fun deleteBackward(ic: InputConnection?) {
-        if (ic == null) return
+    /**
+     * Deletes one grapheme cluster (or the active selection) backward and returns the predicted
+     * text prefix before the cursor after deletion, or null if the connection could not be queried.
+     */
+    fun deleteBackward(ic: InputConnection?): TextPrefix? {
+        if (ic == null) return null
         val selected = ic.getSelectedText(0)
         if (!selected.isNullOrEmpty()) {
+            val before = ic.getTextBeforeCursor(AutoCapitalizer.MAX_LOOKBACK_CHARS, 0)
             ic.commitText("", 1)
-            return
+            return before?.let {
+                TextPrefix(it, truncated = it.length >= AutoCapitalizer.MAX_LOOKBACK_CHARS)
+            }
         }
-        val before = ic.getTextBeforeCursor(16, 0)
+        val before = ic.getTextBeforeCursor(AutoCapitalizer.MAX_LOOKBACK_CHARS, 0)
         val deleteLen = computeDeleteLength(before)
-        if (deleteLen > 0) {
+        if (deleteLen > 0 && before != null) {
             ic.deleteSurroundingText(deleteLen, 0)
+            return TextPrefix(
+                text = before.subSequence(0, before.length - deleteLen),
+                truncated = before.length >= AutoCapitalizer.MAX_LOOKBACK_CHARS,
+            )
         } else {
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
+            return before?.let {
+                TextPrefix(it, truncated = it.length >= AutoCapitalizer.MAX_LOOKBACK_CHARS)
+            }
         }
     }
 
-    fun performEnter(ic: InputConnection?, enterAction: EnterAction) {
-        if (ic == null) return
+    /**
+     * Performs the contextual editor action or commits a newline. Returns true if a newline was
+     * committed directly into the field.
+     */
+    fun performEnter(ic: InputConnection?, enterAction: EnterAction): Boolean {
+        if (ic == null) return false
         val imeAction = when (enterAction) {
             EnterAction.SEARCH -> EditorInfo.IME_ACTION_SEARCH
             EnterAction.GO -> EditorInfo.IME_ACTION_GO
@@ -39,9 +62,10 @@ class InputController {
             EnterAction.NEWLINE -> EditorInfo.IME_ACTION_NONE
         }
         if (imeAction != EditorInfo.IME_ACTION_NONE && ic.performEditorAction(imeAction)) {
-            return
+            return false
         }
         ic.commitText("\n", 1)
+        return true
     }
 
     companion object {

@@ -13,6 +13,9 @@
     <string name="setup_test_label">Test typing</string>
     <string name="setup_test_hint">Tap here to test typing…</string>
     <string name="settings_title">Settings</string>
+    <string name="settings_section_typing">Typing</string>
+    <string name="settings_auto_cap_title">Auto-capitalization</string>
+    <string name="settings_auto_cap_summary">Capitalize the first letter of each sentence</string>
     <string name="action_open_settings">Open settings</string>
     <string name="action_navigate_back">Navigate back</string>
 </resources>

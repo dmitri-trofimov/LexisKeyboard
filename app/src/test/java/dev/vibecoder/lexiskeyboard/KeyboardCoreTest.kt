@@ -93,6 +93,80 @@ class KeyboardCoreTest {
     }
 
     @Test
+    fun autoCapitalizationRespectsManualDismissalDoubleTapCapsLockAndLanguageToggle() {
+        var now = 1_000L
+        val state = KeyboardState(clockMs = { now }, autoCapitalizationEnabled = true)
+
+        // Auto-caps turns Shift on at sentence start
+        state.applyAutoCaps(true)
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+
+        // Switching language at sentence start preserves auto-shift
+        state.onToggleLanguage()
+        assertEquals(Language.RU, state.language)
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+
+        // Single tap on Shift dismisses auto-shift and keeps it suppressed at the same cursor
+        now = 2_000L
+        state.onShiftPressed()
+        assertEquals(ShiftState.LOWER, state.shiftState)
+        state.applyAutoCaps(true)
+        assertEquals(ShiftState.LOWER, state.shiftState)
+
+        // Cursor move clears suppression so auto-caps can engage again
+        state.onCursorMoved()
+        state.applyAutoCaps(true)
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+
+        // Rapid double-tap on Shift starting from auto-shifted locks Caps Lock
+        now = 3_000L
+        state.onShiftPressed()
+        assertEquals(ShiftState.LOWER, state.shiftState)
+        now = 3_180L
+        state.onShiftPressed()
+        assertEquals(ShiftState.CAPS_LOCK, state.shiftState)
+
+        // Auto-caps never downgrades Caps Lock
+        state.applyAutoCaps(false)
+        assertEquals(ShiftState.CAPS_LOCK, state.shiftState)
+
+        // Turning off Caps Lock suppresses immediate re-shift at the same cursor
+        now = 4_000L
+        state.onShiftPressed()
+        assertEquals(ShiftState.LOWER, state.shiftState)
+        state.applyAutoCaps(true)
+        assertEquals(ShiftState.LOWER, state.shiftState)
+    }
+
+    @Test
+    fun manualShiftMidSentenceIsNotClearedByDelayedAutoCapsFalse() {
+        val state = KeyboardState(autoCapitalizationEnabled = true)
+
+        // User manually taps Shift mid-sentence
+        state.onShiftPressed()
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+
+        // A delayed selection update reporting shouldCapitalize = false must not cancel manual Shift
+        state.applyAutoCaps(false)
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+
+        // Disabling the auto-cap setting also leaves manual Shift untouched
+        state.setAutoCapitalizationEnabled(false)
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+
+        // Re-enable setting, commit character, engage auto-shift, then disable setting -> clears auto-shift
+        state.setAutoCapitalizationEnabled(true)
+        state.onCharacterCommitted()
+        assertEquals(ShiftState.LOWER, state.shiftState)
+        state.applyAutoCaps(true)
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+        state.setAutoCapitalizationEnabled(false)
+        assertEquals(ShiftState.LOWER, state.shiftState)
+        state.applyAutoCaps(true)
+        assertEquals(ShiftState.LOWER, state.shiftState)
+    }
+
+    @Test
     fun englishAndRussianLayoutsMatchExpectedKeyCountsAndCurrencySwap() {
         val enRows = Layouts.buildRows(Language.EN, KeyboardPage.LETTERS, ShiftState.LOWER)
         assertEquals(listOf(10, 10, 9, 9, 6), enRows.map { it.keys.size })
