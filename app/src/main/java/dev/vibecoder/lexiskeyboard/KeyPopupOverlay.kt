@@ -30,6 +30,12 @@ class KeyPopupOverlay(private val context: Context) {
     private var cellWidthPx: Float = 0f
     private var cellHeightPx: Float = 0f
     private var padPx: Float = 0f
+    private var lastNotifiedShowing: Boolean = false
+
+    var onShowingChanged: ((Boolean) -> Unit)? = null
+
+    val isShowing: Boolean
+        get() = popupWindow.isShowing
 
     val isShowingPicker: Boolean
         get() = popupWindow.isShowing && popupSpec != null
@@ -95,6 +101,7 @@ class KeyPopupOverlay(private val context: Context) {
         if (popupWindow.isShowing) {
             popupWindow.dismiss()
         }
+        notifyShowingIfChanged()
     }
 
     private fun showAnchored(
@@ -131,6 +138,15 @@ class KeyPopupOverlay(private val context: Context) {
             popupWindow.showAtLocation(anchor, Gravity.NO_GRAVITY, windowX, windowY)
         }
         popupView.invalidate()
+        notifyShowingIfChanged()
+    }
+
+    private fun notifyShowingIfChanged() {
+        val showing = popupWindow.isShowing
+        if (showing != lastNotifiedShowing) {
+            lastNotifiedShowing = showing
+            onShowingChanged?.invoke(showing)
+        }
     }
 
     private inner class PopupCanvasView(context: Context) : View(context) {

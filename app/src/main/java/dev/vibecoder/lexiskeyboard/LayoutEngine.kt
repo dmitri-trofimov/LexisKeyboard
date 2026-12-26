@@ -115,6 +115,22 @@ object LayoutEngine {
         return placed
     }
 
+    fun computeTopBarCenterStrip(
+        totalWidthPx: Float,
+        density: Float,
+        voiceAvailable: Boolean,
+    ): RectBox {
+        val barH = Theme.TOP_BAR_HEIGHT_DP * density
+        val slotW = Theme.TOP_BAR_SLOT_WIDTH_DP * density
+        val sidePad = 2f * density
+        val settingsRight = sidePad + slotW
+        val rightSlotsWidth = if (voiceAvailable) 2f * slotW else slotW
+        val clipboardLeft = totalWidthPx - sidePad - rightSlotsWidth
+        val stripLeft = settingsRight + 4f * density
+        val stripRight = (clipboardLeft - 4f * density).coerceAtLeast(stripLeft)
+        return RectBox(stripLeft, 0f, stripRight, barH)
+    }
+
     fun findKeyAt(keys: List<PlacedKey>, x: Float, y: Float): PlacedKey? {
         for (key in keys) {
             if (key.hitRect.contains(x, y)) return key

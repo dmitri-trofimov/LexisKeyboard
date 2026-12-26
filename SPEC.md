@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-**Lexis Keyboard** (`dev.vibecoder.lexiskeyboard`) is a standalone Android Input Method Editor (`InputMethodService`) with a pure Kotlin + Canvas keyboard engine (zero third-party UI dependencies in the IME) and a companion app built with Material 3 Expressive supporting both Light and Dark themes. The IME replicates the fixed dark visual style, permanent top toolbar, exact 5-row keypad geometry, English/Russian layouts, symbol pages, numpad, long-press popups, clipboard quick-paste/history, and voice dictation of the user's Yandex Keyboard configuration, powered by Gemini Live Transcription without word predictions or autocorrection.
+**Lexis Keyboard** (`dev.vibecoder.lexiskeyboard`) is a standalone Android Input Method Editor (`InputMethodService`) with a pure Kotlin + Canvas keyboard engine (zero third-party UI dependencies in the IME) and a companion app built with Material 3 Expressive supporting both Light and Dark themes. The IME replicates the fixed dark visual style, permanent top toolbar, exact 5-row keypad geometry, English/Russian layouts, symbol pages, numpad, long-press popups, system inline autofill, clipboard quick-paste/history, and voice dictation of the user's Yandex Keyboard configuration, powered by Gemini Live Transcription without word predictions or autocorrection.
 
 ## 2. Visual Palette & Geometry
 
@@ -15,8 +15,8 @@ The keyboard always renders in its fixed dark theme regardless of Android system
 | Primary character, symbol, and numpad digit keys | `#323439` | `#26282C` | `#F0F2F6` |
 | Top digit row (`1–0`) and numpad top symbol row | `#25272B` | `#1C1E21` | `#BEC4D0` |
 | Punctuation (`,`, `.`) and numpad operator (`+`, `-`, `*`, `/`, `=`) keys | `#272A30` | `#1D2025` | `#D5DAE4` |
-| Bottom language space bar & top-bar quick-paste capsule | `#1F2E4D` | `#17233B` | `#B0C7F5` (mic icon `#8AA5DF`, capsule border `#2A3F6B`) |
-| Modifier keys (`Shift`, `Backspace`, `#1?`, `ABC`, `Globe`, `12/34`, `=\<`, numpad space, panel close/clear) & top-bar icons | `#1D2026` | `#15181D` | `#9EB2D6` |
+| Bottom language space bar, top-bar quick-paste capsule & inline autofill chips | `#1F2E4D` | `#17233B` | `#B0C7F5` (autofill title `#F0F2F6`, subtitle `#9EB2D6`, space mic `#8AA5DF`, capsule border `#2A3F6B`) |
+| Modifier keys (`Shift`, `Backspace`, `#1?`, `ABC`, `Globe`, `12/34`, `=\<`, numpad space, panel close/clear), top-bar icons & pinned autofill action chips | `#1D2026` | `#15181D` | `#9EB2D6` |
 | `Enter` action key & active voice microphone button | `#4169E1` | `#3154C2` | `#FFFFFF` |
 | Voice microphone amplitude pulse halos (outer / inner) | `#264169E1` / `#4D4169E1` | — | — |
 | Voice error status caption | — | — | `#FF8A80` |
@@ -85,11 +85,14 @@ Long-pressing `.` opens a `2×8` popup grid directly above the key:
 - Top row: `& % + " - : ' @`
 - Bottom row: `; / ( ) # ! , ?`
 
-## 4. Top Toolbar, Clipboard, Input Behavior & Voice Dictation
+## 4. Top Toolbar, Inline Autofill, Clipboard, Input Behavior & Voice Dictation
 
-- **Permanent Top Toolbar & Dynamic Quick-Paste Capsule:**
+- **Permanent Top Toolbar, System Inline Autofill & Dynamic Quick-Paste Capsule:**
   - **Left slot:** Flat **Settings** gear icon button (`44 dp` touch slot) opening the companion Settings screen.
-  - **Center strip:** Dynamic compact **Quick-Paste** capsule (`Paste` in English / `Вставить` in Russian with a clipboard icon, automatically compacting to an icon-only capsule if horizontal space is constrained). Appears centered whenever the system clipboard holds fresh text copied within the last `3 min` (evaluated from `ClipDescription.getTimestamp()` and live clipboard change notifications) that has not yet been pasted via the capsule. Normal typing does not dismiss the capsule prematurely; tapping it commits the clipboard text into the target field and immediately hides the capsule.
+  - **Center strip:** Hosts system **Inline Autofill** suggestions (on Android 11+ / `API 30+` via the platform `UiVersions v1` bundle contract for passwords, passkeys, addresses, payment cards, and SMS one-time codes without third-party UI libraries; Android 8–10 uses the system autofill dropdown) together with the dynamic **Quick-Paste** capsule (`Paste` in English / `Вставить` in Russian with a clipboard icon, `30.0 dp` height, `15.0 dp` pill radius):
+    - **Quick-Paste only:** Appears centered whenever the system clipboard holds fresh text copied within the last `3 min` (evaluated from `ClipDescription.getTimestamp()` and live clipboard change notifications) that has not yet been pasted via the capsule, compacting to an icon-only capsule if horizontal space is constrained. Normal typing does not dismiss the capsule prematurely; tapping it commits the clipboard text into the target field and immediately hides the capsule.
+    - **Inline Autofill + Quick-Paste coexistence:** Up to `8` system inline autofill pills render in the Sapphire dark palette (`30.0 dp` height, `#1F2E4D` fill, `#2A3F6B` `1 dp` border). Whenever fresh unconsumed clipboard text is also available, unpinned autofill chips appear first followed immediately by the **Quick-Paste** capsule in the same horizontal strip — centered together when they fit within the center strip or smoothly horizontally scrollable when wider. Pinned autofill icon actions (`isPinned`, such as a password-manager vault shortcut) render as `30×30 dp` `#1D2026` pills docked at the right edge of the center strip whenever unpinned credential chips are present (or centered when standalone).
+    - **Surface clipping, Z-order & lifecycle:** Remote autofill surfaces update `clipBounds` continuously on layout and horizontal scroll so chips never bleed over the left Settings button or right Clipboard/Mic buttons, temporarily drop below the IME window's `PopupWindow` layer (`setZOrderedOnTop(false)`) whenever a key tap-preview or long-press character picker is visible, hide while the Clipboard History or Voice Dictation panel is open (restoring on return to the keypad), and clear immediately when the input session finishes, when switching fields, or when the platform delivers an empty autofill response (falling back to the centered **Quick-Paste** capsule if fresh clipboard text remains unconsumed).
   - **Right slots:** **Clipboard History** toggle icon button and, on the far right whenever voice input is available, a one-tap **Microphone** icon button that starts hands-free voice dictation directly.
 - **In-IME Mini-Clipboard History Panel:**
   - Tapping the top-bar Clipboard History icon replaces the 5 key rows below the top toolbar (inside the same `328.4 dp` frame) with a vertically scrollable Pure Canvas card list of up to `10` recent non-empty text clips (up to `4,000` characters per item, stored strictly in process RAM without disk persistence; re-copying an existing snippet bumps it to the top).

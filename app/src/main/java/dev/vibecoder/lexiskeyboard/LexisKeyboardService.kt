@@ -7,16 +7,23 @@ import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Size
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InlineSuggestionsRequest
+import android.view.inputmethod.InlineSuggestionsResponse
+import androidx.annotation.RequiresApi
 
 class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     private val state = KeyboardState()
     private val clipboardController = ClipboardController()
+    private val inlineAutofillController = InlineAutofillController()
     private val inputController = InputController()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val voiceInputController = VoiceInputController(
@@ -27,11 +34,14 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     )
     private var clipboardManager: ClipboardManager? = null
     private var transcriber: GeminiLiveTranscriber? = null
+    private var imeRootView: ImeRootView? = null
     private var keyboardView: KeyboardView? = null
+    private var inlineBarView: InlineAutofillBarView? = null
+    private var pendingInflatedChips: List<InflatedInlineChip>? = null
     private var pendingEnterAfterVoiceStop: Boolean = false
 
     private val quickPasteExpiryRunnable = Runnable {
-        keyboardView?.onClipboardStateChanged()
+        syncTopBarUi()
     }
 
     private val primaryClipChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
@@ -74,6 +84,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                     abortVoiceSession()
                 }
                 state.setVoiceInputEnabled(enabled)
+                syncInlineStripState()
                 keyboardView?.refreshLayout()
             }
         }
@@ -130,6 +141,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                     voiceInputController.flushPendingComposing(editorSink)
                     state.hideVoicePanel()
                     keyboardView?.resetTouchState()
+                    syncInlineStripState()
                     keyboardView?.refreshLayout()
                     if (runEnter) {
                         onEnter()
@@ -147,6 +159,10 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(quickPasteExpiryRunnable)
+        clearInlineAutofill()
+        inlineBarView = null
+        imeRootView = null
+        keyboardView = null
         clipboardManager?.let { cm ->
             runCatching { cm.removePrimaryClipChangedListener(primaryClipChangedListener) }
         }
@@ -160,7 +176,46 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     override fun onCreateInputView(): View {
         styleNavigationBar()
-        return KeyboardView(this, state, clipboardController, this).also { keyboardView = it }
+        val kv = KeyboardView(
+            context = this,
+            state = state,
+            clipboardController = clipboardController,
+            inlineAutofillController = inlineAutofillController,
+            listener = this,
+        )
+        val bar = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            InlineAutofillBarView(
+                context = this,
+                state = state,
+                clipboardController = clipboardController,
+                inlineAutofillController = inlineAutofillController,
+                onQuickPasteTapped = { onQuickPasteTapped() },
+            )
+        } else {
+            null
+        }
+        kv.onPopupShowingChanged = { showing ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                bar?.setPopupShowing(showing)
+            }
+        }
+        keyboardView = kv
+        inlineBarView = bar
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && bar != null) {
+            val pending = pendingInflatedChips
+            pendingInflatedChips = null
+            if (!pending.isNullOrEmpty() && inlineAutofillController.hasSuggestions) {
+                bar.setSuggestions(pending, kv.isPopupShowing)
+            }
+        }
+        return ImeRootView(this, state, kv, bar).also { imeRootView = it }
+    }
+
+    override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        super.onStartInput(attribute, restarting)
+        if (!restarting) {
+            clearInlineAutofill()
+        }
     }
 
     override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
@@ -178,6 +233,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         syncFromSystemClipboard(isChangeEvent = false)
         syncAutoCapsFromConnection(forceRefresh = false)
         keyboardView?.resetTouchState()
+        syncInlineStripState()
         keyboardView?.refreshLayout()
         scheduleQuickPasteExpiryIfNeeded()
     }
@@ -215,10 +271,93 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
         state.hideClipboardPanel()
         keyboardView?.resetTouchState()
+        syncInlineStripState()
+    }
+
+    override fun onFinishInput() {
+        super.onFinishInput()
+        clearInlineAutofill()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    override fun onCreateInlineSuggestionsRequest(uiExtras: Bundle): InlineSuggestionsRequest? {
+        val inputType = currentInputEditorInfo?.inputType ?: state.inputType
+        val inputClass = inputType and KeyboardState.TYPE_MASK_CLASS
+        val isNumpad = inputClass == KeyboardState.TYPE_CLASS_NUMBER ||
+            inputClass == KeyboardState.TYPE_CLASS_PHONE
+        val voiceAvailable = KeyboardSettings.isVoiceInputEnabled(this) &&
+            !KeyboardState.isPasswordInputType(inputType) &&
+            !isNumpad
+        val totalWidthPx = (imeRootView?.width?.takeIf { it > 0 }
+            ?: resources.displayMetrics.widthPixels).toFloat()
+        val density = resources.displayMetrics.density
+        val strip = LayoutEngine.computeTopBarCenterStrip(
+            totalWidthPx = totalWidthPx,
+            density = density,
+            voiceAvailable = voiceAvailable,
+        )
+        return InlineAutofillController.buildInlineSuggestionsRequest(
+            context = this,
+            uiExtras = uiExtras,
+            centerStripWidthPx = strip.width,
+            density = density,
+        )
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    override fun onInlineSuggestionsResponse(response: InlineSuggestionsResponse): Boolean {
+        val suggestions = response.inlineSuggestions
+        if (suggestions.isEmpty()) {
+            clearInlineAutofill()
+            return true
+        }
+
+        val count = suggestions.size.coerceAtMost(InlineAutofillController.MAX_SUGGESTION_COUNT)
+        val gen = inlineAutofillController.nextGeneration()
+        val results = arrayOfNulls<InflatedInlineChip>(count)
+        var remaining = count
+
+        fun onOneCompleted() {
+            remaining -= 1
+            if (remaining > 0 || gen != inlineAutofillController.generationId) return
+            val chips = results.filterNotNull()
+            if (!inlineAutofillController.onSuggestionsReady(gen, chips.size)) return
+            val bar = inlineBarView
+            if (bar != null) {
+                pendingInflatedChips = null
+                bar.setSuggestions(chips, keyboardView?.isPopupShowing == true)
+            } else {
+                pendingInflatedChips = chips.takeIf { it.isNotEmpty() }
+            }
+            keyboardView?.onClipboardStateChanged()
+        }
+
+        for (index in 0 until count) {
+            val suggestion = suggestions[index]
+            val minHeightPx = suggestion.info.inlinePresentationSpec.minSize.height
+            val targetSize = Size(ViewGroup.LayoutParams.WRAP_CONTENT, minHeightPx)
+            runCatching {
+                suggestion.inflate(this, targetSize, mainExecutor) { view ->
+                    if (gen != inlineAutofillController.generationId) return@inflate
+                    if (view != null) {
+                        results[index] = InflatedInlineChip(
+                            view = view,
+                            isPinned = suggestion.info.isPinned,
+                        )
+                    }
+                    onOneCompleted()
+                }
+            }.onFailure {
+                onOneCompleted()
+            }
+        }
+        return true
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        imeRootView?.requestLayout()
+        syncInlineStripState()
         keyboardView?.requestLayout()
         keyboardView?.refreshLayout()
     }
@@ -231,6 +370,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
         state.hideClipboardPanel()
         keyboardView?.resetTouchState()
+        syncInlineStripState()
         keyboardView?.refreshLayout()
         startActivity(
             Intent(this, SettingsActivity::class.java).apply {
@@ -246,7 +386,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         if (!text.isNullOrEmpty()) {
             onCommitText(text)
         }
-        keyboardView?.onClipboardStateChanged()
+        syncTopBarUi()
     }
 
     override fun onToggleClipboardPanel() {
@@ -255,6 +395,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
         state.toggleClipboardPanel()
         keyboardView?.resetTouchState()
+        syncInlineStripState()
         keyboardView?.refreshLayout()
     }
 
@@ -266,6 +407,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         state.hideClipboardPanel()
         onCommitText(entry.text)
         keyboardView?.resetTouchState()
+        syncInlineStripState()
         keyboardView?.refreshLayout()
     }
 
@@ -274,14 +416,14 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             if (!clipboardController.isQuickPasteVisible()) {
                 mainHandler.removeCallbacks(quickPasteExpiryRunnable)
             }
-            keyboardView?.onClipboardStateChanged()
+            syncTopBarUi()
         }
     }
 
     override fun onClipboardClearAll() {
         clipboardController.clearHistory()
         mainHandler.removeCallbacks(quickPasteExpiryRunnable)
-        keyboardView?.onClipboardStateChanged()
+        syncTopBarUi()
     }
 
     override fun onStartVoiceInput() {
@@ -316,6 +458,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             amplitude = 0f,
             errorKind = null,
         )
+        syncInlineStripState()
         keyboardView?.onVoiceUiUpdated()
         transcriber?.start(
             apiKey = apiKey,
@@ -361,6 +504,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         transcriber?.stop(flush = false)
         voiceInputController.flushPendingComposing(editorSink)
         state.hideVoicePanel()
+        syncInlineStripState()
         keyboardView?.onVoiceUiUpdated()
     }
 
@@ -377,23 +521,28 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             KeyAction.ToggleLanguage -> {
                 state.onToggleLanguage()
                 syncAutoCapsFromConnection(forceRefresh = false)
+                syncInlineStripState()
                 keyboardView?.refreshLayout()
             }
             KeyAction.SwitchToSymbols1 -> {
                 state.onSwitchPage(KeyboardPage.SYMBOLS_1)
+                syncInlineStripState()
                 keyboardView?.refreshLayout()
             }
             KeyAction.SwitchToSymbols2 -> {
                 state.onSwitchPage(KeyboardPage.SYMBOLS_2)
+                syncInlineStripState()
                 keyboardView?.refreshLayout()
             }
             KeyAction.SwitchToLetters -> {
                 state.onSwitchPage(KeyboardPage.LETTERS)
                 syncAutoCapsFromConnection(forceRefresh = false)
+                syncInlineStripState()
                 keyboardView?.refreshLayout()
             }
             KeyAction.SwitchToNumpad -> {
                 state.onSwitchPage(KeyboardPage.NUMPAD)
+                syncInlineStripState()
                 keyboardView?.refreshLayout()
             }
         }
@@ -478,7 +627,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         if (!hasClip) {
             clipboardController.onSystemClipboardCleared()
             mainHandler.removeCallbacks(quickPasteExpiryRunnable)
-            keyboardView?.onClipboardStateChanged()
+            syncTopBarUi()
             return
         }
 
@@ -486,7 +635,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         if (desc == null || !hasTextMimeType(desc)) {
             clipboardController.onSystemClipboardCleared()
             mainHandler.removeCallbacks(quickPasteExpiryRunnable)
-            keyboardView?.onClipboardStateChanged()
+            syncTopBarUi()
             return
         }
 
@@ -511,6 +660,26 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
 
         scheduleQuickPasteExpiryIfNeeded()
+        syncTopBarUi()
+    }
+
+    private fun clearInlineAutofill() {
+        pendingInflatedChips = null
+        inlineAutofillController.clear()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            inlineBarView?.clearSuggestions()
+        }
+        keyboardView?.onClipboardStateChanged()
+    }
+
+    private fun syncInlineStripState() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            inlineBarView?.syncVisibilityAndPaste()
+        }
+    }
+
+    private fun syncTopBarUi() {
+        syncInlineStripState()
         keyboardView?.onClipboardStateChanged()
     }
 

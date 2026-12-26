@@ -78,6 +78,19 @@ val checkManifestPermissions by tasks.registering {
     }
 }
 
+val checkImeMetadata by tasks.registering {
+    group = "verification"
+    description = "Verify method.xml enables system inline autofill suggestions."
+    val methodFile = file("src/main/res/xml/method.xml")
+    inputs.file(methodFile)
+    doLast {
+        val text = methodFile.readText()
+        if (!text.contains("""android:supportsInlineSuggestions="true"""")) {
+            throw GradleException("method.xml must declare android:supportsInlineSuggestions=\"true\"")
+        }
+    }
+}
+
 val checkImeUiIsolation by tasks.registering {
     group = "verification"
     description = "Verify IME core files stay pure Kotlin + Android Canvas without Compose/Material imports."
@@ -85,6 +98,8 @@ val checkImeUiIsolation by tasks.registering {
         "AutoCapitalizer.kt",
         "ClipboardController.kt",
         "GeminiLiveTranscriber.kt",
+        "InlineAutofillBarView.kt",
+        "InlineAutofillController.kt",
         "LexisKeyboardService.kt",
         "InputController.kt",
         "KeyboardModel.kt",
@@ -160,6 +175,13 @@ val checkSpecHygiene by tasks.registering {
             "AutoCapitalizer",
             "ClipboardController",
             "ClipboardEntry",
+            "ImeRootView",
+            "InflatedInlineChip",
+            "InlineAutofillBarView",
+            "InlineAutofillController",
+            "InlineChipBounds",
+            "InlineClipSlice",
+            "QuickPasteChipView",
             "TopBarTarget",
             "ClipboardPanelTarget",
             "GeminiLiveTranscriber",
@@ -202,6 +224,7 @@ tasks.register("verify") {
         "lintDebug",
         "assembleDebug",
         checkManifestPermissions,
+        checkImeMetadata,
         checkImeUiIsolation,
         checkAppThemeInvariants,
         checkSpecHygiene,

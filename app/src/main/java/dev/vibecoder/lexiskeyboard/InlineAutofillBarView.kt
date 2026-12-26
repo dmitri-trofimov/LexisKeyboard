@@ -1,0 +1,473 @@
+package dev.vibecoder.lexiskeyboard
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.os.Build
+import android.text.TextPaint
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.inline.InlineContentView
+import androidx.annotation.RequiresApi
+import androidx.core.view.isVisible
+import kotlin.math.roundToInt
+
+@SuppressLint("ViewConstructor")
+class ImeRootView(
+    context: Context,
+    private val state: KeyboardState,
+    val keyboardView: KeyboardView,
+    val inlineBarView: InlineAutofillBarView?,
+) : FrameLayout(context) {
+
+    init {
+        addView(
+            keyboardView,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
+        )
+        if (inlineBarView != null) {
+            addView(
+                inlineBarView,
+                LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),
+            )
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val desiredWidth = MeasureSpec.getSize(widthMeasureSpec)
+        val density = resources.displayMetrics.density
+        val desiredHeight = resolveSize(
+            (Theme.TOTAL_HEIGHT_DP * density).roundToInt(),
+            heightMeasureSpec,
+        )
+
+        keyboardView.measure(
+            MeasureSpec.makeMeasureSpec(desiredWidth, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(desiredHeight, MeasureSpec.EXACTLY),
+        )
+
+        val bar = inlineBarView
+        if (bar != null && bar.visibility != View.GONE) {
+            val strip = LayoutEngine.computeTopBarCenterStrip(
+                totalWidthPx = desiredWidth.toFloat(),
+                density = density,
+                voiceAvailable = state.isVoiceInputAvailable,
+            )
+            val stripW = (strip.right.roundToInt() - strip.left.roundToInt()).coerceAtLeast(0)
+            val stripH = strip.bottom.roundToInt().coerceAtLeast(0)
+            bar.measure(
+                MeasureSpec.makeMeasureSpec(stripW, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(stripH, MeasureSpec.EXACTLY),
+            )
+        }
+
+        setMeasuredDimension(desiredWidth, desiredHeight)
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val w = right - left
+        val h = bottom - top
+        keyboardView.layout(0, 0, w, h)
+
+        val bar = inlineBarView
+        if (bar != null && bar.visibility != View.GONE) {
+            val density = resources.displayMetrics.density
+            val strip = LayoutEngine.computeTopBarCenterStrip(
+                totalWidthPx = w.toFloat(),
+                density = density,
+                voiceAvailable = state.isVoiceInputAvailable,
+            )
+            bar.layout(
+                strip.left.roundToInt(),
+                0,
+                strip.right.roundToInt(),
+                strip.bottom.roundToInt(),
+            )
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration?) {
+        super.onConfigurationChanged(newConfig)
+        requestLayout()
+        inlineBarView?.requestLayout()
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.R)
+data class InflatedInlineChip(
+    val view: InlineContentView,
+    val isPinned: Boolean,
+)
+
+@RequiresApi(Build.VERSION_CODES.R)
+@SuppressLint("ViewConstructor")
+class InlineAutofillBarView(
+    context: Context,
+    private val state: KeyboardState,
+    private val clipboardController: ClipboardController,
+    private val inlineAutofillController: InlineAutofillController,
+    private val onQuickPasteTapped: () -> Unit,
+) : LinearLayout(context) {
+
+    private val density: Float
+        get() = resources.displayMetrics.density
+
+    private val scrollRow = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER
+    }
+
+    private val scrollView = HorizontalScrollView(context).apply {
+        isHorizontalScrollBarEnabled = false
+        overScrollMode = OVER_SCROLL_NEVER
+        isFillViewport = true
+        clipToPadding = true
+        addView(
+            scrollRow,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        setOnScrollChangeListener { _, _, _, _, _ ->
+            updateInlineClipBounds()
+        }
+    }
+
+    private val pinnedRow = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        visibility = View.GONE
+    }
+
+    private val pasteChipView = QuickPasteChipView(
+        context = context,
+        labelProvider = { state.language.pasteLabel },
+        onTap = onQuickPasteTapped,
+    )
+
+    private val scrollableInlineViews = ArrayList<InlineContentView>(InlineAutofillController.MAX_SUGGESTION_COUNT)
+    private val pinnedInlineViews = ArrayList<InlineContentView>(2)
+    private var popupShowing: Boolean = false
+
+    init {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        visibility = View.GONE
+
+        addView(
+            scrollView,
+            LayoutParams(0, LayoutParams.MATCH_PARENT, 1f),
+        )
+        addView(
+            pinnedRow,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT),
+        )
+    }
+
+    fun setSuggestions(chips: List<InflatedInlineChip>, isPopupCurrentlyShowing: Boolean) {
+        popupShowing = isPopupCurrentlyShowing
+        detachAllInlineViews()
+        if (chips.isEmpty()) {
+            syncVisibilityAndPaste()
+            return
+        }
+
+        val d = density
+        val pillHeightPx = (Theme.TOP_BAR_PILL_HEIGHT_DP * d).roundToInt()
+        val gapPx = (CHIP_GAP_DP * d).roundToInt()
+
+        val unpinned = chips.filterNot { it.isPinned }
+        val pinned = chips.filter { it.isPinned }
+        val dockPinned = InlineAutofillController.shouldDockPinnedSeparately(
+            unpinnedCount = unpinned.size,
+            pinnedCount = pinned.size,
+        )
+
+        val rowItems = if (dockPinned) unpinned else chips
+        for ((index, chip) in rowItems.withIndex()) {
+            chip.view.setZOrderedOnTop(!popupShowing)
+            val origLp = chip.view.layoutParams
+            val chipW = origLp?.width?.takeIf { it > 0 } ?: LayoutParams.WRAP_CONTENT
+            val chipH = origLp?.height?.takeIf { it > 0 } ?: pillHeightPx
+            val lp = LayoutParams(chipW, chipH).apply {
+                if (index > 0) marginStart = gapPx
+            }
+            scrollRow.addView(chip.view, lp)
+            scrollableInlineViews.add(chip.view)
+        }
+
+        val pasteLp = LayoutParams(LayoutParams.WRAP_CONTENT, pillHeightPx).apply {
+            if (rowItems.isNotEmpty()) marginStart = gapPx
+        }
+        scrollRow.addView(pasteChipView, pasteLp)
+
+        if (dockPinned) {
+            for (chip in pinned) {
+                chip.view.setZOrderedOnTop(!popupShowing)
+                val origLp = chip.view.layoutParams
+                val chipW = origLp?.width?.takeIf { it > 0 } ?: LayoutParams.WRAP_CONTENT
+                val chipH = origLp?.height?.takeIf { it > 0 } ?: pillHeightPx
+                val lp = LayoutParams(chipW, chipH).apply {
+                    marginStart = gapPx
+                }
+                pinnedRow.addView(chip.view, lp)
+                pinnedInlineViews.add(chip.view)
+            }
+            pinnedRow.visibility = View.VISIBLE
+        } else {
+            pinnedRow.visibility = View.GONE
+        }
+
+        scrollView.scrollTo(0, 0)
+        syncVisibilityAndPaste()
+        post { updateInlineClipBounds() }
+    }
+
+    fun clearSuggestions() {
+        detachAllInlineViews()
+        syncVisibilityAndPaste()
+    }
+
+    fun setPopupShowing(showing: Boolean) {
+        if (popupShowing == showing) return
+        popupShowing = showing
+        updateInlineClipBounds()
+    }
+
+    fun syncVisibilityAndPaste() {
+        val shouldShow = inlineAutofillController.isStripVisible(
+            voicePanelVisible = state.voiceUiState.visible,
+            clipboardPanelVisible = state.clipboardPanelVisible,
+        ) && (scrollableInlineViews.isNotEmpty() || pinnedInlineViews.isNotEmpty())
+
+        if (!shouldShow) {
+            for (v in scrollableInlineViews) {
+                v.setZOrderedOnTop(false)
+            }
+            for (v in pinnedInlineViews) {
+                v.setZOrderedOnTop(false)
+            }
+            if (visibility != View.GONE) {
+                visibility = View.GONE
+                (parent as? View)?.requestLayout()
+            }
+            return
+        }
+
+        val pasteVisible = clipboardController.isQuickPasteVisible()
+        val desiredPasteVis = if (pasteVisible) View.VISIBLE else View.GONE
+        if (pasteChipView.visibility != desiredPasteVis) {
+            pasteChipView.visibility = desiredPasteVis
+        }
+        pasteChipView.refreshLabel()
+
+        if (visibility != View.VISIBLE) {
+            visibility = View.VISIBLE
+        }
+        (parent as? View)?.requestLayout()
+        requestLayout()
+        updateInlineClipBounds()
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        updateInlineClipBounds()
+    }
+
+    override fun onDetachedFromWindow() {
+        for (v in scrollableInlineViews) {
+            v.setZOrderedOnTop(false)
+        }
+        for (v in pinnedInlineViews) {
+            v.setZOrderedOnTop(false)
+        }
+        super.onDetachedFromWindow()
+    }
+
+    private fun detachAllInlineViews() {
+        for (v in scrollableInlineViews) {
+            v.setZOrderedOnTop(false)
+        }
+        for (v in pinnedInlineViews) {
+            v.setZOrderedOnTop(false)
+        }
+        scrollableInlineViews.clear()
+        pinnedInlineViews.clear()
+        scrollRow.removeAllViews()
+        pinnedRow.removeAllViews()
+        pinnedRow.visibility = View.GONE
+    }
+
+    private fun updateInlineClipBounds() {
+        val active = isVisible
+        val zOnTop = active && !popupShowing
+
+        for (view in scrollableInlineViews) {
+            view.setZOrderedOnTop(zOnTop)
+            if (!active) continue
+            val slice = InlineAutofillController.computeHorizontalClip(
+                childLeftPx = view.left,
+                childWidthPx = view.width,
+                scrollXPx = scrollView.scrollX,
+                viewportWidthPx = scrollView.width,
+            )
+            if (slice.visible) {
+                if (view.visibility != View.VISIBLE) {
+                    view.visibility = View.VISIBLE
+                }
+                view.clipBounds = Rect(slice.clipLeftPx, 0, slice.clipRightPx, view.height)
+            } else {
+                view.clipBounds = EMPTY_RECT
+                if (view.visibility != View.INVISIBLE) {
+                    view.visibility = View.INVISIBLE
+                }
+            }
+        }
+
+        for (view in pinnedInlineViews) {
+            view.setZOrderedOnTop(zOnTop)
+            if (!active) continue
+            if (view.visibility != View.VISIBLE) {
+                view.visibility = View.VISIBLE
+            }
+            view.clipBounds = if (view.width > 0 && view.height > 0) {
+                Rect(0, 0, view.width, view.height)
+            } else {
+                EMPTY_RECT
+            }
+        }
+    }
+
+    @SuppressLint("ViewConstructor")
+    private class QuickPasteChipView(
+        context: Context,
+        private val labelProvider: () -> String,
+        onTap: () -> Unit,
+    ) : View(context) {
+
+        private val density: Float
+            get() = resources.displayMetrics.density
+
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Theme.POPUP_SELECTED_BG
+        }
+        private val iconStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Theme.TEXT_SPACE
+            textAlign = Paint.Align.LEFT
+            typeface = Typeface.SANS_SERIF
+        }
+        private val drawRectF = RectF()
+        private val iconPath = Path()
+        private var cachedLabel: String = ""
+
+        init {
+            isClickable = true
+            isFocusable = false
+            isHapticFeedbackEnabled = true
+            setOnClickListener { onTap() }
+            refreshLabel()
+        }
+
+        fun refreshLabel() {
+            val next = labelProvider()
+            contentDescription = next
+            if (next != cachedLabel) {
+                cachedLabel = next
+                requestLayout()
+                invalidate()
+            }
+        }
+
+        override fun dispatchSetPressed(pressed: Boolean) {
+            super.dispatchSetPressed(pressed)
+            invalidate()
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            }
+            return super.onTouchEvent(event)
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val d = density
+            val label = labelProvider()
+            cachedLabel = label
+            textPaint.textSize = Theme.TEXT_TOP_BAR_CHIP_DP * d
+            val textW = textPaint.measureText(label)
+            val hPad = 12.5f * d
+            val iconSpan = 13.5f * d
+            val iconGap = 5.5f * d
+            val w = (hPad * 2f + iconSpan + iconGap + textW).roundToInt()
+            val h = (Theme.TOP_BAR_PILL_HEIGHT_DP * d).roundToInt()
+            setMeasuredDimension(
+                resolveSize(w, widthMeasureSpec),
+                resolveSize(h, heightMeasureSpec),
+            )
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            val d = density
+            val halfStroke = 0.5f * d
+            val pillRadius = (h - d) * 0.5f
+
+            drawRectF.set(halfStroke, halfStroke, w - halfStroke, h - halfStroke)
+            fillPaint.color = if (isPressed) Theme.KEY_SPACE_PRESSED_BG else Theme.KEY_SPACE_BG
+            canvas.drawRoundRect(drawRectF, pillRadius, pillRadius, fillPaint)
+
+            borderPaint.strokeWidth = 1f * d
+            canvas.drawRoundRect(drawRectF, pillRadius, pillRadius, borderPaint)
+
+            val cy = h * 0.5f
+            val iconCx = 12.5f * d + 6.5f * d
+            KeyboardView.drawClipboardGlyph(
+                canvas = canvas,
+                cx = iconCx,
+                cy = cy,
+                density = d,
+                scale = 0.82f,
+                color = Theme.TEXT_SPACE,
+                strokePaint = iconStrokePaint,
+                path = iconPath,
+                rectF = drawRectF,
+            )
+
+            textPaint.textSize = Theme.TEXT_TOP_BAR_CHIP_DP * d
+            val fm = textPaint.fontMetrics
+            val baseline = cy - (fm.ascent + fm.descent) * 0.5f
+            val textX = 12.5f * d + 13.5f * d + 5.5f * d
+            canvas.drawText(cachedLabel, textX, baseline, textPaint)
+        }
+    }
+
+    companion object {
+        private const val CHIP_GAP_DP: Float = 6.0f
+        private val EMPTY_RECT: Rect = Rect(0, 0, 0, 0)
+    }
+}

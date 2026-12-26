@@ -27,6 +27,7 @@ class KeyboardView(
     context: Context,
     private val state: KeyboardState,
     private val clipboardController: ClipboardController,
+    private val inlineAutofillController: InlineAutofillController,
     private val listener: Listener,
 ) : View(context) {
 
@@ -73,6 +74,15 @@ class KeyboardView(
         get() = Theme.KEY_CORNER_RADIUS_DP * density
     private val touchSlopPx: Float = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val popupOverlay = KeyPopupOverlay(context)
+
+    var onPopupShowingChanged: ((Boolean) -> Unit)?
+        get() = popupOverlay.onShowingChanged
+        set(value) {
+            popupOverlay.onShowingChanged = value
+        }
+
+    val isPopupShowing: Boolean
+        get() = popupOverlay.isShowing
 
     private var placedKeys: List<PlacedKey> = emptyList()
     private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
@@ -370,7 +380,12 @@ class KeyboardView(
             topBarClipboardRect.set(w - sidePad - slotW, 0f, w, barH)
         }
 
-        val showPaste = !state.clipboardPanelVisible && clipboardController.isQuickPasteVisible()
+        val showPaste = !state.clipboardPanelVisible &&
+            !inlineAutofillController.isStripVisible(
+                voicePanelVisible = state.voiceUiState.visible,
+                clipboardPanelVisible = state.clipboardPanelVisible,
+            ) &&
+            clipboardController.isQuickPasteVisible()
         topBarPasteVisible = showPaste
         if (!showPaste) {
             topBarPasteRect.setEmpty()
@@ -378,9 +393,10 @@ class KeyboardView(
             return
         }
 
-        val stripLeft = topBarSettingsRect.right + 4f * d
-        val stripRight = topBarClipboardRect.left - 4f * d
-        val availW = (stripRight - stripLeft).coerceAtLeast(0f)
+        val centerStrip = LayoutEngine.computeTopBarCenterStrip(w, d, state.isVoiceInputAvailable)
+        val stripLeft = centerStrip.left
+        val stripRight = centerStrip.right
+        val availW = centerStrip.width.coerceAtLeast(0f)
 
         val label = state.language.pasteLabel
         leftTextPaint.textSize = Theme.TEXT_TOP_BAR_CHIP_DP * d
@@ -1451,39 +1467,17 @@ class KeyboardView(
         scale: Float,
         color: Int,
     ) {
-        val s = density * scale
-        iconStrokePaint.color = color
-        iconFillPaint.color = color
-        iconStrokePaint.strokeWidth = 1.7f * s
-
-        // Board body with top gap for the clip tab
-        val left = cx - 6.4f * s
-        val right = cx + 6.4f * s
-        val top = cy - 6.4f * s
-        val bottom = cy + 8.4f * s
-        val corner = 1.8f * s
-        val tabHalf = 3.2f * s
-
-        iconPath.reset()
-        iconPath.moveTo(cx - tabHalf, top)
-        iconPath.lineTo(left + corner, top)
-        iconPath.quadTo(left, top, left, top + corner)
-        iconPath.lineTo(left, bottom - corner)
-        iconPath.quadTo(left, bottom, left + corner, bottom)
-        iconPath.lineTo(right - corner, bottom)
-        iconPath.quadTo(right, bottom, right, bottom - corner)
-        iconPath.lineTo(right, top + corner)
-        iconPath.quadTo(right, top, right - corner, top)
-        iconPath.lineTo(cx + tabHalf, top)
-        canvas.drawPath(iconPath, iconStrokePaint)
-
-        // Top clip tab
-        drawRectF.set(cx - tabHalf, cy - 8.3f * s, cx + tabHalf, cy - 4.7f * s)
-        canvas.drawRoundRect(drawRectF, 1.3f * s, 1.3f * s, iconStrokePaint)
-
-        // Two subtle horizontal lines on the board
-        canvas.drawLine(cx - 3.3f * s, cy - 0.3f * s, cx + 3.3f * s, cy - 0.3f * s, iconStrokePaint)
-        canvas.drawLine(cx - 3.3f * s, cy + 3.6f * s, cx + 1.8f * s, cy + 3.6f * s, iconStrokePaint)
+        drawClipboardGlyph(
+            canvas = canvas,
+            cx = cx,
+            cy = cy,
+            density = density,
+            scale = scale,
+            color = color,
+            strokePaint = iconStrokePaint,
+            path = iconPath,
+            rectF = drawRectF,
+        )
     }
 
     private fun drawMicrophoneIcon(
@@ -1686,5 +1680,47 @@ class KeyboardView(
     companion object {
         private const val CLIPBOARD_CARD_HEIGHT_DP: Float = 48.0f
         private const val CLIPBOARD_CARD_GAP_DP: Float = 6.0f
+
+        internal fun drawClipboardGlyph(
+            canvas: Canvas,
+            cx: Float,
+            cy: Float,
+            density: Float,
+            scale: Float,
+            color: Int,
+            strokePaint: Paint,
+            path: Path,
+            rectF: RectF,
+        ) {
+            val s = density * scale
+            strokePaint.color = color
+            strokePaint.strokeWidth = 1.7f * s
+
+            val left = cx - 6.4f * s
+            val right = cx + 6.4f * s
+            val top = cy - 6.4f * s
+            val bottom = cy + 8.4f * s
+            val corner = 1.8f * s
+            val tabHalf = 3.2f * s
+
+            path.reset()
+            path.moveTo(cx - tabHalf, top)
+            path.lineTo(left + corner, top)
+            path.quadTo(left, top, left, top + corner)
+            path.lineTo(left, bottom - corner)
+            path.quadTo(left, bottom, left + corner, bottom)
+            path.lineTo(right - corner, bottom)
+            path.quadTo(right, bottom, right, bottom - corner)
+            path.lineTo(right, top + corner)
+            path.quadTo(right, top, right - corner, top)
+            path.lineTo(cx + tabHalf, top)
+            canvas.drawPath(path, strokePaint)
+
+            rectF.set(cx - tabHalf, cy - 8.3f * s, cx + tabHalf, cy - 4.7f * s)
+            canvas.drawRoundRect(rectF, 1.3f * s, 1.3f * s, strokePaint)
+
+            canvas.drawLine(cx - 3.3f * s, cy - 0.3f * s, cx + 3.3f * s, cy - 0.3f * s, strokePaint)
+            canvas.drawLine(cx - 3.3f * s, cy + 3.6f * s, cx + 1.8f * s, cy + 3.6f * s, strokePaint)
+        }
     }
 }
