@@ -1,6 +1,6 @@
-# Android Keyboard
+# OpenKeyboard
 
-Standalone Android Input Method Editor (`dev.vibecoder.androidkeyboard`) built from scratch in Kotlin with zero third-party UI dependencies.
+Standalone Android Input Method Editor (`dev.vibecoder.androidkeyboard`) with a pure Kotlin + Canvas IME and a Material 3 Expressive companion app supporting Light and Dark themes.
 
 - **Specification:** [SPEC.md](SPEC.md)
 - **Verification & invariants:** [AGENTS.md](AGENTS.md)

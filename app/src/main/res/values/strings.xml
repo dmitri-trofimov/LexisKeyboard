@@ -1,16 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Android Keyboard</string>
-    <string name="subtype_en_us">English</string>
-    <string name="subtype_ru_ru">Русский</string>
-    <string name="setup_title">Android Keyboard</string>
+    <string name="app_name">OpenKeyboard</string>
+    <string name="setup_title">OpenKeyboard</string>
     <string name="setup_subtitle">Enable the keyboard in system settings, then select it as your active input method.</string>
-    <string name="setup_enable_button">1. Enable Android Keyboard</string>
-    <string name="setup_select_button">2. Select Android Keyboard</string>
-    <string name="setup_status_enabled">✓ Enabled in system settings</string>
-    <string name="setup_status_not_enabled">• Not enabled yet</string>
-    <string name="setup_status_selected">✓ Active keyboard</string>
-    <string name="setup_status_not_selected">• Not selected as active keyboard</string>
-    <string name="setup_status_format">%1$s\n%2$s</string>
+    <string name="setup_status_title">Status</string>
+    <string name="setup_enable_button">Enable OpenKeyboard</string>
+    <string name="setup_select_button">Select OpenKeyboard</string>
+    <string name="setup_status_enabled">Enabled in system settings</string>
+    <string name="setup_status_not_enabled">Not enabled yet</string>
+    <string name="setup_status_selected">Active keyboard</string>
+    <string name="setup_status_not_selected">Not selected as active keyboard</string>
+    <string name="setup_test_label">Test typing</string>
     <string name="setup_test_hint">Tap here to test typing…</string>
+    <string name="settings_title">Settings</string>
+    <string name="action_open_settings">Open settings</string>
+    <string name="action_navigate_back">Navigate back</string>
 </resources>

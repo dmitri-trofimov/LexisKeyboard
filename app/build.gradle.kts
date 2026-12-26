@@ -1,10 +1,11 @@
 plugins {
     id("com.android.application")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
     namespace = "dev.vibecoder.androidkeyboard"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "dev.vibecoder.androidkeyboard"
@@ -18,6 +19,10 @@ android {
         release {
             isMinifyEnabled = false
         }
+    }
+
+    buildFeatures {
+        compose = true
     }
 
     compileOptions {
@@ -38,6 +43,15 @@ android {
 }
 
 dependencies {
+    implementation(platform("androidx.compose:compose-bom:2026.09.00"))
+    implementation("androidx.activity:activity-compose:1.13.1")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.material3:material3:1.5.0")
+
+    debugImplementation("androidx.compose.ui:ui-tooling")
+
     testImplementation("junit:junit:4.13.2")
 }
 
@@ -54,6 +68,65 @@ val checkManifestPermissions by tasks.registering {
         val forbidden = found - allowed
         if (forbidden.isNotEmpty()) {
             throw GradleException("Forbidden permissions in AndroidManifest.xml: $forbidden")
+        }
+    }
+}
+
+val checkImeUiIsolation by tasks.registering {
+    group = "verification"
+    description = "Verify IME core files stay pure Kotlin + Android Canvas without Compose/Material imports."
+    val imeFiles = listOf(
+        "AndroidKeyboardService.kt",
+        "InputController.kt",
+        "KeyboardModel.kt",
+        "KeyboardState.kt",
+        "KeyboardView.kt",
+        "KeyPopupOverlay.kt",
+        "LayoutEngine.kt",
+        "Layouts.kt",
+        "Theme.kt",
+    ).map { file("src/main/java/dev/vibecoder/androidkeyboard/$it") }
+    inputs.files(imeFiles)
+    doLast {
+        val forbiddenPrefixes = listOf("import androidx.compose.", "import com.google.android.material.")
+        val violations = mutableListOf<String>()
+        for (f in imeFiles) {
+            if (!f.exists()) continue
+            val lines = f.readLines()
+            for (line in lines) {
+                val trimmed = line.trim()
+                if (forbiddenPrefixes.any { trimmed.startsWith(it) }) {
+                    violations += "${f.name}: $trimmed"
+                }
+            }
+        }
+        if (violations.isNotEmpty()) {
+            throw GradleException("IME core files must remain pure Canvas without Compose/Material imports:\n${violations.joinToString("\n")}")
+        }
+    }
+}
+
+val checkAppThemeInvariants by tasks.registering {
+    group = "verification"
+    description = "Verify companion app theme enforces Material 3 Expressive and Light + Dark theme support."
+    val themeFile = file("src/main/java/dev/vibecoder/androidkeyboard/ui/AppTheme.kt")
+    inputs.file(themeFile)
+    doLast {
+        if (!themeFile.exists()) {
+            throw GradleException("Missing AppTheme.kt")
+        }
+        val text = themeFile.readText()
+        val requiredTokens = listOf(
+            "MaterialExpressiveTheme",
+            "MotionScheme.expressive()",
+            "isSystemInDarkTheme",
+            "dynamicDarkColorScheme",
+            "dynamicLightColorScheme",
+            "darkColorScheme",
+        )
+        val missing = requiredTokens.filterNot { text.contains(it) }
+        if (missing.isNotEmpty()) {
+            throw GradleException("AppTheme.kt violates M3 Expressive / Light+Dark invariants; missing: $missing")
         }
     }
 }
@@ -78,6 +151,11 @@ val checkSpecHygiene by tasks.registering {
             "InputController",
             "AndroidKeyboardService",
             "SetupActivity",
+            "SettingsActivity",
+            "AppTheme",
+            "SetupScreen",
+            "SettingsScreen",
+            "MaterialExpressiveTheme",
             "KeyPopupOverlay",
             "KeyboardModel",
             "LayoutEngine",
@@ -96,5 +174,13 @@ val checkSpecHygiene by tasks.registering {
 tasks.register("verify") {
     group = "verification"
     description = "Run full verification suite: unit tests, lint, debug APK build, and hygiene checks."
-    dependsOn("testDebugUnitTest", "lintDebug", "assembleDebug", checkManifestPermissions, checkSpecHygiene)
+    dependsOn(
+        "testDebugUnitTest",
+        "lintDebug",
+        "assembleDebug",
+        checkManifestPermissions,
+        checkImeUiIsolation,
+        checkAppThemeInvariants,
+        checkSpecHygiene,
+    )
 }

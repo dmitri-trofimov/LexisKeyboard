@@ -1,4 +1,4 @@
-# AGENTS.md — Android Keyboard
+# AGENTS.md — OpenKeyboard
 
 ## Commands
 
@@ -6,18 +6,20 @@
   ```powershell
   .\gradlew.bat verify
   ```
-  Runs JVM unit tests (`testDebugUnitTest`), Android Lint with warnings-as-errors (`lintDebug`), debug APK build (`assembleDebug`), manifest permission check, and `SPEC.md` hygiene check.
+  Runs JVM unit tests (`testDebugUnitTest`), Android Lint with warnings-as-errors (`lintDebug`), debug APK build (`assembleDebug`), manifest permission check, IME UI isolation check, M3 Expressive light/dark theme invariant check, and `SPEC.md` hygiene check.
 - **Unit tests only:** `.\gradlew.bat :app:testDebugUnitTest`
 - **Build debug APK:** `.\gradlew.bat :app:assembleDebug` -> `app/build/outputs/apk/debug/app-debug.apk`
+- **Auto-install on connected phone:** Whenever a debug APK build finishes (`verify` or `assembleDebug`) and a physical phone is reachable via ADB (including Wireless Debugging — wait 2 seconds and retry once if the ADB daemon just started), always install the APK automatically with `adb install -r app/build/outputs/apk/debug/app-debug.apk` without asking first.
 
 ## Non-Negotiable Invariants
 
-1. **Zero third-party UI dependencies:** Pure Kotlin + Android SDK (`Canvas`, `View`, `PopupWindow`, `InputMethodService`). Do not add Compose, AppCompat, Material, or keyboard libraries.
-2. **Strict permissions:** Only `android.permission.VIBRATE` is allowed in `AndroidManifest.xml`.
-3. **Default language is English:** Service always initializes to `EN` (`QWERTY`) with `RU` (`ЙЦУКЕН`) available via the Globe key.
-4. **No dead touch zones:** Every pixel inside a key row maps to a key.
-5. **Fixed dark theme & dark nav bar:** Keyboard background and system navigation bar stay `#121212` regardless of system light/dark mode.
-6. **Spec sync:** Update `SPEC.md` in the same change whenever user-facing behavior, layouts, timings, or invariants change. Keep `SPEC.md` strictly current-state and free of internal Kotlin type names.
+1. **Pure Canvas IME (zero UI library overhead):** The input method service (`AndroidKeyboardService`, `KeyboardView`, `KeyPopupOverlay`, and layout/input engine) must stay pure Kotlin + Android SDK (`Canvas`, `View`, `PopupWindow`, `InputMethodService`) with zero Compose, Material, or keyboard library imports.
+2. **Companion App UI — Material 3 Expressive + Light & Dark theme:** Every companion app screen (Setup, Settings, and any future screens) must use Jetpack Compose with **Material 3 Expressive** (`MaterialExpressiveTheme`, `MotionScheme.expressive()`, expressive typography/shapes/components) and support **both Light and Dark system themes** with edge-to-edge system bars.
+3. **Strict permissions:** Only `android.permission.VIBRATE` is allowed in `AndroidManifest.xml`.
+4. **Default language is English:** Service always initializes to `EN` (`QWERTY`) with `RU` (`ЙЦУКЕН`) available via the Globe key.
+5. **No dead touch zones:** Every pixel inside a key row maps to a key.
+6. **Fixed dark IME & dark IME nav bar:** The keyboard canvas and system navigation bar beneath the IME stay `#121212` regardless of system light/dark mode.
+7. **Spec sync:** Update `SPEC.md` in the same change whenever user-facing behavior, layouts, timings, or invariants change. Keep `SPEC.md` strictly current-state and free of internal Kotlin type names.
 
 ## Agent Semantic Verification Checklist
 
@@ -26,4 +28,5 @@ Before concluding a change, audit modified code against `SPEC.md`:
 - Does multi-touch cleanly commit the prior held key when a second pointer goes down, without leaving stuck pressed visuals or dangling popups?
 - Are long-press timers and Backspace repeat callbacks reliably cancelled on `ACTION_UP`, `ACTION_CANCEL`, window detach, and layout switches?
 - Does `Backspace` delete surrogate pairs / emojis cleanly without leaving unpaired surrogates?
+- Do all companion app screens follow Material 3 Expressive guidelines and render legibly in both Light and Dark themes (including edge-to-edge system bars)?
 - Are unit tests deterministic (no real `Thread.sleep` or wall-clock dependencies)?

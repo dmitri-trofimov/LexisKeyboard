@@ -1,8 +1,8 @@
-# Android Keyboard — Specification
+# OpenKeyboard — Specification
 
 ## 1. Overview
 
-**Android Keyboard** (`dev.vibecoder.androidkeyboard`) is a standalone Android Input Method Editor (`InputMethodService`) built from scratch in Kotlin with zero third-party UI dependencies. It replicates the fixed dark visual style, exact 5-row geometry, English/Russian layouts, symbol pages, numpad, and long-press popups of the user's Yandex Keyboard configuration, without a top bar, suggestions, autocorrection, voice input, or settings screen.
+**OpenKeyboard** (`dev.vibecoder.androidkeyboard`) is a standalone Android Input Method Editor (`InputMethodService`) with a pure Kotlin + Canvas keyboard engine (zero third-party UI dependencies in the IME) and a companion app built with Material 3 Expressive supporting both Light and Dark themes. The IME replicates the fixed dark visual style, exact 5-row geometry, English/Russian layouts, symbol pages, numpad, and long-press popups of the user's Yandex Keyboard configuration, without a top bar, suggestions, autocorrection, or voice input.
 
 ## 2. Visual Palette & Geometry
 
@@ -37,6 +37,7 @@ The keyboard always renders in its fixed dark theme regardless of Android system
 ## 3. Layouts & Symbols
 
 ### Default Language & Switching
+- Registers a single universal ASCII-capable IME subtype (`mul`, `overridesImplicitlyEnabledSubtype="true"`) so Android's input method picker shows one clean **OpenKeyboard** entry without per-language duplicates while remaining eligible for password/ASCII fields.
 - Default language on service initialization is **English** (`QWERTY`).
 - Tapping the left-hand **Globe** key toggles between **English** and **Russian** (`ЙЦУКЕН`) and stays in letter mode.
 - The space bar displays the active language name (`English` or `Русский`) with no microphone icon.
@@ -97,8 +98,19 @@ Long-pressing `.` opens a `2×8` popup grid directly above the key:
 - **Contextual Enter:** Inspects `EditorInfo.imeOptions` and renders the appropriate icon (`Enter ↵`, `Search 🔍`, `Go/Next →`, `Send ➤`, `Done ✓`), invoking the editor action or inserting `\n` when multiline / `IME_FLAG_NO_ENTER_ACTION` is set.
 - **Haptic feedback:** Triggers system keyboard tap vibration on key press (`ACTION_DOWN`). Sound is off.
 
-## 5. Activation Flow & Permissions
+## 5. Companion App, Settings & Permissions
 
-- **No keyboard settings screen** is registered on the IME.
-- A minimal launcher screen provides two buttons — *Enable Android Keyboard* (opens `ACTION_INPUT_METHOD_SETTINGS`) and *Select Android Keyboard* (opens the system IME picker) — along with live enabled/selected status and a single test text input field.
-- **Permissions invariant:** Only `android.permission.VIBRATE` is declared. No network, microphone, storage, or contact permissions are permitted.
+### Companion App Design Invariants
+- **Material 3 Expressive:** All companion app screens use Material 3 Expressive (expressive motion physics, flexible top app bars, emphasized typography, and shape-morphing controls).
+- **Light & Dark Theme Support:** All companion app screens automatically adapt to the Android system Light and Dark theme with edge-to-edge system bar styling, using Dynamic Color on Android 12+ (`API 31+`) and an accessible Sapphire-seeded Light/Dark static color scheme fallback on Android 8–11 (`API 26–30`).
+
+### Launcher Setup Screen
+- Displays a medium flexible top app bar titled *OpenKeyboard* with a trailing filled-tonal **Settings** icon button that opens the Settings screen.
+- Shows a live enabled/selected status card, *Enable OpenKeyboard* (opens `ACTION_INPUT_METHOD_SETTINGS`) and *Select OpenKeyboard* (opens the system IME picker) buttons, and a single test text input field.
+
+### Settings Screen
+- Accessible both from the setup screen's top app bar **Settings** button and from Android System Keyboard Settings (registered as the IME's `settingsActivity`).
+- Displays a medium flexible top app bar titled *Settings* with a leading back navigation button and an empty themed surface body.
+
+### Permissions Invariant
+- Only `android.permission.VIBRATE` is declared. No network, microphone, storage, or contact permissions are permitted.

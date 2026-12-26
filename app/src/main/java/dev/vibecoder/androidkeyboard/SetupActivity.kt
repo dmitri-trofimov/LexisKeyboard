@@ -1,99 +1,79 @@
 package dev.vibecoder.androidkeyboard
 
-import android.app.Activity
 import android.content.Intent
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.provider.Settings
-import android.util.TypedValue
-import android.view.Gravity
 import android.view.inputmethod.InputMethodManager
-import android.widget.Button
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.TextView
-import kotlin.math.roundToInt
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MediumFlexibleTopAppBar
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import dev.vibecoder.androidkeyboard.ui.AppTheme
 
-class SetupActivity : Activity() {
+class SetupActivity : ComponentActivity() {
 
-    private lateinit var statusView: TextView
+    private var isEnabled by mutableStateOf(false)
+    private var isSelected by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
-        val d = resources.displayMetrics.density
-        val pad = (24 * d).roundToInt()
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Theme.BG_COLOR)
-            setPadding(pad, (48 * d).roundToInt(), pad, pad)
-        }
-
-        val title = TextView(this).apply {
-            text = getString(R.string.setup_title)
-            setTextColor(Theme.TEXT_PRIMARY)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        root.addView(title)
-
-        val subtitle = TextView(this).apply {
-            text = getString(R.string.setup_subtitle)
-            setTextColor(Theme.TEXT_HINT)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            setPadding(0, (8 * d).roundToInt(), 0, (16 * d).roundToInt())
-        }
-        root.addView(subtitle)
-
-        statusView = TextView(this).apply {
-            setTextColor(Theme.TEXT_PRIMARY)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setPadding(0, 0, 0, (20 * d).roundToInt())
-        }
-        root.addView(statusView)
-
-        val enableButton = createActionButton(
-            label = getString(R.string.setup_enable_button),
-            bgColor = Theme.KEY_SPACE_BG,
-        ) {
-            startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
-        }
-        root.addView(enableButton)
-
-        val selectButton = createActionButton(
-            label = getString(R.string.setup_select_button),
-            bgColor = Theme.KEY_ENTER_BG,
-        ) {
-            val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-            imm.showInputMethodPicker()
-        }
-        root.addView(selectButton)
-
-        val testInput = EditText(this).apply {
-            hint = getString(R.string.setup_test_hint)
-            setTextColor(Theme.TEXT_PRIMARY)
-            setHintTextColor(Theme.TEXT_HINT)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            gravity = Gravity.TOP or Gravity.START
-            minLines = 3
-            val inner = (14 * d).roundToInt()
-            setPadding(inner, inner, inner, inner)
-            background = GradientDrawable().apply {
-                setColor(Theme.KEY_CHAR_BG)
-                cornerRadius = 10f * d
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                topMargin = (20 * d).roundToInt()
+        setContent {
+            AppTheme {
+                SetupScreen(
+                    isEnabled = isEnabled,
+                    isSelected = isSelected,
+                    onEnableClick = {
+                        startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+                    },
+                    onSelectClick = {
+                        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+                        imm.showInputMethodPicker()
+                    },
+                    onOpenSettingsClick = {
+                        startActivity(Intent(this, SettingsActivity::class.java))
+                    },
+                )
             }
         }
-        root.addView(testInput)
-
-        setContentView(root)
     }
 
     override fun onResume() {
@@ -110,37 +90,187 @@ class SetupActivity : Activity() {
 
     private fun refreshStatus() {
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-        val isEnabled = imm.enabledInputMethodList.any { it.packageName == packageName }
+        isEnabled = imm.enabledInputMethodList.any { it.packageName == packageName }
         val defaultIme = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
-        val isSelected = defaultIme?.startsWith("$packageName/") == true
-
-        val line1 = getString(
-            if (isEnabled) R.string.setup_status_enabled else R.string.setup_status_not_enabled,
-        )
-        val line2 = getString(
-            if (isSelected) R.string.setup_status_selected else R.string.setup_status_not_selected,
-        )
-        statusView.text = getString(R.string.setup_status_format, line1, line2)
+        isSelected = defaultIme?.startsWith("$packageName/") == true
     }
+}
 
-    private fun createActionButton(label: String, bgColor: Int, onClick: () -> Unit): Button {
-        val d = resources.displayMetrics.density
-        return Button(this).apply {
-            text = label
-            isAllCaps = false
-            setTextColor(Theme.TEXT_PRIMARY)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            background = GradientDrawable().apply {
-                setColor(bgColor)
-                cornerRadius = 10f * d
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SetupScreen(
+    isEnabled: Boolean,
+    isSelected: Boolean,
+    onEnableClick: () -> Unit,
+    onSelectClick: () -> Unit,
+    onOpenSettingsClick: () -> Unit,
+) {
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    var testText by rememberSaveable { mutableStateOf("") }
+
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = MaterialTheme.colorScheme.surface,
+        topBar = {
+            MediumFlexibleTopAppBar(
+                title = { Text(text = stringResource(R.string.setup_title)) },
+                actions = {
+                    FilledTonalIconButton(
+                        onClick = onOpenSettingsClick,
+                        modifier = Modifier.padding(end = 8.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_settings),
+                            contentDescription = stringResource(R.string.action_open_settings),
+                        )
+                    }
+                },
+                scrollBehavior = scrollBehavior,
+            )
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.setup_subtitle),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.setup_status_title),
+                        style = MaterialTheme.typography.titleMediumEmphasized,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    StatusRow(
+                        active = isEnabled,
+                        label = stringResource(
+                            if (isEnabled) R.string.setup_status_enabled else R.string.setup_status_not_enabled,
+                        ),
+                    )
+                    StatusRow(
+                        active = isSelected,
+                        label = stringResource(
+                            if (isSelected) R.string.setup_status_selected else R.string.setup_status_not_selected,
+                        ),
+                    )
+                }
             }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (52 * d).roundToInt(),
-            ).apply {
-                bottomMargin = (12 * d).roundToInt()
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SetupActionButton(
+                    label = stringResource(R.string.setup_enable_button),
+                    primary = !isEnabled,
+                    onClick = onEnableClick,
+                )
+                SetupActionButton(
+                    label = stringResource(R.string.setup_select_button),
+                    primary = isEnabled && !isSelected,
+                    onClick = onSelectClick,
+                )
             }
-            setOnClickListener { onClick() }
+
+            OutlinedTextField(
+                value = testText,
+                onValueChange = { testText = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(text = stringResource(R.string.setup_test_label)) },
+                placeholder = { Text(text = stringResource(R.string.setup_test_hint)) },
+                shape = MaterialTheme.shapes.large,
+                minLines = 3,
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun StatusRow(
+    active: Boolean,
+    label: String,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            painter = painterResource(
+                if (active) R.drawable.ic_check_circle else R.drawable.ic_radio_unchecked,
+            ),
+            contentDescription = null,
+            modifier = Modifier.size(20.dp),
+            tint = if (active) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (active) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SetupActionButton(
+    label: String,
+    primary: Boolean,
+    onClick: () -> Unit,
+) {
+    val shapes = ButtonDefaults.shapes()
+    val contentPadding = PaddingValues(horizontal = 24.dp, vertical = 16.dp)
+    if (primary) {
+        Button(
+            onClick = onClick,
+            shapes = shapes,
+            contentPadding = contentPadding,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLargeEmphasized,
+            )
+        }
+    } else {
+        FilledTonalButton(
+            onClick = onClick,
+            shapes = shapes,
+            contentPadding = contentPadding,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+            )
         }
     }
 }

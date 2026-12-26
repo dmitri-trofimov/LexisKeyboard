@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "AndroidKeyboard"
+rootProject.name = "OpenKeyboard"
 include(":app")
