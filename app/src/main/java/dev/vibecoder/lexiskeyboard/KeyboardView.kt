@@ -1,5 +1,6 @@
 package dev.vibecoder.lexiskeyboard
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Configuration
@@ -11,7 +12,10 @@ import android.graphics.Typeface
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.animation.LinearInterpolator
+import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 @SuppressLint("ViewConstructor")
 class KeyboardView(
@@ -24,6 +28,17 @@ class KeyboardView(
         fun onKeyAction(action: KeyAction)
         fun onCommitText(text: String)
         fun onBackspace()
+        fun onStartVoiceInput()
+        fun onVoiceMicTapped()
+        fun onVoiceCloseTapped()
+        fun onVoiceEnterTapped()
+    }
+
+    private enum class VoiceTarget {
+        MIC,
+        CLOSE,
+        BACKSPACE,
+        ENTER,
     }
 
     private val density: Float
@@ -37,6 +52,17 @@ class KeyboardView(
     private var activeKey: PlacedKey? = null
     private var activeActionConsumedOnDown: Boolean = false
     private var inLongPressPicker: Boolean = false
+
+    private var activeVoiceTarget: VoiceTarget? = null
+    private var smoothedVoiceAmp: Float = 0f
+    private var breathRadians: Float = 0f
+
+    private val voiceCloseRect = RectF()
+    private val voiceBackspaceRect = RectF()
+    private val voiceEnterRect = RectF()
+    private var voiceMicCx: Float = 0f
+    private var voiceMicCy: Float = 0f
+    private var voiceMicRadius: Float = 0f
 
     private val keyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -62,6 +88,19 @@ class KeyboardView(
     private val drawRectF = RectF()
     private val iconPath = Path()
 
+    private val pulseAnimator = ValueAnimator.ofFloat(0f, (Math.PI * 2.0).toFloat()).apply {
+        duration = 1_800L
+        repeatCount = ValueAnimator.INFINITE
+        interpolator = LinearInterpolator()
+        addUpdateListener { anim ->
+            breathRadians = anim.animatedValue as Float
+            val targetAmp = state.voiceUiState.amplitude
+            val factor = if (targetAmp > smoothedVoiceAmp) 0.45f else 0.16f
+            smoothedVoiceAmp += (targetAmp - smoothedVoiceAmp) * factor
+            invalidate()
+        }
+    }
+
     private val longPressRunnable = Runnable {
         val key = activeKey ?: return@Runnable
         val popup = key.spec.popup ?: return@Runnable
@@ -71,9 +110,23 @@ class KeyboardView(
         invalidate()
     }
 
+    private val spaceVoiceLongPressRunnable = Runnable {
+        val key = activeKey ?: return@Runnable
+        if (key.spec.action != KeyAction.Space || key.spec.style != KeyStyle.SPACE) return@Runnable
+        if (!state.isVoiceInputAvailable) return@Runnable
+        activeActionConsumedOnDown = true
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        resetTouchState()
+        listener.onStartVoiceInput()
+    }
+
     private val backspaceRepeatRunnable = object : Runnable {
         override fun run() {
-            if (activeKey?.spec?.action != KeyAction.Backspace) return
+            val isKeyBackspace = !state.voiceUiState.visible &&
+                activeKey?.spec?.action == KeyAction.Backspace
+            val isVoiceBackspace = state.voiceUiState.visible &&
+                activeVoiceTarget == VoiceTarget.BACKSPACE
+            if (!isKeyBackspace && !isVoiceBackspace) return
             listener.onBackspace()
             postDelayed(this, Theme.BACKSPACE_REPEAT_INTERVAL_MS)
         }
@@ -88,7 +141,14 @@ class KeyboardView(
         val w = width.toFloat()
         if (w > 0f) {
             placedKeys = LayoutEngine.computeKeys(state.currentRows(), w, density)
+            computeVoicePanelBounds(w, height.toFloat())
         }
+        syncVoiceAnimator()
+        invalidate()
+    }
+
+    fun onVoiceUiUpdated() {
+        syncVoiceAnimator()
         invalidate()
     }
 
@@ -97,8 +157,10 @@ class KeyboardView(
         popupOverlay.dismiss()
         activePointerId = MotionEvent.INVALID_POINTER_ID
         activeKey = null
+        activeVoiceTarget = null
         activeActionConsumedOnDown = false
         inLongPressPicker = false
+        syncVoiceAnimator()
         invalidate()
     }
 
@@ -112,6 +174,7 @@ class KeyboardView(
         super.onSizeChanged(w, h, oldw, oldh)
         if (w > 0) {
             placedKeys = LayoutEngine.computeKeys(state.currentRows(), w.toFloat(), density)
+            computeVoicePanelBounds(w.toFloat(), h.toFloat())
         }
     }
 
@@ -121,7 +184,13 @@ class KeyboardView(
         refreshLayout()
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        syncVoiceAnimator()
+    }
+
     override fun onDetachedFromWindow() {
+        pulseAnimator.cancel()
         super.onDetachedFromWindow()
         resetTouchState()
     }
@@ -130,9 +199,15 @@ class KeyboardView(
         super.onDraw(canvas)
         canvas.drawColor(Theme.BG_COLOR)
 
+        if (state.voiceUiState.visible) {
+            drawVoicePanel(canvas)
+            return
+        }
+
         val d = density
         val radius = cornerRadiusPx
         hintPaint.textSize = Theme.TEXT_HINT_DP * d
+        val showSpaceMic = state.isVoiceInputAvailable
 
         val pressedId = activeKey?.id ?: -1
         for (key in placedKeys) {
@@ -160,6 +235,20 @@ class KeyboardView(
                 canvas.drawText(key.spec.label, key.drawRect.centerX, baseline, labelPaint)
             }
 
+            if (showSpaceMic &&
+                key.spec.style == KeyStyle.SPACE &&
+                key.spec.action == KeyAction.Space &&
+                key.drawRect.width >= 92f * d
+            ) {
+                drawMicrophoneIcon(
+                    canvas = canvas,
+                    cx = key.drawRect.right - 16.0f * d,
+                    cy = key.drawRect.centerY,
+                    scale = 1.0f,
+                    color = Theme.SPACE_MIC_ICON,
+                )
+            }
+
             val hint = key.spec.hint
             if (hint != null) {
                 val hintX = key.drawRect.right - 3.6f * d
@@ -171,6 +260,10 @@ class KeyboardView(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (state.voiceUiState.visible) {
+            return handleVoicePanelTouch(event)
+        }
+
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val pointerId = event.getPointerId(0)
@@ -257,9 +350,7 @@ class KeyboardView(
                 if (key.spec.showTapPreview && key.spec.label.isNotEmpty()) {
                     popupOverlay.showTapPreview(this, key.drawRect, key.spec.label)
                 }
-                if (key.spec.popup != null) {
-                    postDelayed(longPressRunnable, Theme.LONG_PRESS_DELAY_MS)
-                }
+                scheduleKeyLongPressIfApplicable(key)
             }
         }
         invalidate()
@@ -273,10 +364,19 @@ class KeyboardView(
         } else {
             popupOverlay.dismiss()
         }
-        if (hovered.spec.popup != null) {
-            postDelayed(longPressRunnable, Theme.LONG_PRESS_DELAY_MS)
-        }
+        scheduleKeyLongPressIfApplicable(hovered)
         invalidate()
+    }
+
+    private fun scheduleKeyLongPressIfApplicable(key: PlacedKey) {
+        if (key.spec.popup != null) {
+            postDelayed(longPressRunnable, Theme.LONG_PRESS_DELAY_MS)
+        } else if (key.spec.action == KeyAction.Space &&
+            key.spec.style == KeyStyle.SPACE &&
+            state.isVoiceInputAvailable
+        ) {
+            postDelayed(spaceVoiceLongPressRunnable, Theme.LONG_PRESS_DELAY_MS)
+        }
     }
 
     private fun finishActivePointer(commit: Boolean) {
@@ -302,8 +402,257 @@ class KeyboardView(
         invalidate()
     }
 
+    private fun handleVoicePanelTouch(event: MotionEvent): Boolean {
+        if (width > 0 && voiceMicRadius <= 0f) {
+            computeVoicePanelBounds(width.toFloat(), height.toFloat())
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                cancelTimers()
+                val target = findVoiceTargetAt(event.x, event.y)
+                activePointerId = event.getPointerId(0)
+                activeVoiceTarget = target
+                if (target != null) {
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    if (target == VoiceTarget.BACKSPACE) {
+                        listener.onBackspace()
+                        postDelayed(backspaceRepeatRunnable, Theme.BACKSPACE_INITIAL_DELAY_MS)
+                    }
+                }
+                invalidate()
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                val idx = event.findPointerIndex(activePointerId)
+                if (idx >= 0 && activeVoiceTarget != null) {
+                    val current = findVoiceTargetAt(event.getX(idx), event.getY(idx))
+                    if (current != activeVoiceTarget) {
+                        cancelTimers()
+                        activeVoiceTarget = null
+                        invalidate()
+                    }
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                if (event.actionMasked == MotionEvent.ACTION_POINTER_UP &&
+                    event.getPointerId(event.actionIndex) != activePointerId
+                ) {
+                    return true
+                }
+                val target = activeVoiceTarget
+                cancelTimers()
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                activeVoiceTarget = null
+                invalidate()
+                when (target) {
+                    VoiceTarget.MIC -> listener.onVoiceMicTapped()
+                    VoiceTarget.CLOSE -> listener.onVoiceCloseTapped()
+                    VoiceTarget.ENTER -> listener.onVoiceEnterTapped()
+                    VoiceTarget.BACKSPACE, null -> Unit
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                cancelTimers()
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                activeVoiceTarget = null
+                invalidate()
+                return true
+            }
+        }
+        return true
+    }
+
+    private fun computeVoicePanelBounds(w: Float, h: Float) {
+        val d = density
+        val side = Theme.SIDE_MARGIN_DP * d
+        val gap = Theme.KEY_GAP_TIGHT_DP * d
+        val bottomY = h - Theme.PADDING_BOTTOM_DP * d
+        val topY = bottomY - Theme.BOTTOM_ROW_HEIGHT_DP * d
+
+        val closeWidth = 74f * d
+        val enterWidth = 74f * d
+        val backspaceWidth = 64f * d
+
+        voiceCloseRect.set(side, topY, side + closeWidth, bottomY)
+        voiceEnterRect.set(w - side - enterWidth, topY, w - side, bottomY)
+        voiceBackspaceRect.set(
+            voiceEnterRect.left - gap - backspaceWidth,
+            topY,
+            voiceEnterRect.left - gap,
+            bottomY,
+        )
+
+        voiceMicCx = w * 0.5f
+        voiceMicCy = (topY + 58f * d) * 0.5f
+        voiceMicRadius = 33f * d
+    }
+
+    private fun findVoiceTargetAt(x: Float, y: Float): VoiceTarget? {
+        val d = density
+        val pad = 6f * d
+        if (x >= voiceCloseRect.left - pad &&
+            x <= voiceCloseRect.right + pad &&
+            y >= voiceCloseRect.top - pad &&
+            y <= voiceCloseRect.bottom + pad
+        ) {
+            return VoiceTarget.CLOSE
+        }
+        if (x >= voiceEnterRect.left - gapHalf(d) &&
+            x <= voiceEnterRect.right + pad &&
+            y >= voiceEnterRect.top - pad &&
+            y <= voiceEnterRect.bottom + pad
+        ) {
+            return VoiceTarget.ENTER
+        }
+        if (x >= voiceBackspaceRect.left - pad &&
+            x <= voiceBackspaceRect.right + gapHalf(d) &&
+            y >= voiceBackspaceRect.top - pad &&
+            y <= voiceBackspaceRect.bottom + pad
+        ) {
+            return VoiceTarget.BACKSPACE
+        }
+        val dist = hypot(x - voiceMicCx, y - voiceMicCy)
+        if (dist <= voiceMicRadius + 14f * d) {
+            return VoiceTarget.MIC
+        }
+        return null
+    }
+
+    private fun gapHalf(d: Float): Float = (Theme.KEY_GAP_TIGHT_DP * 0.5f) * d
+
+    private fun drawVoicePanel(canvas: Canvas) {
+        val d = density
+        if (voiceMicRadius <= 0f && width > 0) {
+            computeVoicePanelBounds(width.toFloat(), height.toFloat())
+        }
+        val ui = state.voiceUiState
+        val radius = cornerRadiusPx
+
+        // Status title & secondary hint
+        val statusText = resolveVoiceStatusText(ui)
+        labelPaint.color = if (ui.phase == VoicePhase.ERROR) {
+            Theme.VOICE_ERROR_TEXT
+        } else {
+            Theme.TEXT_PRIMARY
+        }
+        labelPaint.textSize = 16.5f * d
+        canvas.drawText(statusText, width * 0.5f, 34f * d, labelPaint)
+
+        val hintText = when (ui.phase) {
+            VoicePhase.CONNECTING, VoicePhase.LISTENING ->
+                resources.getString(R.string.voice_hint_tap_to_stop)
+            VoicePhase.ERROR ->
+                resources.getString(R.string.voice_hint_tap_to_retry)
+            VoicePhase.FINISHING, VoicePhase.IDLE -> null
+        }
+        if (hintText != null) {
+            labelPaint.color = Theme.TEXT_HINT
+            labelPaint.textSize = 12.8f * d
+            canvas.drawText(hintText, width * 0.5f, 54f * d, labelPaint)
+        }
+
+        // Animated RMS + idle breathing halos while active
+        if (ui.phase == VoicePhase.CONNECTING ||
+            ui.phase == VoicePhase.LISTENING ||
+            ui.phase == VoicePhase.FINISHING
+        ) {
+            val breath = 0.05f * (0.5f + 0.5f * sin(breathRadians))
+            val level = (smoothedVoiceAmp + breath).coerceIn(0f, 1f)
+            keyPaint.color = Theme.VOICE_HALO_OUTER
+            canvas.drawCircle(voiceMicCx, voiceMicCy, voiceMicRadius + (7f + 24f * level) * d, keyPaint)
+            keyPaint.color = Theme.VOICE_HALO_INNER
+            canvas.drawCircle(voiceMicCx, voiceMicCy, voiceMicRadius + (3f + 13f * level) * d, keyPaint)
+        }
+
+        // Center microphone circle
+        val micPressed = activeVoiceTarget == VoiceTarget.MIC
+        keyPaint.color = if (ui.phase == VoicePhase.ERROR) {
+            if (micPressed) Theme.KEY_CHAR_PRESSED_BG else Theme.KEY_CHAR_BG
+        } else {
+            if (micPressed) Theme.KEY_ENTER_PRESSED_BG else Theme.KEY_ENTER_BG
+        }
+        canvas.drawCircle(voiceMicCx, voiceMicCy, voiceMicRadius, keyPaint)
+        drawMicrophoneIcon(
+            canvas = canvas,
+            cx = voiceMicCx,
+            cy = voiceMicCy,
+            scale = 1.75f,
+            color = Theme.TEXT_ENTER,
+        )
+
+        // Bottom-left: Return to keyboard button
+        keyPaint.color = resolveKeyBackground(
+            KeyStyle.MODIFIER,
+            pressed = activeVoiceTarget == VoiceTarget.CLOSE,
+        )
+        canvas.drawRoundRect(voiceCloseRect, radius, radius, keyPaint)
+        drawKeyboardReturnIcon(
+            canvas = canvas,
+            cx = voiceCloseRect.centerX(),
+            cy = voiceCloseRect.centerY(),
+            color = Theme.TEXT_MOD,
+        )
+
+        // Bottom-right: Backspace + Contextual Enter
+        keyPaint.color = resolveKeyBackground(
+            KeyStyle.MODIFIER,
+            pressed = activeVoiceTarget == VoiceTarget.BACKSPACE,
+        )
+        canvas.drawRoundRect(voiceBackspaceRect, radius, radius, keyPaint)
+        iconStrokePaint.color = Theme.TEXT_MOD
+        iconFillPaint.color = Theme.TEXT_MOD
+        drawBackspaceIcon(canvas, voiceBackspaceRect.centerX(), voiceBackspaceRect.centerY())
+
+        keyPaint.color = resolveKeyBackground(
+            KeyStyle.ENTER,
+            pressed = activeVoiceTarget == VoiceTarget.ENTER,
+        )
+        canvas.drawRoundRect(voiceEnterRect, radius, radius, keyPaint)
+        iconStrokePaint.color = Theme.TEXT_ENTER
+        iconFillPaint.color = Theme.TEXT_ENTER
+        drawEnterIcon(canvas, voiceEnterRect.centerX(), voiceEnterRect.centerY(), state.enterAction)
+    }
+
+    private fun resolveVoiceStatusText(ui: VoiceUiState): String = when (ui.phase) {
+        VoicePhase.CONNECTING -> resources.getString(R.string.voice_status_connecting)
+        VoicePhase.LISTENING, VoicePhase.IDLE -> resources.getString(R.string.voice_status_listening)
+        VoicePhase.FINISHING -> resources.getString(R.string.voice_status_finishing)
+        VoicePhase.ERROR -> when (ui.errorKind) {
+            VoiceErrorKind.MIC_BUSY -> resources.getString(R.string.voice_error_mic_busy)
+            VoiceErrorKind.MIC_UNAVAILABLE -> resources.getString(R.string.voice_error_mic_unavailable)
+            VoiceErrorKind.AUTH -> resources.getString(R.string.voice_error_auth)
+            VoiceErrorKind.RATE_LIMIT -> resources.getString(R.string.voice_error_rate_limit)
+            VoiceErrorKind.NETWORK, null -> resources.getString(R.string.voice_error_network)
+        }
+    }
+
+    private fun syncVoiceAnimator() {
+        val ui = state.voiceUiState
+        val shouldAnimate = isAttachedToWindow &&
+            ui.visible &&
+            (ui.phase == VoicePhase.CONNECTING ||
+                ui.phase == VoicePhase.LISTENING ||
+                ui.phase == VoicePhase.FINISHING)
+        if (shouldAnimate) {
+            if (!pulseAnimator.isStarted) {
+                pulseAnimator.start()
+            }
+        } else {
+            if (pulseAnimator.isStarted) {
+                pulseAnimator.cancel()
+            }
+            smoothedVoiceAmp = 0f
+        }
+    }
+
     private fun cancelTimers() {
         removeCallbacks(longPressRunnable)
+        removeCallbacks(spaceVoiceLongPressRunnable)
         removeCallbacks(backspaceRepeatRunnable)
     }
 
@@ -337,6 +686,56 @@ class KeyboardView(
             KeyIcon.NUMPAD_1234 -> drawNumpad1234Icon(canvas, cx, cy)
             KeyIcon.NONE -> Unit
         }
+    }
+
+    private fun drawMicrophoneIcon(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        scale: Float,
+        color: Int,
+    ) {
+        val s = density * scale
+        iconFillPaint.color = color
+        iconStrokePaint.color = color
+        iconStrokePaint.strokeWidth = 1.65f * s
+
+        // Vertical capsule head (Yandex Keyboard style)
+        val halfW = 2.45f * s
+        drawRectF.set(cx - halfW, cy - 6.8f * s, cx + halfW, cy + 1.3f * s)
+        canvas.drawRoundRect(drawRectF, halfW, halfW, iconFillPaint)
+
+        // U-cradle arc around lower capsule
+        val arcR = 4.95f * s
+        val arcCy = cy - 1.15f * s
+        drawRectF.set(cx - arcR, arcCy - arcR, cx + arcR, arcCy + arcR)
+        canvas.drawArc(drawRectF, 0f, 180f, false, iconStrokePaint)
+
+        // Short vertical stem
+        canvas.drawLine(cx, arcCy + arcR, cx, cy + 6.6f * s, iconStrokePaint)
+    }
+
+    private fun drawKeyboardReturnIcon(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        color: Int,
+    ) {
+        val s = density
+        iconStrokePaint.color = color
+        iconFillPaint.color = color
+        iconStrokePaint.strokeWidth = 1.9f * s
+
+        drawRectF.set(cx - 11.5f * s, cy - 7.2f * s, cx + 11.5f * s, cy + 7.2f * s)
+        canvas.drawRoundRect(drawRectF, 2.4f * s, 2.4f * s, iconStrokePaint)
+
+        val dotR = 1.15f * s
+        val cols = floatArrayOf(-6.6f, -2.2f, 2.2f, 6.6f)
+        for (dx in cols) {
+            canvas.drawCircle(cx + dx * s, cy - 3.0f * s, dotR, iconFillPaint)
+            canvas.drawCircle(cx + dx * s, cy + 0.3f * s, dotR, iconFillPaint)
+        }
+        canvas.drawLine(cx - 5.2f * s, cy + 3.9f * s, cx + 5.2f * s, cy + 3.9f * s, iconStrokePaint)
     }
 
     private fun drawShiftIcon(canvas: Canvas, cx: Float, cy: Float, shift: ShiftState) {

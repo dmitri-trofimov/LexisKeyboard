@@ -3,6 +3,7 @@ package dev.vibecoder.lexiskeyboard
 class KeyboardState(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     autoCapitalizationEnabled: Boolean = KeyboardSettings.DEFAULT_AUTO_CAPITALIZATION,
+    voiceInputEnabled: Boolean = KeyboardSettings.DEFAULT_VOICE_INPUT_ENABLED,
 ) {
     var language: Language = Language.EN
         private set
@@ -22,6 +23,18 @@ class KeyboardState(
     var autoCapitalizationEnabled: Boolean = autoCapitalizationEnabled
         private set
 
+    var voiceInputEnabled: Boolean = voiceInputEnabled
+        private set
+
+    var voiceUiState: VoiceUiState = VoiceUiState()
+        private set
+
+    val isPasswordField: Boolean
+        get() = isPasswordInputType(inputType)
+
+    val isVoiceInputAvailable: Boolean
+        get() = voiceInputEnabled && !isPasswordField && page != KeyboardPage.NUMPAD
+
     private var isAutoShifted: Boolean = false
     private var autoCapsSuppressedForCursor: Boolean = false
     private var lastShiftTapMs: Long = Long.MIN_VALUE
@@ -36,8 +49,34 @@ class KeyboardState(
         }
     }
 
+    fun setVoiceInputEnabled(enabled: Boolean) {
+        voiceInputEnabled = enabled
+        if (!enabled) {
+            voiceUiState = VoiceUiState()
+        }
+    }
+
+    fun updateVoiceUiState(
+        visible: Boolean = voiceUiState.visible,
+        phase: VoicePhase = voiceUiState.phase,
+        amplitude: Float = voiceUiState.amplitude,
+        errorKind: VoiceErrorKind? = voiceUiState.errorKind,
+    ) {
+        voiceUiState = VoiceUiState(
+            visible = visible,
+            phase = phase,
+            amplitude = amplitude.coerceIn(0f, 1f),
+            errorKind = errorKind,
+        )
+    }
+
+    fun hideVoicePanel() {
+        voiceUiState = VoiceUiState()
+    }
+
     fun onStartInput(inputType: Int, imeOptions: Int) {
         this.inputType = inputType
+        voiceUiState = VoiceUiState()
         val inputClass = inputType and TYPE_MASK_CLASS
         page = if (inputClass == TYPE_CLASS_NUMBER || inputClass == TYPE_CLASS_PHONE) {
             KeyboardPage.NUMPAD
@@ -157,10 +196,15 @@ class KeyboardState(
     companion object {
         // Android InputType & EditorInfo bitmasks mirrored as pure constants for JVM unit tests
         const val TYPE_MASK_CLASS: Int = 0x0000000f
+        const val TYPE_MASK_VARIATION: Int = 0x00000ff0
         const val TYPE_CLASS_TEXT: Int = 0x00000001
         const val TYPE_CLASS_NUMBER: Int = 0x00000002
         const val TYPE_CLASS_PHONE: Int = 0x00000003
         const val TYPE_TEXT_FLAG_MULTI_LINE: Int = 0x00020000
+        const val TYPE_TEXT_VARIATION_PASSWORD: Int = 0x00000080
+        const val TYPE_TEXT_VARIATION_VISIBLE_PASSWORD: Int = 0x00000090
+        const val TYPE_TEXT_VARIATION_WEB_PASSWORD: Int = 0x000000e0
+        const val TYPE_NUMBER_VARIATION_PASSWORD: Int = 0x00000010
 
         const val IME_MASK_ACTION: Int = 0x000000ff
         const val IME_FLAG_NO_ENTER_ACTION: Int = 0x40000000
@@ -169,6 +213,19 @@ class KeyboardState(
         const val IME_ACTION_SEND: Int = 0x00000004
         const val IME_ACTION_NEXT: Int = 0x00000005
         const val IME_ACTION_DONE: Int = 0x00000006
+
+        fun isPasswordInputType(inputType: Int): Boolean {
+            val cls = inputType and TYPE_MASK_CLASS
+            val variation = inputType and TYPE_MASK_VARIATION
+            return when (cls) {
+                TYPE_CLASS_TEXT ->
+                    variation == TYPE_TEXT_VARIATION_PASSWORD ||
+                        variation == TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                        variation == TYPE_TEXT_VARIATION_WEB_PASSWORD
+                TYPE_CLASS_NUMBER -> variation == TYPE_NUMBER_VARIATION_PASSWORD
+                else -> false
+            }
+        }
 
         fun resolveEnterAction(inputType: Int, imeOptions: Int): EnterAction {
             if ((imeOptions and IME_FLAG_NO_ENTER_ACTION) != 0) {

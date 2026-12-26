@@ -49,10 +49,12 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3:1.5.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }
 
 val checkManifestPermissions by tasks.registering {
@@ -62,7 +64,11 @@ val checkManifestPermissions by tasks.registering {
     inputs.file(manifestFile)
     doLast {
         val text = manifestFile.readText()
-        val allowed = setOf("android.permission.VIBRATE")
+        val allowed = setOf(
+            "android.permission.VIBRATE",
+            "android.permission.INTERNET",
+            "android.permission.RECORD_AUDIO",
+        )
         val regex = Regex("""<uses-permission\s+android:name="([^"]+)"""")
         val found = regex.findAll(text).map { it.groupValues[1] }.toSet()
         val forbidden = found - allowed
@@ -77,6 +83,7 @@ val checkImeUiIsolation by tasks.registering {
     description = "Verify IME core files stay pure Kotlin + Android Canvas without Compose/Material imports."
     val imeFiles = listOf(
         "AutoCapitalizer.kt",
+        "GeminiLiveTranscriber.kt",
         "LexisKeyboardService.kt",
         "InputController.kt",
         "KeyboardModel.kt",
@@ -87,6 +94,7 @@ val checkImeUiIsolation by tasks.registering {
         "LayoutEngine.kt",
         "Layouts.kt",
         "Theme.kt",
+        "VoiceInputController.kt",
     ).map { file("src/main/java/dev/vibecoder/lexiskeyboard/$it") }
     inputs.files(imeFiles)
     doLast {
@@ -149,6 +157,12 @@ val checkSpecHygiene by tasks.registering {
         }
         val internalNames = listOf(
             "AutoCapitalizer",
+            "GeminiLiveTranscriber",
+            "VoiceInputController",
+            "VoiceTranscriptionMode",
+            "VoiceUiState",
+            "VoicePhase",
+            "MicPermissionActivity",
             "KeyboardSettings",
             "KeyboardView",
             "KeyboardState",

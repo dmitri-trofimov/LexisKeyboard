@@ -1,5 +1,6 @@
 package dev.vibecoder.lexiskeyboard
 
+import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
@@ -12,23 +13,123 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     private val state = KeyboardState()
     private val inputController = InputController()
+    private val voiceInputController = VoiceInputController(
+        onTextCommitted = {
+            state.onCharacterCommitted()
+            syncAutoCapsFromConnection(forceRefresh = true)
+        },
+    )
+    private var transcriber: GeminiLiveTranscriber? = null
     private var keyboardView: KeyboardView? = null
+    private var pendingEnterAfterVoiceStop: Boolean = false
+
+    private val editorSink: VoiceInputController.EditorSink?
+        get() {
+            val ic = currentInputConnection ?: return null
+            return object : VoiceInputController.EditorSink {
+                override fun textBeforeCursor(maxChars: Int): CharSequence? =
+                    ic.getTextBeforeCursor(maxChars, 0)
+
+                override fun hasSelection(): Boolean =
+                    !ic.getSelectedText(0).isNullOrEmpty()
+
+                override fun setComposingText(text: String) {
+                    ic.setComposingText(text, 1)
+                }
+
+                override fun commitText(text: String) {
+                    ic.commitText(text, 1)
+                }
+
+                override fun finishComposingText() {
+                    ic.finishComposingText()
+                }
+            }
+        }
 
     private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == KeyboardSettings.KEY_AUTO_CAPITALIZATION) {
-            state.setAutoCapitalizationEnabled(KeyboardSettings.isAutoCapitalizationEnabled(this))
-            syncAutoCapsFromConnection(forceRefresh = true)
+        when (key) {
+            KeyboardSettings.KEY_AUTO_CAPITALIZATION -> {
+                state.setAutoCapitalizationEnabled(KeyboardSettings.isAutoCapitalizationEnabled(this))
+                syncAutoCapsFromConnection(forceRefresh = true)
+            }
+            KeyboardSettings.KEY_VOICE_INPUT_ENABLED -> {
+                val enabled = KeyboardSettings.isVoiceInputEnabled(this)
+                if (!enabled && state.voiceUiState.visible) {
+                    abortVoiceSession()
+                }
+                state.setVoiceInputEnabled(enabled)
+                keyboardView?.refreshLayout()
+            }
         }
     }
 
     override fun onCreate() {
         super.onCreate()
         state.setAutoCapitalizationEnabled(KeyboardSettings.isAutoCapitalizationEnabled(this))
+        state.setVoiceInputEnabled(KeyboardSettings.isVoiceInputEnabled(this))
         KeyboardSettings.registerListener(this, preferenceListener)
+
+        transcriber = GeminiLiveTranscriber(
+            context = this,
+            callbacks = object : GeminiLiveTranscriber.Callbacks {
+                override fun onPhaseChanged(phase: VoicePhase, errorKind: VoiceErrorKind?) {
+                    if (!state.voiceUiState.visible) return
+                    if (phase == VoicePhase.ERROR) {
+                        pendingEnterAfterVoiceStop = false
+                        voiceInputController.flushPendingComposing(editorSink)
+                    }
+                    state.updateVoiceUiState(
+                        visible = true,
+                        phase = phase,
+                        amplitude = if (phase == VoicePhase.ERROR) 0f else state.voiceUiState.amplitude,
+                        errorKind = errorKind,
+                    )
+                    keyboardView?.onVoiceUiUpdated()
+                }
+
+                override fun onAmplitudeChanged(amplitude: Float) {
+                    if (!state.voiceUiState.visible) return
+                    state.updateVoiceUiState(amplitude = amplitude)
+                    keyboardView?.onVoiceUiUpdated()
+                }
+
+                override fun onInterimTranscript(text: String) {
+                    if (!state.voiceUiState.visible) return
+                    voiceInputController.onInterimTranscript(editorSink, text)
+                }
+
+                override fun onFinalTranscript(text: String) {
+                    if (!state.voiceUiState.visible) return
+                    voiceInputController.onFinalTranscript(editorSink, text)
+                }
+
+                override fun onSessionFinished() {
+                    val runEnter = pendingEnterAfterVoiceStop
+                    pendingEnterAfterVoiceStop = false
+                    voiceInputController.flushPendingComposing(editorSink)
+                    state.hideVoicePanel()
+                    keyboardView?.resetTouchState()
+                    keyboardView?.refreshLayout()
+                    if (runEnter) {
+                        onEnter()
+                    }
+                }
+            },
+        )
+
+        MicPermissionActivity.onPermissionGranted = {
+            if (isInputViewShown && state.isVoiceInputAvailable) {
+                onStartVoiceInput()
+            }
+        }
     }
 
     override fun onDestroy() {
+        MicPermissionActivity.onPermissionGranted = null
         KeyboardSettings.unregisterListener(this, preferenceListener)
+        transcriber?.shutdown()
+        transcriber = null
         super.onDestroy()
     }
 
@@ -40,7 +141,11 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(editorInfo, restarting)
         styleNavigationBar()
+        if (!restarting && state.voiceUiState.visible) {
+            abortVoiceSession()
+        }
         state.setAutoCapitalizationEnabled(KeyboardSettings.isAutoCapitalizationEnabled(this))
+        state.setVoiceInputEnabled(KeyboardSettings.isVoiceInputEnabled(this))
         state.onStartInput(
             inputType = editorInfo?.inputType ?: 0,
             imeOptions = editorInfo?.imeOptions ?: 0,
@@ -66,14 +171,20 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             candidatesStart,
             candidatesEnd,
         )
+        voiceInputController.onExternalCursorResetIfNoComposing(candidatesStart, candidatesEnd)
         if (oldSelStart != newSelStart || oldSelEnd != newSelEnd) {
             state.onCursorMoved()
         }
-        syncAutoCapsFromConnection(forceRefresh = true)
+        if (!voiceInputController.hasActiveComposing) {
+            syncAutoCapsFromConnection(forceRefresh = true)
+        }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        if (state.voiceUiState.visible) {
+            abortVoiceSession()
+        }
         keyboardView?.resetTouchState()
     }
 
@@ -84,6 +195,85 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onEvaluateFullscreenMode(): Boolean = false
+
+    override fun onStartVoiceInput() {
+        if (!state.isVoiceInputAvailable) return
+
+        val apiKey = KeyboardSettings.getGeminiApiKey(this)
+        if (apiKey.isBlank()) {
+            startActivity(
+                Intent(this, SettingsActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    putExtra(SettingsActivity.EXTRA_FOCUS_API_KEY, true)
+                },
+            )
+            return
+        }
+
+        if (!KeyboardSettings.hasMicPermission(this)) {
+            startActivity(
+                Intent(this, MicPermissionActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+            )
+            return
+        }
+
+        pendingEnterAfterVoiceStop = false
+        voiceInputController.reset()
+        state.updateVoiceUiState(
+            visible = true,
+            phase = VoicePhase.CONNECTING,
+            amplitude = 0f,
+            errorKind = null,
+        )
+        keyboardView?.onVoiceUiUpdated()
+        transcriber?.start(
+            apiKey = apiKey,
+            mode = KeyboardSettings.getVoiceTranscriptionMode(this),
+            primaryLanguage = state.language,
+        )
+    }
+
+    override fun onVoiceMicTapped() {
+        val phase = state.voiceUiState.phase
+        if (phase == VoicePhase.ERROR) {
+            onStartVoiceInput()
+        } else {
+            transcriber?.stop(flush = true)
+        }
+    }
+
+    override fun onVoiceCloseTapped() {
+        pendingEnterAfterVoiceStop = false
+        val phase = state.voiceUiState.phase
+        if (phase == VoicePhase.ERROR || phase == VoicePhase.IDLE) {
+            abortVoiceSession()
+            keyboardView?.refreshLayout()
+        } else {
+            transcriber?.stop(flush = true)
+        }
+    }
+
+    override fun onVoiceEnterTapped() {
+        val phase = state.voiceUiState.phase
+        if (phase == VoicePhase.ERROR || phase == VoicePhase.IDLE) {
+            abortVoiceSession()
+            keyboardView?.refreshLayout()
+            onEnter()
+        } else {
+            pendingEnterAfterVoiceStop = true
+            transcriber?.stop(flush = true)
+        }
+    }
+
+    private fun abortVoiceSession() {
+        pendingEnterAfterVoiceStop = false
+        transcriber?.stop(flush = false)
+        voiceInputController.flushPendingComposing(editorSink)
+        state.hideVoicePanel()
+        keyboardView?.onVoiceUiUpdated()
+    }
 
     override fun onKeyAction(action: KeyAction) {
         when (action) {
@@ -162,6 +352,9 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onBackspace() {
+        if (voiceInputController.hasActiveComposing) {
+            voiceInputController.flushPendingComposing(editorSink)
+        }
         val predictedPrefix = inputController.deleteBackward(currentInputConnection)
         state.onTextModified()
         if (predictedPrefix != null) {

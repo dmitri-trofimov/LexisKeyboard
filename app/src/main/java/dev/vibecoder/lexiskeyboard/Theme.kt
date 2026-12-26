@@ -25,6 +25,10 @@ object Theme {
     const val POPUP_BG: Int = 0xFF323439.toInt()
     const val POPUP_SELECTED_BG: Int = 0xFF2A3F6B.toInt()
     const val POPUP_BORDER: Int = 0xFF1D2026.toInt()
+    const val SPACE_MIC_ICON: Int = 0xFF8AA5DF.toInt()
+    const val VOICE_HALO_OUTER: Int = 0x264169E1
+    const val VOICE_HALO_INNER: Int = 0x4D4169E1
+    const val VOICE_ERROR_TEXT: Int = 0xFFFF8A80.toInt()
 
     // Exact 5-row geometry in dp (derived from 1080x2340 @ 420 dpi = 2.625 px/dp, no top bar)
     const val PADDING_TOP_DP: Float = 4.57f

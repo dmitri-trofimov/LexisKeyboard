@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-**Lexis Keyboard** (`dev.vibecoder.lexiskeyboard`) is a standalone Android Input Method Editor (`InputMethodService`) with a pure Kotlin + Canvas keyboard engine (zero third-party UI dependencies in the IME) and a companion app built with Material 3 Expressive supporting both Light and Dark themes. The IME replicates the fixed dark visual style, exact 5-row geometry, English/Russian layouts, symbol pages, numpad, and long-press popups of the user's Yandex Keyboard configuration, without a top bar, suggestions, autocorrection, or voice input.
+**Lexis Keyboard** (`dev.vibecoder.lexiskeyboard`) is a standalone Android Input Method Editor (`InputMethodService`) with a pure Kotlin + Canvas keyboard engine (zero third-party UI dependencies in the IME) and a companion app built with Material 3 Expressive supporting both Light and Dark themes. The IME replicates the fixed dark visual style, exact 5-row geometry, English/Russian layouts, symbol pages, numpad, long-press popups, and space-bar voice dictation trigger of the user's Yandex Keyboard configuration, powered by Gemini Live Transcription without a top bar, suggestions, or autocorrection.
 
 ## 2. Visual Palette & Geometry
 
@@ -15,10 +15,12 @@ The keyboard always renders in its fixed dark theme regardless of Android system
 | Primary character, symbol, and numpad digit keys | `#323439` | `#26282C` | `#F0F2F6` |
 | Top digit row (`1–0`) and numpad top symbol row | `#25272B` | `#1C1E21` | `#BEC4D0` |
 | Punctuation (`,`, `.`) and numpad operator (`+`, `-`, `*`, `/`, `=`) keys | `#272A30` | `#1D2025` | `#D5DAE4` |
-| Bottom language space bar | `#1F2E4D` | `#17233B` | `#B0C7F5` |
-| Modifier keys (`Shift`, `Backspace`, `#1?`, `ABC`, `Globe`, `12/34`, `=\<`, numpad space) | `#1D2026` | `#15181D` | `#9EB2D6` |
-| `Enter` action key | `#4169E1` | `#3154C2` | `#FFFFFF` |
-| Secondary corner hint label | — | — | `#7C818C` |
+| Bottom language space bar | `#1F2E4D` | `#17233B` | `#B0C7F5` (mic icon `#8AA5DF`) |
+| Modifier keys (`Shift`, `Backspace`, `#1?`, `ABC`, `Globe`, `12/34`, `=\<`, numpad space, voice close) | `#1D2026` | `#15181D` | `#9EB2D6` |
+| `Enter` action key & active voice microphone button | `#4169E1` | `#3154C2` | `#FFFFFF` |
+| Voice microphone amplitude pulse halos (outer / inner) | `#264169E1` / `#4D4169E1` | — | — |
+| Voice error status caption | — | — | `#FF8A80` |
+| Secondary corner hint & voice secondary caption | — | — | `#7C818C` |
 | Tap preview bubble & long-press popup background / border | `#323439` / `#1D2026` | — | `#F0F2F6` |
 | Long-press popup active/selected cell | `#2A3F6B` | — | `#F0F2F6` |
 
@@ -40,7 +42,7 @@ The keyboard always renders in its fixed dark theme regardless of Android system
 - Registers a single universal ASCII-capable IME subtype (`mul`, `overridesImplicitlyEnabledSubtype="true"`) so Android's input method picker shows one clean **Lexis Keyboard** entry without per-language duplicates while remaining eligible for password/ASCII fields.
 - Default language on service initialization is **English** (`QWERTY`).
 - Tapping the left-hand **Globe** key toggles between **English** and **Russian** (`ЙЦУКЕН`) and stays in letter mode.
-- The space bar displays the active language name (`English` or `Русский`) with no microphone icon.
+- The space bar displays the centered active language name (`English` or `Русский`) and, when voice input is enabled on non-password letter/symbol pages, a Yandex-style capsule microphone icon inside its right edge.
 
 ### English Letters (`QWERTY`)
 - Row 1 (10): `1 2 3 4 5 6 7 8 9 0`
@@ -83,35 +85,45 @@ Long-pressing `.` opens a `2×8` popup grid directly above the key:
 - Top row: `& % + " - : ' @`
 - Bottom row: `; / ( ) # ! , ?`
 
-## 4. Input Behavior & Touch Contracts
+## 4. Input Behavior, Voice Dictation & Touch Contracts
 
 - **Shift, Caps Lock & Auto-Capitalization:**
   - Single tap from lowercase enters one-shot uppercase (`Shift`), displayed as a filled white upward arrow; committing any letter automatically returns to lowercase.
   - Double-tapping `Shift` within `300 ms` (from lowercase or from an active auto-shift) locks `Caps Lock`, displayed as a filled white upward arrow with an underline bar; tapping `Shift` again returns to lowercase.
   - Uppercase letters render uppercase primary labels and uppercase letter hints (`Ё`, `Ъ`).
-  - **Auto-capitalization** (enabled by default, configurable in Settings): when enabled, inspects the target field's `EditorInfo.inputType` capitalization flags (`TYPE_TEXT_FLAG_CAP_SENTENCES`, `TYPE_TEXT_FLAG_CAP_WORDS`, `TYPE_TEXT_FLAG_CAP_CHARACTERS`) while suppressing passwords, email addresses, URIs, filters, phonetic fields, and non-text fields. In sentence mode, one-shot `Shift` activates automatically at the start of a field, after a newline (`\n`), and after `.`, `!`, `?`, or `…` (optionally followed by closing quotes/brackets) plus at least one space, including after opening quotes/brackets at those boundaries. Auto-shift recalculates live on typing, `Backspace`, cursor moves, language switches (`Globe` preserves active auto-shift), and returning from symbol pages; tapping `Shift` once dismisses auto-shift at the current cursor position, and `Caps Lock` is never downgraded automatically.
-- **No text rewriting or predictions:** No double-space period, no `--` smart dash, no spacebar cursor movement, no swipe typing, no autocorrection, and no suggestions.
-- **Multi-touch:** Pressing a second key with another finger while a first character key is still held down immediately commits the first key and activates the second key.
+  - **Auto-capitalization** (enabled by default, configurable in Settings): when enabled, inspects the target field's `EditorInfo.inputType` capitalization flags (`TYPE_TEXT_FLAG_CAP_SENTENCES`, `TYPE_TEXT_FLAG_CAP_WORDS`, `TYPE_TEXT_FLAG_CAP_CHARACTERS`) while suppressing passwords, email addresses, URIs, filters, phonetic fields, and non-text fields. In sentence mode, one-shot `Shift` activates automatically at the start of a field, after a newline (`\n`), and after `.`, `!`, `?`, or `…` (optionally followed by closing quotes/brackets) plus at least one space, including after opening quotes/brackets at those boundaries. Auto-shift recalculates live on typing, voice commits, `Backspace`, cursor moves, language switches (`Globe` preserves active auto-shift), and returning from symbol pages; tapping `Shift` once dismisses auto-shift at the current cursor position, and `Caps Lock` is never downgraded automatically.
+- **Voice Dictation (Space Bar Long-Press & Gemini Live Transcription):**
+  - **Trigger & Suppression:** When voice input is enabled in Settings (on by default), holding anywhere on the language space bar (`English` / `Русский`) for `280 ms` triggers long-press haptics, suppresses space insertion, and enters hands-free voice dictation mode. Voice input and the space-bar microphone icon are hidden when disabled in Settings, on the Numpad, and on all password input types (`TYPE_TEXT_VARIATION_PASSWORD`, `VISIBLE_PASSWORD`, `WEB_PASSWORD`, `TYPE_NUMBER_VARIATION_PASSWORD`).
+  - **Prerequisite Onboarding:** If no Gemini API key is configured, holding the space bar opens Settings directly focused on the API key field. If an API key is saved but `RECORD_AUDIO` has not yet been granted, a translucent system permission prompt appears over the host app and begins dictation automatically as soon as access is granted.
+  - **In-IME Voice Panel (`285 dp` Canvas):** Replaces the 5 key rows inside the exact same `285 dp` `#121212` frame so host app content never shifts. Displays a live status/error header, a central circular microphone button with dual concentric Sapphire amplitude-reactive pulse halos (tapping stops active dictation or retries on error), a bottom-left keyboard-return button, and bottom-right repeating `Backspace` and contextual `Enter` buttons (tapping `Enter` flushes active dictation, returns to the keypad, and executes the field's Enter/Send/Search action).
+  - **Streaming Audio & Gemini Live Protocol:** Captures `16 kHz` mono `PCM16` microphone audio in `40 ms` (`1280 B`) frames (`VOICE_RECOGNITION` with `MIC` fallback and exclusive transient audio focus) and streams directly to `models/gemini-transcribe-live-1` over `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent` (`responseModalities: ["TEXT"]`, `languageCodes` ordered by the active keyboard language `["ru-RU", "en-US"]` or `["en-US", "ru-RU"]`, and `mode` set to `SMART` or `VERBATIM`). Buffers up to `2.0 s` of early audio before `setupComplete` so opening words spoken right after the long-press haptic are never clipped.
+  - **Live Insertion & Lifecycle:** Provisional `interimInputTranscription` hypotheses update inline via `InputConnection.setComposingText`, and finalized `inputTranscription` segments commit via `commitText` with automatic leading space insertion after existing words or closing punctuation. Stopping dictation immediately releases the microphone, sends `audioStreamEnd: true`, and drains trailing transcripts for up to `650 ms` (finalizing any remaining composing span on timeout, error, field switch, or IME dismissal). Hands-free dictation auto-stops after `10 s` of initial silence, `8 s` of post-speech silence, `9.5 min` continuous duration, or loss of audio focus.
+- **No text rewriting or predictions on typed keys:** No double-space period, no `--` smart dash, no spacebar cursor movement, no swipe typing, no autocorrection, and no suggestion strip.
+- **Multi-touch:** Pressing a second key with another finger while a first character or space key is still held down immediately commits the first key (cancelling any pending long-press timer) and activates the second key.
 - **Popups:**
   - Pressing a character/digit key displays a floating preview bubble above the key.
   - Holding a key with alternate characters for `280 ms` transitions the popup into an interactive character picker; sliding the finger selects the highlighted cell and lifting commits it.
 - **Backspace repeat:** Holding `Backspace` deletes immediately on press, waits `400 ms`, then repeats every `50 ms`, deleting whole Unicode grapheme/surrogate pairs cleanly (including emojis).
 - **Contextual Enter:** Inspects `EditorInfo.imeOptions` and renders the appropriate icon (`Enter ↵`, `Search 🔍`, `Go/Next →`, `Send ➤`, `Done ✓`), invoking the editor action or inserting `\n` when multiline / `IME_FLAG_NO_ENTER_ACTION` is set.
-- **Haptic feedback:** Triggers system keyboard tap vibration on key press (`ACTION_DOWN`). Sound is off.
+- **Haptic feedback:** Triggers system keyboard tap vibration on key press (`ACTION_DOWN`) and long-press vibration on popup/voice activation. Sound is off.
 
 ## 5. Companion App, Settings & Permissions
 
 ### Companion App Design Invariants
-- **Material 3 Expressive:** All companion app screens use Material 3 Expressive (expressive motion physics, flexible top app bars, emphasized typography, and shape-morphing controls).
+- **Material 3 Expressive:** All companion app screens use Material 3 Expressive (expressive motion physics, flexible top app bars, emphasized typography, segmented radio lists, and shape-morphing controls).
 - **Light & Dark Theme Support:** All companion app screens automatically adapt to the Android system Light and Dark theme with edge-to-edge system bar styling, using Dynamic Color on Android 12+ (`API 31+`) and an accessible Sapphire-seeded Light/Dark static color scheme fallback on Android 8–11 (`API 26–30`).
 
-### Launcher Setup Screen
-- Displays a medium flexible top app bar titled *Lexis Keyboard* with a trailing filled-tonal **Settings** icon button that opens the Settings screen.
-- Shows a live enabled/selected status card, *Enable Lexis Keyboard* (opens `ACTION_INPUT_METHOD_SETTINGS`) and *Select Lexis Keyboard* (opens the system IME picker) buttons, and a single sentence-capitalized test text input field.
-
-### Settings Screen
-- Accessible both from the setup screen's top app bar **Settings** button and from Android System Keyboard Settings (registered as the IME's `settingsActivity`).
-- Displays a medium flexible top app bar titled *Settings* with a leading back navigation button and a **Typing** section containing the **Auto-capitalization** toggle (*Capitalize the first letter of each sentence*, enabled by default, persisted via `SharedPreferences` and applied immediately to the active IME).
+### Unified Companion & Settings Screen
+- Both the Android launcher icon and Android System Keyboard Settings (plus the IME's missing-API-key shortcut) open a single unified screen:
+  - Displays a medium flexible top app bar titled *Lexis Keyboard* when launched from the app drawer/home screen (without a redundant back button) or *Settings* with a leading back navigation button when opened from System Keyboard Settings or the active IME.
+  - **Auto-Hiding Activation Card:** Shown at the top **only** when Lexis Keyboard is not yet enabled in system input settings or not currently selected as the active input method (re-verified live on `onResume` and window focus changes). Presents a single primary action for the current missing step (*Enable Lexis Keyboard* → *Select Lexis Keyboard*) and disappears completely once the keyboard is active.
+  - **Typing section:** **Auto-capitalization** toggle (*Capitalize the first letter of each sentence*, enabled by default, applied immediately to the active IME).
+  - **Voice input section:**
+    - **Voice input on space bar** toggle (*Hold the space bar to dictate text with Gemini*, enabled by default, immediately updates the space-bar microphone icon and gesture).
+    - **Transcription mode** expressive segmented radio list exposing both **Smart** (default — removes filler words and self-corrections, formats punctuation) and **Verbatim** (word-for-word transcription with automatic punctuation) with highlighted selection and spatial corner morphing.
+    - **Gemini API key** masked password field with a show/hide visibility toggle, persisted immediately and encrypted at rest via Android Keystore (`AES/GCM/NoPadding`, `256-bit`) with cloud/device backups disabled.
+    - **Microphone access** status card showing live `RECORD_AUDIO` grant state and a *Grant microphone access* action button when permission is not yet granted.
+  - **Floating Keyboard Test (`Test` Extended FAB):** Shown in the bottom-right corner whenever Lexis Keyboard is active (collapsing on scroll). Tapping it slides up a full-width modal bottom sheet (`28 dp` top corners, `surfaceContainerLow`, fading `scrim`) docked flush onto the top edge of the IME in a single continuous upward motion (sentence-capitalized live-preview field showing typed characters and live voice transcription, with *Clear* and *Close* actions) that glides back down and clears text when the keyboard closes, on scrim tap, or on system Back.
 
 ### Permissions Invariant
-- Only `android.permission.VIBRATE` is declared. No network, microphone, storage, or contact permissions are permitted.
+- Only `android.permission.VIBRATE`, `android.permission.INTERNET`, and `android.permission.RECORD_AUDIO` are declared. No storage, location, contact, or background service permissions are permitted.
