@@ -1,4 +1,4 @@
-package dev.vibecoder.androidkeyboard
+package dev.vibecoder.lexiskeyboard
 
 enum class Language(val spaceLabel: String) {
     EN("English"),

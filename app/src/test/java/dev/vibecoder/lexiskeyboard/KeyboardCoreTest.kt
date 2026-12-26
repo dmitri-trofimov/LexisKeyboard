@@ -1,4 +1,4 @@
-package dev.vibecoder.androidkeyboard
+package dev.vibecoder.lexiskeyboard
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull

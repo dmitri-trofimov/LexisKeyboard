@@ -1,8 +1,8 @@
-# OpenKeyboard — Specification
+# Lexis Keyboard — Specification
 
 ## 1. Overview
 
-**OpenKeyboard** (`dev.vibecoder.androidkeyboard`) is a standalone Android Input Method Editor (`InputMethodService`) with a pure Kotlin + Canvas keyboard engine (zero third-party UI dependencies in the IME) and a companion app built with Material 3 Expressive supporting both Light and Dark themes. The IME replicates the fixed dark visual style, exact 5-row geometry, English/Russian layouts, symbol pages, numpad, and long-press popups of the user's Yandex Keyboard configuration, without a top bar, suggestions, autocorrection, or voice input.
+**Lexis Keyboard** (`dev.vibecoder.lexiskeyboard`) is a standalone Android Input Method Editor (`InputMethodService`) with a pure Kotlin + Canvas keyboard engine (zero third-party UI dependencies in the IME) and a companion app built with Material 3 Expressive supporting both Light and Dark themes. The IME replicates the fixed dark visual style, exact 5-row geometry, English/Russian layouts, symbol pages, numpad, and long-press popups of the user's Yandex Keyboard configuration, without a top bar, suggestions, autocorrection, or voice input.
 
 ## 2. Visual Palette & Geometry
 
@@ -37,7 +37,7 @@ The keyboard always renders in its fixed dark theme regardless of Android system
 ## 3. Layouts & Symbols
 
 ### Default Language & Switching
-- Registers a single universal ASCII-capable IME subtype (`mul`, `overridesImplicitlyEnabledSubtype="true"`) so Android's input method picker shows one clean **OpenKeyboard** entry without per-language duplicates while remaining eligible for password/ASCII fields.
+- Registers a single universal ASCII-capable IME subtype (`mul`, `overridesImplicitlyEnabledSubtype="true"`) so Android's input method picker shows one clean **Lexis Keyboard** entry without per-language duplicates while remaining eligible for password/ASCII fields.
 - Default language on service initialization is **English** (`QWERTY`).
 - Tapping the left-hand **Globe** key toggles between **English** and **Russian** (`ЙЦУКЕН`) and stays in letter mode.
 - The space bar displays the active language name (`English` or `Русский`) with no microphone icon.
@@ -105,8 +105,8 @@ Long-pressing `.` opens a `2×8` popup grid directly above the key:
 - **Light & Dark Theme Support:** All companion app screens automatically adapt to the Android system Light and Dark theme with edge-to-edge system bar styling, using Dynamic Color on Android 12+ (`API 31+`) and an accessible Sapphire-seeded Light/Dark static color scheme fallback on Android 8–11 (`API 26–30`).
 
 ### Launcher Setup Screen
-- Displays a medium flexible top app bar titled *OpenKeyboard* with a trailing filled-tonal **Settings** icon button that opens the Settings screen.
-- Shows a live enabled/selected status card, *Enable OpenKeyboard* (opens `ACTION_INPUT_METHOD_SETTINGS`) and *Select OpenKeyboard* (opens the system IME picker) buttons, and a single test text input field.
+- Displays a medium flexible top app bar titled *Lexis Keyboard* with a trailing filled-tonal **Settings** icon button that opens the Settings screen.
+- Shows a live enabled/selected status card, *Enable Lexis Keyboard* (opens `ACTION_INPUT_METHOD_SETTINGS`) and *Select Lexis Keyboard* (opens the system IME picker) buttons, and a single test text input field.
 
 ### Settings Screen
 - Accessible both from the setup screen's top app bar **Settings** button and from Android System Keyboard Settings (registered as the IME's `settingsActivity`).

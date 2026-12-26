@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "OpenKeyboard"
+rootProject.name = "LexisKeyboard"
 include(":app")

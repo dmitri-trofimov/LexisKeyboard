@@ -1,4 +1,4 @@
-package dev.vibecoder.androidkeyboard
+package dev.vibecoder.lexiskeyboard
 
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo

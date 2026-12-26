@@ -1,4 +1,4 @@
-package dev.vibecoder.androidkeyboard.ui
+package dev.vibecoder.lexiskeyboard.ui
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme

@@ -1,4 +1,4 @@
-package dev.vibecoder.androidkeyboard
+package dev.vibecoder.lexiskeyboard
 
 data class RectBox(
     val left: Float,

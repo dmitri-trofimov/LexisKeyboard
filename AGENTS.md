@@ -1,4 +1,4 @@
-# AGENTS.md — OpenKeyboard
+# AGENTS.md — Lexis Keyboard
 
 ## Commands
 
@@ -13,7 +13,7 @@
 
 ## Non-Negotiable Invariants
 
-1. **Pure Canvas IME (zero UI library overhead):** The input method service (`AndroidKeyboardService`, `KeyboardView`, `KeyPopupOverlay`, and layout/input engine) must stay pure Kotlin + Android SDK (`Canvas`, `View`, `PopupWindow`, `InputMethodService`) with zero Compose, Material, or keyboard library imports.
+1. **Pure Canvas IME (zero UI library overhead):** The input method service (`LexisKeyboardService`, `KeyboardView`, `KeyPopupOverlay`, and layout/input engine) must stay pure Kotlin + Android SDK (`Canvas`, `View`, `PopupWindow`, `InputMethodService`) with zero Compose, Material, or keyboard library imports.
 2. **Companion App UI — Material 3 Expressive + Light & Dark theme:** Every companion app screen (Setup, Settings, and any future screens) must use Jetpack Compose with **Material 3 Expressive** (`MaterialExpressiveTheme`, `MotionScheme.expressive()`, expressive typography/shapes/components) and support **both Light and Dark system themes** with edge-to-edge system bars.
 3. **Strict permissions:** Only `android.permission.VIBRATE` is allowed in `AndroidManifest.xml`.
 4. **Default language is English:** Service always initializes to `EN` (`QWERTY`) with `RU` (`ЙЦУКЕН`) available via the Globe key.

@@ -1,4 +1,4 @@
-package dev.vibecoder.androidkeyboard
+package dev.vibecoder.lexiskeyboard
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -19,7 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import dev.vibecoder.androidkeyboard.ui.AppTheme
+import dev.vibecoder.lexiskeyboard.ui.AppTheme
 
 class SettingsActivity : ComponentActivity() {
 

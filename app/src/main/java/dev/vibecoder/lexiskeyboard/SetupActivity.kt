@@ -1,4 +1,4 @@
-package dev.vibecoder.androidkeyboard
+package dev.vibecoder.lexiskeyboard
 
 import android.content.Intent
 import android.os.Bundle
@@ -45,7 +45,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import dev.vibecoder.androidkeyboard.ui.AppTheme
+import dev.vibecoder.lexiskeyboard.ui.AppTheme
 
 class SetupActivity : ComponentActivity() {
 

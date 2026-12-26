@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "dev.vibecoder.androidkeyboard"
+    namespace = "dev.vibecoder.lexiskeyboard"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "dev.vibecoder.androidkeyboard"
+        applicationId = "dev.vibecoder.lexiskeyboard"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
@@ -76,7 +76,7 @@ val checkImeUiIsolation by tasks.registering {
     group = "verification"
     description = "Verify IME core files stay pure Kotlin + Android Canvas without Compose/Material imports."
     val imeFiles = listOf(
-        "AndroidKeyboardService.kt",
+        "LexisKeyboardService.kt",
         "InputController.kt",
         "KeyboardModel.kt",
         "KeyboardState.kt",
@@ -85,7 +85,7 @@ val checkImeUiIsolation by tasks.registering {
         "LayoutEngine.kt",
         "Layouts.kt",
         "Theme.kt",
-    ).map { file("src/main/java/dev/vibecoder/androidkeyboard/$it") }
+    ).map { file("src/main/java/dev/vibecoder/lexiskeyboard/$it") }
     inputs.files(imeFiles)
     doLast {
         val forbiddenPrefixes = listOf("import androidx.compose.", "import com.google.android.material.")
@@ -109,7 +109,7 @@ val checkImeUiIsolation by tasks.registering {
 val checkAppThemeInvariants by tasks.registering {
     group = "verification"
     description = "Verify companion app theme enforces Material 3 Expressive and Light + Dark theme support."
-    val themeFile = file("src/main/java/dev/vibecoder/androidkeyboard/ui/AppTheme.kt")
+    val themeFile = file("src/main/java/dev/vibecoder/lexiskeyboard/ui/AppTheme.kt")
     inputs.file(themeFile)
     doLast {
         if (!themeFile.exists()) {
@@ -149,7 +149,7 @@ val checkSpecHygiene by tasks.registering {
             "KeyboardView",
             "KeyboardState",
             "InputController",
-            "AndroidKeyboardService",
+            "LexisKeyboardService",
             "SetupActivity",
             "SettingsActivity",
             "AppTheme",

@@ -1,4 +1,4 @@
-package dev.vibecoder.androidkeyboard
+package dev.vibecoder.lexiskeyboard
 
 object Theme {
     // Fixed dark "Sapphire Bar" palette with distinct tonal & chromatic roles per key category

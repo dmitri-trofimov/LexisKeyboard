@@ -1,4 +1,4 @@
-package dev.vibecoder.androidkeyboard
+package dev.vibecoder.lexiskeyboard
 
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
@@ -7,7 +7,7 @@ import android.view.View
 import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
 
-class AndroidKeyboardService : InputMethodService(), KeyboardView.Listener {
+class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     private val state = KeyboardState()
     private val inputController = InputController()

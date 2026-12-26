@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">OpenKeyboard</string>
-    <string name="setup_title">OpenKeyboard</string>
+    <string name="app_name">Lexis Keyboard</string>
+    <string name="setup_title">Lexis Keyboard</string>
     <string name="setup_subtitle">Enable the keyboard in system settings, then select it as your active input method.</string>
     <string name="setup_status_title">Status</string>
-    <string name="setup_enable_button">Enable OpenKeyboard</string>
-    <string name="setup_select_button">Select OpenKeyboard</string>
+    <string name="setup_enable_button">Enable Lexis Keyboard</string>
+    <string name="setup_select_button">Select Lexis Keyboard</string>
     <string name="setup_status_enabled">Enabled in system settings</string>
     <string name="setup_status_not_enabled">Not enabled yet</string>
     <string name="setup_status_selected">Active keyboard</string>

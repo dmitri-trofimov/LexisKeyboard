@@ -1,4 +1,4 @@
-package dev.vibecoder.androidkeyboard
+package dev.vibecoder.lexiskeyboard
 
 class KeyboardState(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
