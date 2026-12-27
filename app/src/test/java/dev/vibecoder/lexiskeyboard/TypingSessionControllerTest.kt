@@ -432,4 +432,190 @@ class TypingSessionControllerTest {
         controller.onTextKeyCommitted(".", editor2)
         assertEquals("Yo .", editor2.visibleText)
     }
+
+    @Test
+    fun backspacePastSpaceReattachesWordForContinuationWithoutLearningUntouchedWord() {
+        val dict = PersonalDictionary()
+        val engine = newEngine(dict)
+        val editor = FakeEditor()
+        val controller = TypingSessionController(getEngine = { engine })
+
+        controller.onStartInput(
+            inputType = KeyboardState.TYPE_CLASS_TEXT,
+            imeOptions = 0,
+            language = Language.RU,
+            page = KeyboardPage.LETTERS,
+            editor = editor,
+        )
+
+        // Exact reported scenario: "чело" -> Space -> Backspace -> "в" -> "человек"
+        for (ch in "чело") {
+            controller.onTextKeyCommitted(ch.toString(), editor)
+        }
+        assertEquals("чело", editor.composing)
+        controller.onSpacePressed(editor) { false }
+        assertEquals("чело ", editor.visibleText)
+        assertEquals("", editor.composing)
+
+        val handled = controller.onBackspacePressed(editor)
+        assertTrue(handled)
+        assertEquals("чело", editor.composing)
+        assertEquals("чело", editor.visibleText)
+        assertTrue(
+            "Expected 'человек' in suggestions after backspacing space: ${controller.currentEvaluation.slots}",
+            controller.currentEvaluation.slots.any { it.text.equals("человек", ignoreCase = true) },
+        )
+
+        controller.onTextKeyCommitted("в", editor)
+        assertEquals("челов", editor.composing)
+        assertEquals("челов", editor.visibleText)
+        val chelovekIdx = controller.currentEvaluation.slots.indexOfFirst {
+            it.text.equals("человек", ignoreCase = true)
+        }
+        assertTrue(
+            "Expected 'человек' in suggestions for 'челов': ${controller.currentEvaluation.slots}",
+            chelovekIdx >= 0,
+        )
+        controller.onSuggestionSlotTapped(chelovekIdx, editor) { false }
+        assertEquals("человек ", editor.visibleText)
+
+        // Backspacing space and immediately pressing Space again must NOT pollute PersonalDictionary
+        val editor2 = FakeEditor()
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, editor2)
+        for (ch in "чело") {
+            controller.onTextKeyCommitted(ch.toString(), editor2)
+        }
+        controller.onSpacePressed(editor2) { false }
+        assertTrue(controller.onBackspacePressed(editor2))
+        assertEquals("чело", editor2.composing)
+        controller.onSpacePressed(editor2) { false }
+        assertEquals("чело ", editor2.visibleText)
+        assertFalse(
+            "Untouched re-composed word must not be whitelisted on Space",
+            dict.isWhitelisted("чело", BinaryLexicon.LANG_RU),
+        )
+    }
+
+    @Test
+    fun typingAtEndOfCommittedWordAndBackspacingPunctuationReattachTrailingWord() {
+        val engine = newEngine()
+        val controller = TypingSessionController(getEngine = { engine })
+
+        // Continue typing at end of already-committed word without pressing Backspace
+        val editor = FakeEditor("чело")
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, editor)
+        controller.onTextKeyCommitted("в", editor)
+        assertEquals("челов", editor.composing)
+        assertEquals("челов", editor.visibleText)
+        assertTrue(
+            "Expected 'человек' in suggestions for 'челов': ${controller.currentEvaluation.slots}",
+            controller.currentEvaluation.slots.any { it.text.equals("человек", ignoreCase = true) },
+        )
+
+        // Backspacing punctuation right after a word re-composes it, next Backspace deletes last char
+        val editor2 = FakeEditor("Привет чело.")
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, editor2)
+        assertTrue(controller.onBackspacePressed(editor2))
+        assertEquals("чело", editor2.composing)
+        assertEquals("Привет чело", editor2.visibleText)
+        assertTrue(controller.onBackspacePressed(editor2))
+        assertEquals("чел", editor2.composing)
+        assertEquals("Привет чел", editor2.visibleText)
+    }
+
+    @Test
+    fun midWordCursorAndScriptBoundaryGuardsPreventUnsafeRecomposition() {
+        val engine = newEngine()
+        val controller = TypingSessionController(getEngine = { engine })
+
+        // Mid-word cursor: typing commits without composing; Backspace returns false
+        val midEditor = FakeEditor("чело").apply { afterText = "век" }
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, midEditor)
+        controller.onTextKeyCommitted("х", midEditor)
+        assertEquals("", midEditor.composing)
+        assertEquals("челохвек", midEditor.visibleText)
+        assertFalse(controller.onBackspacePressed(midEditor))
+
+        // Latin word on RU layout is not re-composed
+        val latinOnRu = FakeEditor("hello ")
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, latinOnRu)
+        assertFalse(controller.onBackspacePressed(latinOnRu))
+        assertEquals("", latinOnRu.composing)
+
+        // Digits, underscores, and trailing quotes prevent re-composition
+        val nonWords = listOf("123abc ", "foo_bar ", "'hello' ")
+        for (sample in nonWords) {
+            val ed = FakeEditor(sample)
+            controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, ed)
+            assertFalse("Expected no re-compose for '$sample'", controller.onBackspacePressed(ed))
+            assertEquals("", ed.composing)
+        }
+
+        // Apostrophe inside English word IS re-composed on Backspace
+        val enContraction = FakeEditor("don't ")
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, enContraction)
+        assertTrue(controller.onBackspacePressed(enContraction))
+        assertEquals("don't", enContraction.composing)
+        assertEquals("don't", enContraction.visibleText)
+
+        // Trailing apostrophe before typing next letter IS re-composed on EN layout
+        val enTrailingApos = FakeEditor("don'")
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, enTrailingApos)
+        controller.onTextKeyCommitted("t", enTrailingApos)
+        assertEquals("don't", enTrailingApos.composing)
+        assertEquals("don't", enTrailingApos.visibleText)
+    }
+
+    @Test
+    fun asyncSelectionEchoesAfterRecomposePreserveComposingWhileExternalJumpClearsIt() {
+        val engine = newEngine()
+        val editor = FakeEditor()
+        val controller = TypingSessionController(getEngine = { engine })
+
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, editor)
+        for (ch in "чело") {
+            controller.onTextKeyCommitted(ch.toString(), editor)
+        }
+        controller.onSpacePressed(editor) { false }
+        assertTrue(controller.onBackspacePressed(editor))
+        assertEquals("чело", editor.composing)
+
+        // Delayed (-1, -1) echo from Space's commitText("чело ") must not wipe composing
+        controller.onSelectionUpdated(
+            oldSelStart = 4,
+            oldSelEnd = 5,
+            newSelStart = 4,
+            newSelEnd = 4,
+            candidatesStart = -1,
+            candidatesEnd = -1,
+            editor = editor,
+        )
+        assertEquals("чело", controller.activeComposingText)
+
+        // Type 'в' -> composing becomes "челов", stale composing echo (0, 4) arrives -> must preserve "челов"
+        controller.onTextKeyCommitted("в", editor)
+        assertEquals("челов", editor.composing)
+        controller.onSelectionUpdated(
+            oldSelStart = 4,
+            oldSelEnd = 4,
+            newSelStart = 4,
+            newSelEnd = 4,
+            candidatesStart = 0,
+            candidatesEnd = 4,
+            editor = editor,
+        )
+        assertEquals("челов", controller.activeComposingText)
+
+        // Actual external cursor jump must clear composing
+        controller.onSelectionUpdated(
+            oldSelStart = 5,
+            oldSelEnd = 5,
+            newSelStart = 1,
+            newSelEnd = 1,
+            candidatesStart = -1,
+            candidatesEnd = -1,
+            editor = editor,
+        )
+        assertFalse(controller.hasActiveComposing)
+    }
 }
