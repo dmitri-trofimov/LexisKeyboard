@@ -674,4 +674,60 @@ class TypingSessionControllerTest {
         assertFalse(dict.isStagedCandidate("нейропульсар", BinaryLexicon.LANG_RU))
         assertFalse(dict.isWhitelisted("нейропульсар", BinaryLexicon.LANG_RU))
     }
+
+    @Test
+    fun fastTypingAvoidsRedundantEditorReadsWhileComposing() {
+        val engine = newEngine()
+        var beforeReads = 0
+        var afterReads = 0
+        val delegate = FakeEditor("Привет ")
+        val countingEditor = object : TypingSessionController.EditorAccessor by delegate {
+            override fun textBeforeCursor(maxChars: Int): CharSequence {
+                beforeReads++
+                return delegate.textBeforeCursor(maxChars)
+            }
+
+            override fun textAfterCursor(maxChars: Int): CharSequence {
+                afterReads++
+                return delegate.textAfterCursor(maxChars)
+            }
+        }
+        val controller = TypingSessionController(getEngine = { engine }).apply {
+            apiKeyProvider = { "cached-key" }
+        }
+        controller.onStartInput(
+            inputType = KeyboardState.TYPE_CLASS_TEXT,
+            imeOptions = 0,
+            language = Language.RU,
+            page = KeyboardPage.LETTERS,
+            editor = countingEditor,
+        )
+
+        // First letter snapshots the prefix before composing once
+        controller.onTextKeyCommitted("к", countingEditor)
+        val readsAfterFirstLetterBefore = beforeReads
+        val readsAfterFirstLetterAfter = afterReads
+
+        // Letters 2..N of the same composing word must perform ZERO extra textBeforeCursor/textAfterCursor IPCs
+        for (ch in "лавиатура") {
+            controller.onTextKeyCommitted(ch.toString(), countingEditor)
+        }
+        assertEquals(
+            "Expected zero additional textBeforeCursor IPC reads for letters 2..N of a composing word",
+            readsAfterFirstLetterBefore,
+            beforeReads,
+        )
+        assertEquals(
+            "Expected zero additional textAfterCursor IPC reads for letters 2..N of a composing word",
+            readsAfterFirstLetterAfter,
+            afterReads,
+        )
+        assertEquals(AiProofreadUiState.READY, controller.aiProofreadUiState)
+
+        // Space committing the composing word also reuses the cached prefix without extra IPC reads
+        controller.onSpacePressed(countingEditor) { false }
+        assertEquals(readsAfterFirstLetterBefore, beforeReads)
+        assertEquals(readsAfterFirstLetterAfter, afterReads)
+        assertEquals("Привет клавиатура ", delegate.visibleText)
+    }
 }

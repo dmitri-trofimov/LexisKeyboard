@@ -68,6 +68,11 @@ class TypingSessionController(
 
     private val composingWord = StringBuilder(48)
     private val composingTaps = ArrayList<SpatialTouchModel.TapSample>(48)
+    private var hasCachedComposingPrefix: Boolean = false
+    private var cachedBeforeComposingRaw: String = ""
+    private var cachedSentenceWordsBeforeComposing: List<String> = emptyList()
+    private var cachedPrefixWordCountBeforeComposing: Int = 0
+    private var cachedHasWordAfterCursor: Boolean = false
     private var suppressedAutocorrectWord: String? = null
     private var learnSuppressedWordOnSpace: Boolean = false
     private var phantomSpacePending: Boolean = false
@@ -237,6 +242,8 @@ class TypingSessionController(
                 pendingPreComposingCommitEcho = true
             }
             if (existingWord.isNotEmpty()) {
+                val prefixBefore = rawBefore.substring(0, rawBefore.length - existingWord.length)
+                cacheComposingPrefix(prefixBefore, after, editor)
                 populateComposingFromExistingWord(existingWord)
                 appendTextToComposing(text, engine, touchXPx, touchYPx, viewWidthPx, density)
                 internalMutationGeneration++
@@ -245,6 +252,7 @@ class TypingSessionController(
                 editor.setComposingText(composingWord.toString())
                 editor.endBatchEdit()
             } else {
+                cacheComposingPrefix(rawBefore, after, editor)
                 appendTextToComposing(text, engine, touchXPx, touchYPx, viewWidthPx, density)
                 internalMutationGeneration++
                 editor.setComposingText(composingWord.toString())
@@ -282,6 +290,9 @@ class TypingSessionController(
         if (composingWord.isNotEmpty()) {
             val typed = composingWord.toString()
             val recentWords = extractRecentSentenceWordsBeforeComposing(editor)
+            val hadCachedPrefix = hasCachedComposingPrefix
+            val prefixBeforeRaw = cachedBeforeComposingRaw
+            val hadWordAfter = cachedHasWordAfterCursor
             val autoCand = currentEvaluation.autoCommitCandidate
             val finalWord = if (autoCand != null &&
                 !(suppressedAutocorrectWord != null && suppressedAutocorrectWord.equals(typed, ignoreCase = true))
@@ -333,18 +344,20 @@ class TypingSessionController(
                 null
             }
 
-            composingWord.setLength(0)
-            composingTaps.clear()
-            suppressedAutocorrectWord = null
-            learnSuppressedWordOnSpace = false
+            clearComposingBuffersOnly()
             phantomSpacePending = false
 
             val capNext = shouldCapitalizeNextEvaluator(spanToCommit)
             val updatedWords = (recentWords + finalWord).takeLast(12)
             currentEvaluation = engine?.predictNextWord(currentLanguage, updatedWords, capNext)
                 ?: SuggestionEvaluation.EMPTY
-            scheduleCloudContinuationsIfEligible(editor)
-            refreshProofreadAvailability(editor)
+            val knownBeforeAfterCommit = if (hadCachedPrefix) prefixBeforeRaw + spanToCommit else null
+            scheduleCloudContinuationsIfEligible(editor, knownBeforeAfterCommit)
+            refreshProofreadAvailability(
+                editor = editor,
+                knownBefore = knownBeforeAfterCommit,
+                knownHasWordAfter = if (hadCachedPrefix) hadWordAfter else null,
+            )
             return spanToCommit
         }
 
@@ -432,10 +445,11 @@ class TypingSessionController(
             null
         }
 
-        composingWord.setLength(0)
-        composingTaps.clear()
-        suppressedAutocorrectWord = null
-        learnSuppressedWordOnSpace = false
+        val hadCachedPrefix = wasComposing && hasCachedComposingPrefix
+        val prefixBeforeRaw = cachedBeforeComposingRaw
+        val hadWordAfter = cachedHasWordAfterCursor
+
+        clearComposingBuffersOnly()
         phantomSpacePending = true
 
         val capNext = shouldCapitalizeNextEvaluator(committedSpan)
@@ -443,8 +457,13 @@ class TypingSessionController(
         val updatedWords = (recentWords + newContextWords).takeLast(12)
         currentEvaluation = engine?.predictNextWord(currentLanguage, updatedWords, capNext)
             ?: SuggestionEvaluation.EMPTY
-        scheduleCloudContinuationsIfEligible(editor)
-        refreshProofreadAvailability(editor)
+        val knownBeforeAfterCommit = if (hadCachedPrefix) prefixBeforeRaw + committedSpan else null
+        scheduleCloudContinuationsIfEligible(editor, knownBeforeAfterCommit)
+        refreshProofreadAvailability(
+            editor = editor,
+            knownBefore = knownBeforeAfterCommit,
+            knownHasWordAfter = if (hadCachedPrefix) hadWordAfter else null,
+        )
         return committedSpan
     }
 
@@ -487,6 +506,7 @@ class TypingSessionController(
                         pendingPreComposingCommitEcho = true
                         expectedInternalCommitTail = null
                     }
+                    invalidateComposingPrefixCache()
                     populateComposingFromExistingWord(undo.originalTyped)
                     suppressedAutocorrectWord = undo.originalTyped
                     learnSuppressedWordOnSpace = true
@@ -523,6 +543,7 @@ class TypingSessionController(
             phantomSpacePending = false
             internalMutationGeneration++
             if (composingWord.isEmpty()) {
+                clearComposingBuffersOnly()
                 expectedInternalCommitTail = null
                 editor.commitText("")
                 refreshIdleSuggestions(editor, scheduleCloud = false)
@@ -552,6 +573,8 @@ class TypingSessionController(
                             pendingPreComposingCommitEcho = true
                             expectedInternalCommitTail = null
                         }
+                        val prefixBefore = remainingBefore.substring(0, remainingBefore.length - trailingWord.length)
+                        cacheComposingPrefix(prefixBefore, after, editor)
                         populateComposingFromExistingWord(trailingWord)
                         suppressedAutocorrectWord = trailingWord
                         learnSuppressedWordOnSpace = false
@@ -595,7 +618,8 @@ class TypingSessionController(
 
     /**
      * Called from `InputMethodService.onUpdateSelection` to detect external cursor jumps by the user
-     * or host app without disturbing active typing.
+     * or host app without disturbing active typing. Returns `true` if this selection callback is
+     * strictly an echo of our own internal commit/composing edit.
      */
     fun onSelectionUpdated(
         oldSelStart: Int,
@@ -605,14 +629,14 @@ class TypingSessionController(
         candidatesStart: Int,
         candidatesEnd: Int,
         editor: EditorAccessor?,
-    ) {
+    ): Boolean {
         if (composingWord.isNotEmpty()) {
             val hasComposingInEditor = candidatesStart >= 0 && candidatesEnd > candidatesStart
             val cursorAtComposingEnd = newSelStart == newSelEnd && newSelStart == candidatesEnd
             val lengthMatches = (candidatesEnd - candidatesStart) == composingWord.length
             if (hasComposingInEditor && cursorAtComposingEnd && lengthMatches) {
                 pendingPreComposingCommitEcho = false
-                return
+                return true
             }
             if (pendingPreComposingCommitEcho &&
                 !hasComposingInEditor &&
@@ -620,14 +644,14 @@ class TypingSessionController(
                 editor?.textBeforeCursor(composingWord.length)?.toString() == composingWord.toString()
             ) {
                 pendingPreComposingCommitEcho = false
-                return
+                return true
             }
             if (hasComposingInEditor &&
                 cursorAtComposingEnd &&
                 editor?.textBeforeCursor(composingWord.length)?.toString() == composingWord.toString()
             ) {
                 pendingPreComposingCommitEcho = false
-                return
+                return true
             }
             pendingPreComposingCommitEcho = false
             cancelContinuationsOnly()
@@ -637,7 +661,7 @@ class TypingSessionController(
             refreshIdleSuggestions(editor, scheduleCloud = false)
             refreshProofreadAvailability(editor)
             onUiStateChanged()
-            return
+            return false
         }
 
         if (oldSelStart != newSelStart || oldSelEnd != newSelEnd) {
@@ -646,7 +670,7 @@ class TypingSessionController(
                 expectedInternalCommitTail = null
                 val actualTail = editor?.textBeforeCursor(expectedTail.length)?.toString()
                 if (actualTail == expectedTail) {
-                    return
+                    return true
                 }
             }
             expectedInternalCommitTail = null
@@ -659,6 +683,7 @@ class TypingSessionController(
                 onUiStateChanged()
             }
         }
+        return false
     }
 
     /**
@@ -873,7 +898,10 @@ class TypingSessionController(
         }
     }
 
-    private fun scheduleCloudContinuationsIfEligible(editor: EditorAccessor?) {
+    private fun scheduleCloudContinuationsIfEligible(
+        editor: EditorAccessor?,
+        knownBefore: String? = null,
+    ) {
         cancelContinuationsOnly()
         if (editor == null ||
             assistant == null ||
@@ -887,13 +915,17 @@ class TypingSessionController(
         val apiKey = apiKeyProvider().trim()
         if (apiKey.isEmpty()) return
 
-        val before = editor.textBeforeCursor(GeminiTextAssistant.MAX_CONTINUATION_CONTEXT_CHARS)
+        val before = knownBefore ?: editor.textBeforeCursor(GeminiTextAssistant.MAX_CONTINUATION_CONTEXT_CHARS)
             ?.toString()
             .orEmpty()
         if (before.isBlank() || !before.last().isWhitespace() || extractSentenceWords(before).isEmpty()) {
             return
         }
-        pendingCloudContext = before
+        pendingCloudContext = if (before.length > GeminiTextAssistant.MAX_CONTINUATION_CONTEXT_CHARS) {
+            before.takeLast(GeminiTextAssistant.MAX_CONTINUATION_CONTEXT_CHARS)
+        } else {
+            before
+        }
         scheduleDelayed(GeminiTextAssistant.CLOUD_PAUSE_DELAY_MS, cloudContinuationRunnable)
     }
 
@@ -937,7 +969,11 @@ class TypingSessionController(
         )
     }
 
-    fun refreshProofreadAvailability(editor: EditorAccessor?) {
+    fun refreshProofreadAvailability(
+        editor: EditorAccessor?,
+        knownBefore: String? = null,
+        knownHasWordAfter: Boolean? = null,
+    ) {
         if (isProofreadingInFlight) {
             aiProofreadUiState = AiProofreadUiState.LOADING
             return
@@ -956,11 +992,22 @@ class TypingSessionController(
             return
         }
 
-        val before = editor.textBeforeCursor(LOOKBACK_CONTEXT_CHARS)?.toString().orEmpty()
+        // Fast zero-IPC path while actively composing a word whose prefix was already snapshotted
+        if (knownBefore == null && hasCachedComposingPrefix && composingWord.isNotEmpty()) {
+            val words = cachedPrefixWordCountBeforeComposing + 1 + (if (cachedHasWordAfterCursor) 1 else 0)
+            aiProofreadUiState = if (words >= 2) AiProofreadUiState.READY else AiProofreadUiState.HIDDEN
+            return
+        }
+
+        val before = knownBefore ?: editor.textBeforeCursor(LOOKBACK_CONTEXT_CHARS)?.toString().orEmpty()
         var words = countWords(before)
         if (words < 2) {
-            val after = editor.textAfterCursor(64)?.toString().orEmpty()
-            words = countWords("$before $after")
+            if (knownHasWordAfter != null) {
+                if (knownHasWordAfter) words += 1
+            } else {
+                val after = editor.textAfterCursor(64)?.toString().orEmpty()
+                words = countWords("$before $after")
+            }
         }
         aiProofreadUiState = if (words >= 2) {
             AiProofreadUiState.READY
@@ -970,15 +1017,48 @@ class TypingSessionController(
     }
 
     private fun extractRecentSentenceWordsBeforeComposing(editor: EditorAccessor): List<String> {
+        if (hasCachedComposingPrefix) {
+            return cachedSentenceWordsBeforeComposing
+        }
         val rawBefore = editor.textBeforeCursor(LOOKBACK_CONTEXT_CHARS)?.toString().orEmpty()
-        if (rawBefore.isEmpty()) return emptyList()
         val comp = composingWord.toString()
         val stripped = if (comp.isNotEmpty() && rawBefore.endsWith(comp)) {
             rawBefore.substring(0, rawBefore.length - comp.length)
         } else {
             rawBefore
         }
+        if (comp.isNotEmpty()) {
+            cacheComposingPrefix(stripped, afterPreview2 = null, editor = editor)
+            return cachedSentenceWordsBeforeComposing
+        }
         return extractSentenceWords(stripped)
+    }
+
+    private fun cacheComposingPrefix(
+        prefixBeforeComposing: String,
+        afterPreview2: String?,
+        editor: EditorAccessor,
+    ) {
+        hasCachedComposingPrefix = true
+        cachedBeforeComposingRaw = prefixBeforeComposing
+        cachedSentenceWordsBeforeComposing = extractSentenceWords(prefixBeforeComposing)
+        cachedPrefixWordCountBeforeComposing = countWords(prefixBeforeComposing)
+        cachedHasWordAfterCursor = if (cachedPrefixWordCountBeforeComposing >= 1) {
+            false
+        } else if (afterPreview2 != null && afterPreview2.isEmpty()) {
+            false
+        } else {
+            val after = editor.textAfterCursor(64)?.toString().orEmpty()
+            countWords(after) > 0
+        }
+    }
+
+    private fun invalidateComposingPrefixCache() {
+        hasCachedComposingPrefix = false
+        cachedBeforeComposingRaw = ""
+        cachedSentenceWordsBeforeComposing = emptyList()
+        cachedPrefixWordCountBeforeComposing = 0
+        cachedHasWordAfterCursor = false
     }
 
     private fun buildFallbackFieldText(editor: EditorAccessor): String {
@@ -1031,6 +1111,7 @@ class TypingSessionController(
     private fun clearComposingBuffersOnly() {
         composingWord.setLength(0)
         composingTaps.clear()
+        invalidateComposingPrefixCache()
         suppressedAutocorrectWord = null
         learnSuppressedWordOnSpace = false
     }

@@ -258,6 +258,14 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
         return if (n == tmp.size) tmp else tmp.copyOf(n)
     }
 
+    fun countNormalizedSymbols(raw: CharSequence): Int {
+        var n = 0
+        for (i in 0 until raw.length) {
+            if (charToSymbol(raw[i]) >= 0) n++
+        }
+        return n
+    }
+
     fun word(wordId: Int): String {
         if (wordId !in 0 until wordCount) return ""
         val slot = wordId and (WORD_CACHE_SIZE - 1)

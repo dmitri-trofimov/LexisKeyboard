@@ -46,6 +46,15 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
     private val embScalePos: Int
     private val embWeightsPos: Int
 
+    // Hot top-vocab embedding rows copied into contiguous arrays so top-K next-word softmax
+    // and partition estimation avoid millions of per-byte MappedByteBuffer.get() calls (~1.3 MB).
+    private val cachedEmbRows: Int
+    private val cachedEmbScale: FloatArray
+    private val cachedEmbWeights: ByteArray
+    private val contPartitionRows: Int
+    private val contPartitionScale: FloatArray
+    private val contPartitionWeights: ByteArray
+
     // Hot recurrent weights copied into contiguous primitive arrays for JIT SIMD loop speed (~450 KB)
     private val wIhScale: FloatArray
     private val wIhWeights: ByteArray
@@ -61,7 +70,7 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
     private val initSubMap: HashMap<String, SubPiece>
     private val contSubMap: HashMap<String, SubPiece>
 
-    class SessionState(val hiddenDim: Int, val embedDim: Int) {
+    class SessionState(val hiddenDim: Int, val embedDim: Int, evalVocabSize: Int = 8192) {
         val hidden = FloatArray(hiddenDim)
         val contextProj = FloatArray(embedDim)
         var cachedLogZ: Float = 0f
@@ -70,12 +79,18 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
         val topLogProbs = FloatArray(TOP_PREDICTIONS_CAP) { -20f }
         var topCount: Int = 0
 
+        // Context memoization so typing letters 1..N of a word never replays the sentence GRU
+        internal var lastContextWords: List<String>? = null
+        internal var hasComputedTop: Boolean = false
+
         // Scratch buffers to avoid per-step allocations
         internal val xBuf = FloatArray(embedDim)
         internal val giBuf = FloatArray(hiddenDim * 3)
         internal val ghBuf = FloatArray(hiddenDim * 3)
         internal val subHiddenScratch = FloatArray(hiddenDim)
         internal val subProjScratch = FloatArray(embedDim)
+        internal val evalLogitsScratch = FloatArray(evalVocabSize.coerceAtLeast(512))
+        internal val contLogitsScratch = FloatArray(CONT_PARTITION_SAMPLE_CAP)
 
         // Small direct-mapped stem-state cache so sibling inflections ('кукарек' + '##ать'/'##аешь'/'##ает')
         // reuse the GRU stem transition within the same context step.
@@ -113,6 +128,15 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
 
         embWeightsPos = pos
         pos += BinaryLexicon.align4(totalEmbedRows * embedDim)
+
+        cachedEmbRows = min(evalVocabSize, totalEmbedRows).coerceAtLeast(0)
+        cachedEmbScale = readFloatArray(embScalePos, cachedEmbRows)
+        cachedEmbWeights = readByteArray(embWeightsPos, cachedEmbRows * embedDim)
+
+        val contCount = (min(vocabSize, contSubStartId + CONT_PARTITION_SAMPLE_CAP) - contSubStartId).coerceAtLeast(0)
+        contPartitionRows = contCount
+        contPartitionScale = if (contCount > 0) readFloatArray(embScalePos + contSubStartId * 4, contCount) else FloatArray(0)
+        contPartitionWeights = if (contCount > 0) readByteArray(embWeightsPos + contSubStartId * embedDim, contCount * embedDim) else ByteArray(0)
 
         val gates = hiddenDim * 3
         wIhScale = readFloatArray(pos, gates)
@@ -183,7 +207,7 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
         }
     }
 
-    fun newSessionState(): SessionState = SessionState(hiddenDim, embedDim).also {
+    fun newSessionState(): SessionState = SessionState(hiddenDim, embedDim, evalVocabSize).also {
         resetToBos(it, computeTopPredictions = false)
     }
 
@@ -192,7 +216,13 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
         state.stepCount = 0
         state.topCount = 0
         state.cacheOwnerStep = -1
-        stepToken(state, bosId, computeTopPredictions)
+        state.lastContextWords = null
+        state.hasComputedTop = computeTopPredictions
+        stepToken(
+            state = state,
+            tokenIndex = bosId,
+            partitionMode = if (computeTopPredictions) PARTITION_FULL_TOP else PARTITION_FAST,
+        )
     }
 
     fun setContextWords(state: SessionState, wordIds: IntArray, count: Int, computeTopPredictions: Boolean) {
@@ -200,12 +230,33 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
         state.stepCount = 0
         state.topCount = 0
         state.cacheOwnerStep = -1
+        state.lastContextWords = null
+        state.hasComputedTop = computeTopPredictions
         val hasWords = count > 0
-        stepToken(state, bosId, computeTopPredictions = !hasWords && computeTopPredictions)
+        stepToken(
+            state = state,
+            tokenIndex = bosId,
+            partitionMode = if (!hasWords) {
+                if (computeTopPredictions) PARTITION_FULL_TOP else PARTITION_FAST
+            } else {
+                PARTITION_NONE
+            },
+        )
         for (i in 0 until count) {
             val wid = wordIds[i]
             val tok = if (wid in 0 until wholeWordCount) wid else unkId
-            stepToken(state, tok, computeTopPredictions = (i == count - 1) && computeTopPredictions)
+            val isLast = i == count - 1
+            stepToken(
+                state = state,
+                tokenIndex = tok,
+                partitionMode = if (!isLast) {
+                    PARTITION_NONE
+                } else if (computeTopPredictions) {
+                    PARTITION_FULL_TOP
+                } else {
+                    PARTITION_FAST
+                },
+            )
         }
     }
 
@@ -213,6 +264,9 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
      * Synchronizes sentence context from actual surface words, decomposing any OOV word outside
      * `0 until wholeWordCount` into its Unigram-Viterbi subword chain + `##$` boundary so the GRU
      * retains exact morphological context instead of collapsing to `<UNK>`.
+     *
+     * Memoizes the last synced word sequence so typing letters 2..N of the same word costs 0 µs,
+     * and incrementally advances a single word after Space instead of replaying the entire sentence.
      */
     fun setContextSurfaceWords(
         state: SessionState,
@@ -220,34 +274,92 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
         lex: BinaryLexicon,
         computeTopPredictions: Boolean,
     ) {
+        val prev = state.lastContextWords
+        if (prev != null && prev == words) {
+            if (computeTopPredictions && !state.hasComputedTop) {
+                evaluateTopPredictionsAndPartition(state)
+                state.hasComputedTop = true
+            }
+            return
+        }
+
+        val finalMode = if (computeTopPredictions) PARTITION_FULL_TOP else PARTITION_FAST
+
+        // Incremental 1-word append fast path (e.g. after pressing Space on a word in the same sentence)
+        if (prev != null && words.size == prev.size + 1) {
+            var prefixMatches = true
+            for (i in prev.indices) {
+                if (prev[i] != words[i]) {
+                    prefixMatches = false
+                    break
+                }
+            }
+            if (prefixMatches) {
+                state.cacheOwnerStep = -1
+                stepSurfaceWord(state, words[words.lastIndex], lex, finalMode)
+                state.lastContextWords = ArrayList(words)
+                state.hasComputedTop = computeTopPredictions
+                return
+            }
+        }
+
         state.hidden.fill(0f)
         state.stepCount = 0
         state.topCount = 0
         state.cacheOwnerStep = -1
         val hasWords = words.isNotEmpty()
-        stepToken(state, bosId, computeTopPredictions = !hasWords && computeTopPredictions)
+        stepToken(
+            state = state,
+            tokenIndex = bosId,
+            partitionMode = if (!hasWords) finalMode else PARTITION_NONE,
+        )
         for (i in words.indices) {
             val isLastWord = i == words.lastIndex
-            val w = words[i]
-            val wid = lex.findWordId(w)
-            if (wid in 0 until wholeWordCount) {
-                stepToken(state, wid, computeTopPredictions = isLastWord && computeTopPredictions)
-            } else if (hasSubwords) {
-                val seq = segmentToSubwordsWithEow(w)
-                for (j in seq.indices) {
-                    val isFinalStep = isLastWord && (j == seq.lastIndex)
-                    stepToken(state, seq[j], computeTopPredictions = isFinalStep && computeTopPredictions)
-                }
-            } else {
-                stepToken(state, unkId, computeTopPredictions = isLastWord && computeTopPredictions)
+            stepSurfaceWord(
+                state = state,
+                word = words[i],
+                lex = lex,
+                finalPartitionMode = if (isLastWord) finalMode else PARTITION_NONE,
+            )
+        }
+        state.lastContextWords = ArrayList(words)
+        state.hasComputedTop = computeTopPredictions
+    }
+
+    private fun stepSurfaceWord(
+        state: SessionState,
+        word: String,
+        lex: BinaryLexicon,
+        finalPartitionMode: Int,
+    ) {
+        val wid = lex.findWordId(word)
+        if (wid in 0 until wholeWordCount) {
+            stepToken(state, wid, finalPartitionMode)
+        } else if (hasSubwords) {
+            val seq = segmentToSubwordsWithEow(word)
+            for (j in seq.indices) {
+                val isFinalStep = j == seq.lastIndex
+                stepToken(
+                    state = state,
+                    tokenIndex = seq[j],
+                    partitionMode = if (isFinalStep) finalPartitionMode else PARTITION_NONE,
+                )
             }
+        } else {
+            stepToken(state, unkId, finalPartitionMode)
         }
     }
 
     fun advanceWord(state: SessionState, wordId: Int, computeTopPredictions: Boolean) {
         state.cacheOwnerStep = -1
+        state.lastContextWords = null
+        state.hasComputedTop = computeTopPredictions
         val tok = if (wordId in 0 until wholeWordCount) wordId else unkId
-        stepToken(state, tok, computeTopPredictions)
+        stepToken(
+            state = state,
+            tokenIndex = tok,
+            partitionMode = if (computeTopPredictions) PARTITION_FULL_TOP else PARTITION_FAST,
+        )
     }
 
     /**
@@ -307,7 +419,7 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
                     val sid = seq[i]
                     totalLp += scoreSingleTokenFromProj(cCur, curLogZ, sid)
                     stepScratchGru(hCur, cCur, sid, state)
-                    curLogZ = estimateContinuationPartitionFast(cCur)
+                    curLogZ = estimateContinuationPartitionFast(cCur, state.contLogitsScratch)
                 }
                 state.stemCacheKeys[slot] = prefixHash
                 System.arraycopy(hCur, 0, state.stemCacheHidden[slot], 0, hiddenDim)
@@ -327,7 +439,7 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
             totalLp += scoreSingleTokenFromProj(cCur, curLogZ, sid)
             if (i + 1 < seq.size) {
                 stepScratchGru(hCur, cCur, sid, state)
-                curLogZ = estimateContinuationPartitionFast(cCur)
+                curLogZ = estimateContinuationPartitionFast(cCur, state.contLogitsScratch)
             }
         }
 
@@ -396,11 +508,26 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
 
     private fun scoreSingleTokenFromProj(proj: FloatArray, logZ: Float, tokenId: Int): Float {
         if (tokenId !in 0 until vocabSize) return UNKNOWN_WORD_LOG_PROB
-        val scale = buf.getFloat(embScalePos + tokenId * 4)
-        val rowBase = embWeightsPos + tokenId * embedDim
-        var dot = 0f
-        for (d in 0 until embedDim) {
-            dot += buf.get(rowBase + d).toInt() * proj[d]
+        val D = embedDim
+        val scale: Float
+        val dot: Float
+        if (tokenId < cachedEmbRows) {
+            scale = cachedEmbScale[tokenId]
+            dot = dotByteFloat(cachedEmbWeights, tokenId * D, proj, D)
+        } else {
+            val contIdx = tokenId - contSubStartId
+            if (contIdx in 0 until contPartitionRows) {
+                scale = contPartitionScale[contIdx]
+                dot = dotByteFloat(contPartitionWeights, contIdx * D, proj, D)
+            } else {
+                scale = buf.getFloat(embScalePos + tokenId * 4)
+                val rowBase = embWeightsPos + tokenId * D
+                var acc = 0f
+                for (d in 0 until D) {
+                    acc += buf.get(rowBase + d).toInt() * proj[d]
+                }
+                dot = acc
+            }
         }
         val logit = dot * scale + bOut[tokenId]
         return (logit - logZ).coerceIn(-18f, -0.01f)
@@ -409,35 +536,35 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
     private fun stepScratchGru(h: FloatArray, cOut: FloatArray, tokenIndex: Int, state: SessionState) {
         val safeTok = if (tokenIndex in 0 until totalEmbedRows) tokenIndex else unkId
         val x = state.xBuf
-        val xScale = buf.getFloat(embScalePos + safeTok * 4)
-        val xBase = embWeightsPos + safeTok * embedDim
-        for (d in 0 until embedDim) {
-            x[d] = buf.get(xBase + d).toInt() * xScale
+        val D = embedDim
+        if (safeTok < cachedEmbRows) {
+            val xScale = cachedEmbScale[safeTok]
+            val xBase = safeTok * D
+            for (d in 0 until D) {
+                x[d] = cachedEmbWeights[xBase + d].toInt() * xScale
+            }
+        } else {
+            val xScale = buf.getFloat(embScalePos + safeTok * 4)
+            val xBase = embWeightsPos + safeTok * D
+            for (d in 0 until D) {
+                x[d] = buf.get(xBase + d).toInt() * xScale
+            }
         }
 
         val H = hiddenDim
-        val D = embedDim
         val gates = H * 3
         val gi = state.giBuf
         val gh = state.ghBuf
 
         var wOff = 0
         for (g in 0 until gates) {
-            var sum = 0f
-            for (d in 0 until D) {
-                sum += wIhWeights[wOff + d].toInt() * x[d]
-            }
-            gi[g] = sum * wIhScale[g] + bIh[g]
+            gi[g] = dotByteFloat(wIhWeights, wOff, x, D) * wIhScale[g] + bIh[g]
             wOff += D
         }
 
         wOff = 0
         for (g in 0 until gates) {
-            var sum = 0f
-            for (k in 0 until H) {
-                sum += wHhWeights[wOff + k].toInt() * h[k]
-            }
-            gh[g] = sum * wHhScale[g] + bHh[g]
+            gh[g] = dotByteFloat(wHhWeights, wOff, h, H) * wHhScale[g] + bHh[g]
             wOff += H
         }
 
@@ -452,34 +579,24 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
 
         wOff = 0
         for (d in 0 until D) {
-            var sum = 0f
-            for (k in 0 until H) {
-                sum += wProjWeights[wOff + k].toInt() * h[k]
-            }
-            cOut[d] = sum * wProjScale[d] + bProj[d]
+            cOut[d] = dotByteFloat(wProjWeights, wOff, h, H) * wProjScale[d] + bProj[d]
             wOff += H
         }
     }
 
-    private fun estimateContinuationPartitionFast(c: FloatArray): Float {
-        val start = contSubStartId
-        val end = min(vocabSize, start + 256)
-        val count = end - start
+    private fun estimateContinuationPartitionFast(c: FloatArray, logits: FloatArray): Float {
+        val count = contPartitionRows
         if (count <= 0) return 0f
+        val start = contSubStartId
         val D = embedDim
         var maxLogit = -1e9f
-        val logits = FloatArray(count)
+        var off = 0
         for (idx in 0 until count) {
-            val w = start + idx
-            val scale = buf.getFloat(embScalePos + w * 4)
-            val base = embWeightsPos + w * D
-            var dot = 0f
-            for (d in 0 until D) {
-                dot += buf.get(base + d).toInt() * c[d]
-            }
-            val l = dot * scale + bOut[w]
+            val dot = dotByteFloat(contPartitionWeights, off, c, D)
+            val l = dot * contPartitionScale[idx] + bOut[start + idx]
             logits[idx] = l
             if (l > maxLogit) maxLogit = l
+            off += D
         }
         var sumExp = 0.0
         for (idx in 0 until count) {
@@ -488,32 +605,32 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
         return (maxLogit + ln(sumExp * 1.04)).toFloat()
     }
 
-    private fun stepToken(state: SessionState, tokenIndex: Int, computeTopPredictions: Boolean) {
+    private fun stepToken(state: SessionState, tokenIndex: Int, partitionMode: Int) {
         stepScratchGru(state.hidden, state.contextProj, tokenIndex, state)
         state.stepCount++
-        if (computeTopPredictions) {
-            evaluateTopPredictionsAndPartition(state)
-        } else {
-            estimatePartitionFast(state)
+        when (partitionMode) {
+            PARTITION_FULL_TOP -> evaluateTopPredictionsAndPartition(state)
+            PARTITION_FAST -> estimatePartitionFast(state)
         }
     }
 
     private fun estimatePartitionFast(state: SessionState) {
-        val n = min(512, evalVocabSize)
+        val n = min(512, cachedEmbRows)
+        if (n <= 0) {
+            state.cachedLogZ = 0f
+            return
+        }
         val c = state.contextProj
         val D = embedDim
         var maxLogit = -1e9f
-        val sampleLogits = FloatArray(n)
+        val sampleLogits = state.evalLogitsScratch
+        var off = 0
         for (w in 0 until n) {
-            val scale = buf.getFloat(embScalePos + w * 4)
-            val base = embWeightsPos + w * D
-            var dot = 0f
-            for (d in 0 until D) {
-                dot += buf.get(base + d).toInt() * c[d]
-            }
-            val l = dot * scale + bOut[w]
+            val dot = dotByteFloat(cachedEmbWeights, off, c, D)
+            val l = dot * cachedEmbScale[w] + bOut[w]
             sampleLogits[w] = l
             if (l > maxLogit) maxLogit = l
+            off += D
         }
         var sumExp = 0.0
         for (w in 0 until n) {
@@ -524,7 +641,7 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
     }
 
     private fun evaluateTopPredictionsAndPartition(state: SessionState) {
-        val V = min(evalVocabSize, wholeWordCount)
+        val V = min(cachedEmbRows, wholeWordCount)
         val D = embedDim
         val c = state.contextProj
 
@@ -534,16 +651,12 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
         var minTop = -1e9f
 
         var maxLogit = -1e9f
-        val logits = FloatArray(V)
+        val logits = if (state.evalLogitsScratch.size >= V) state.evalLogitsScratch else FloatArray(V)
 
+        var off = 0
         for (w in 0 until V) {
-            val scale = buf.getFloat(embScalePos + w * 4)
-            val base = embWeightsPos + w * D
-            var dot = 0f
-            for (d in 0 until D) {
-                dot += buf.get(base + d).toInt() * c[d]
-            }
-            val logit = dot * scale + bOut[w]
+            val dot = dotByteFloat(cachedEmbWeights, off, c, D)
+            val logit = dot * cachedEmbScale[w] + bOut[w]
             logits[w] = logit
             if (logit > maxLogit) maxLogit = logit
 
@@ -560,6 +673,7 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
                     minTop = topScores[TOP_PREDICTIONS_CAP - 1]
                 }
             }
+            off += D
         }
 
         var sumExp = 0.0
@@ -593,9 +707,36 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
     companion object {
         const val MAGIC_MLM1: Int = 0x314D4C4D
         const val TOP_PREDICTIONS_CAP: Int = 16
+        private const val CONT_PARTITION_SAMPLE_CAP: Int = 256
         private const val MAX_SUBWORD_PIECE_LEN: Int = 12
         private const val STEM_CACHE_SLOTS: Int = 16
         private const val UNKNOWN_WORD_LOG_PROB: Float = -12.5f
+        private const val PARTITION_NONE: Int = 0
+        private const val PARTITION_FAST: Int = 1
+        private const val PARTITION_FULL_TOP: Int = 2
+
+        private fun dotByteFloat(weights: ByteArray, offset: Int, vec: FloatArray, len: Int): Float {
+            var s0 = 0f
+            var s1 = 0f
+            var s2 = 0f
+            var s3 = 0f
+            var d = 0
+            val limit = len - 3
+            while (d < limit) {
+                val base = offset + d
+                s0 += weights[base].toInt() * vec[d]
+                s1 += weights[base + 1].toInt() * vec[d + 1]
+                s2 += weights[base + 2].toInt() * vec[d + 2]
+                s3 += weights[base + 3].toInt() * vec[d + 3]
+                d += 4
+            }
+            var sum = (s0 + s1) + (s2 + s3)
+            while (d < len) {
+                sum += weights[offset + d].toInt() * vec[d]
+                d++
+            }
+            return sum
+        }
 
         private fun sigmoid(x: Float): Float {
             val clamped = x.coerceIn(-18f, 18f)

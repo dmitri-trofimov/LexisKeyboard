@@ -66,6 +66,14 @@ object KeyboardSettings {
     const val KEY_GEMINI_API_KEY_ENC = "gemini_api_key_enc"
     private const val BOOTSTRAP_KEY_FILENAME = "bootstrap_gemini_key"
 
+    private val apiKeyCacheLock = Any()
+    @Volatile
+    private var bootstrapChecked: Boolean = false
+    @Volatile
+    private var cachedEncryptedPayload: String? = null
+    @Volatile
+    private var cachedDecryptedApiKey: String? = null
+
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -138,34 +146,64 @@ object KeyboardSettings {
     }
 
     fun getGeminiApiKey(context: Context): String {
-        consumeBootstrapKeyIfPresent(context)
+        if (!bootstrapChecked) {
+            consumeBootstrapKeyIfPresent(context)
+        }
         val encoded = prefs(context).getString(KEY_GEMINI_API_KEY_ENC, null)
-        if (encoded.isNullOrBlank()) return ""
-        return decryptSecret(encoded) ?: run {
+        if (encoded.isNullOrBlank()) {
+            cachedEncryptedPayload = null
+            cachedDecryptedApiKey = ""
+            return ""
+        }
+        if (encoded == cachedEncryptedPayload) {
+            cachedDecryptedApiKey?.let { return it }
+        }
+        synchronized(apiKeyCacheLock) {
+            if (encoded == cachedEncryptedPayload) {
+                cachedDecryptedApiKey?.let { return it }
+            }
+            val decrypted = decryptSecret(encoded)
+            if (decrypted != null) {
+                cachedEncryptedPayload = encoded
+                cachedDecryptedApiKey = decrypted
+                return decrypted
+            }
+            cachedEncryptedPayload = null
+            cachedDecryptedApiKey = ""
             prefs(context).edit { remove(KEY_GEMINI_API_KEY_ENC) }
-            ""
+            return ""
         }
     }
 
     private fun consumeBootstrapKeyIfPresent(context: Context) {
-        val file = File(context.applicationContext.filesDir, BOOTSTRAP_KEY_FILENAME)
-        if (!file.exists()) return
-        val raw = runCatching { file.readText(Charsets.UTF_8).trim() }.getOrNull()
-        runCatching { file.delete() }
-        if (!raw.isNullOrEmpty()) {
-            setGeminiApiKey(context, raw)
+        synchronized(apiKeyCacheLock) {
+            if (bootstrapChecked) return
+            bootstrapChecked = true
+            val file = File(context.applicationContext.filesDir, BOOTSTRAP_KEY_FILENAME)
+            if (!file.exists()) return
+            val raw = runCatching { file.readText(Charsets.UTF_8).trim() }.getOrNull()
+            runCatching { file.delete() }
+            if (!raw.isNullOrEmpty()) {
+                setGeminiApiKey(context, raw)
+            }
         }
     }
 
     fun setGeminiApiKey(context: Context, rawApiKey: String) {
         val trimmed = rawApiKey.trim()
-        if (trimmed.isEmpty()) {
-            prefs(context).edit { remove(KEY_GEMINI_API_KEY_ENC) }
-            return
-        }
-        val encrypted = encryptSecret(trimmed)
-        if (encrypted != null) {
-            prefs(context).edit { putString(KEY_GEMINI_API_KEY_ENC, encrypted) }
+        synchronized(apiKeyCacheLock) {
+            if (trimmed.isEmpty()) {
+                cachedEncryptedPayload = null
+                cachedDecryptedApiKey = ""
+                prefs(context).edit { remove(KEY_GEMINI_API_KEY_ENC) }
+                return
+            }
+            val encrypted = encryptSecret(trimmed)
+            if (encrypted != null) {
+                cachedEncryptedPayload = encrypted
+                cachedDecryptedApiKey = trimmed
+                prefs(context).edit { putString(KEY_GEMINI_API_KEY_ENC, encrypted) }
+            }
         }
     }
 

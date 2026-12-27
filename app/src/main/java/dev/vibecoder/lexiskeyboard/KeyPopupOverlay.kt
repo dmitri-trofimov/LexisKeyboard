@@ -7,6 +7,8 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.animation.LinearInterpolator
@@ -26,6 +28,17 @@ class KeyPopupOverlay(private val context: Context) {
         isOutsideTouchable = false
         isClippingEnabled = false
         animationStyle = 0
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val anchorLoc = IntArray(2)
+    private var contentVisible: Boolean = false
+    private val idleDismissRunnable = Runnable {
+        if (!contentVisible && popupWindow.isShowing) {
+            popupWindow.dismiss()
+            lastWindowW = 0
+            lastWindowH = 0
+        }
     }
 
     private var resolvedLayout: PopupSpec.ResolvedLayout? = null
@@ -64,13 +77,14 @@ class KeyPopupOverlay(private val context: Context) {
     var onShowingChanged: ((Boolean) -> Unit)? = null
 
     val isShowing: Boolean
-        get() = popupWindow.isShowing
+        get() = contentVisible && popupWindow.isShowing
 
     val isShowingPicker: Boolean
-        get() = popupWindow.isShowing && resolvedLayout != null
+        get() = contentVisible && popupWindow.isShowing && resolvedLayout != null
 
     fun showTapPreview(anchor: View, keyRect: RectBox, label: String) {
         if (!anchor.isAttachedToWindow || anchor.windowToken == null || anchor.width <= 0) return
+        mainHandler.removeCallbacks(idleDismissRunnable)
         expandAnimator.cancel()
         expandProgress = 1f
         resolvedLayout = null
@@ -87,6 +101,7 @@ class KeyPopupOverlay(private val context: Context) {
         val top = keyRect.top - bubbleH - gapAbove
         currentAnchorRect.set(left, top, left + bubbleW, top + bubbleH)
         hasCurrentAnchorRect = true
+        contentVisible = true
 
         ensureFullWidthOverlayWindow(anchor)
         popupView.configurePreview(
@@ -99,6 +114,7 @@ class KeyPopupOverlay(private val context: Context) {
 
     fun showPicker(anchor: View, keyRect: RectBox, spec: PopupSpec) {
         if (!anchor.isAttachedToWindow || anchor.windowToken == null || anchor.width <= 0) return
+        mainHandler.removeCallbacks(idleDismissRunnable)
         expandAnimator.cancel()
 
         val d = density
@@ -135,7 +151,7 @@ class KeyPopupOverlay(private val context: Context) {
         popupTopInAnchor = top
         animTargetRect.set(left, top, left + popupW, top + popupH)
 
-        if (hasCurrentAnchorRect && popupWindow.isShowing) {
+        if (hasCurrentAnchorRect && contentVisible && popupWindow.isShowing) {
             animStartRect.set(currentAnchorRect)
         } else {
             val seedHalfW = (keyRect.width * 0.55f).coerceAtLeast(23f * d)
@@ -146,6 +162,7 @@ class KeyPopupOverlay(private val context: Context) {
         }
         currentAnchorRect.set(animTargetRect)
         hasCurrentAnchorRect = true
+        contentVisible = true
 
         ensureFullWidthOverlayWindow(anchor)
         expandProgress = 0f
@@ -188,11 +205,34 @@ class KeyPopupOverlay(private val context: Context) {
 
     fun selectedText(): String? = resolvedLayout?.charAt(selectedRow, selectedCol)
 
-    fun dismiss() {
+    /**
+     * Hides the drawn preview/picker immediately while keeping the non-touchable overlay window
+     * warm for [IDLE_WINDOW_DISMISS_MS] so rapid typing never thrashes WindowManager add/remove IPCs.
+     */
+    fun hide() {
         expandAnimator.cancel()
         expandProgress = 1f
         resolvedLayout = null
         hasCurrentAnchorRect = false
+        if (contentVisible) {
+            contentVisible = false
+            popupView.clear()
+        }
+        notifyShowingIfChanged()
+        mainHandler.removeCallbacks(idleDismissRunnable)
+        if (popupWindow.isShowing) {
+            mainHandler.postDelayed(idleDismissRunnable, IDLE_WINDOW_DISMISS_MS)
+        }
+    }
+
+    fun dismiss() {
+        mainHandler.removeCallbacks(idleDismissRunnable)
+        expandAnimator.cancel()
+        expandProgress = 1f
+        resolvedLayout = null
+        hasCurrentAnchorRect = false
+        contentVisible = false
+        popupView.clear()
         if (popupWindow.isShowing) {
             popupWindow.dismiss()
         }
@@ -210,7 +250,6 @@ class KeyPopupOverlay(private val context: Context) {
         val headroom = (TOP_HEADROOM_DP * density).roundToInt()
         windowTopHeadroomPx = headroom
 
-        val anchorLoc = IntArray(2)
         anchor.getLocationInWindow(anchorLoc)
         val winX = anchorLoc[0]
         val winY = anchorLoc[1] - headroom
@@ -233,7 +272,7 @@ class KeyPopupOverlay(private val context: Context) {
     }
 
     private fun notifyShowingIfChanged() {
-        val showing = popupWindow.isShowing
+        val showing = isShowing
         if (showing != lastNotifiedShowing) {
             lastNotifiedShowing = showing
             onShowingChanged?.invoke(showing)
@@ -297,6 +336,14 @@ class KeyPopupOverlay(private val context: Context) {
         private var cellH: Float = 0f
         private var pad: Float = 0f
         private var progress: Float = 1f
+
+        fun clear() {
+            if (previewLabel != null || rows != null) {
+                previewLabel = null
+                rows = null
+                invalidate()
+            }
+        }
 
         fun configurePreview(label: String, boxInAnchor: RectF, yOffsetPx: Float) {
             previewLabel = label
@@ -507,5 +554,6 @@ class KeyPopupOverlay(private val context: Context) {
     companion object {
         private const val TOP_HEADROOM_DP: Float = 88f
         private const val PICKER_UNFURL_DURATION_MS: Long = 135L
+        private const val IDLE_WINDOW_DISMISS_MS: Long = 1_500L
     }
 }

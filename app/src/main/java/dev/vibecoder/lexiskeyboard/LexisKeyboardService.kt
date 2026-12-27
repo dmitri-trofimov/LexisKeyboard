@@ -367,7 +367,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             candidatesEnd,
         )
         voiceInputController.onExternalCursorResetIfNoComposing(candidatesStart, candidatesEnd)
-        if (!voiceInputController.hasActiveComposing) {
+        val wasInternalEcho = if (!voiceInputController.hasActiveComposing) {
             typingController.onSelectionUpdated(
                 oldSelStart = oldSelStart,
                 oldSelEnd = oldSelEnd,
@@ -377,11 +377,13 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                 candidatesEnd = candidatesEnd,
                 editor = typingEditorAccessor,
             )
+        } else {
+            false
         }
         if (oldSelStart != newSelStart || oldSelEnd != newSelEnd) {
             state.onCursorMoved()
         }
-        if (!voiceInputController.hasActiveComposing && !typingController.hasActiveComposing) {
+        if (!wasInternalEcho && !voiceInputController.hasActiveComposing && !typingController.hasActiveComposing) {
             syncAutoCapsFromConnection(forceRefresh = true)
         }
     }

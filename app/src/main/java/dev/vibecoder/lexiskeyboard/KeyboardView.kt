@@ -128,6 +128,7 @@ class KeyboardView(
     private var suggestionLastMoveX: Float = 0f
     private var lastSuggestionKey: String = ""
     private var lastStripWidthForScrollPx: Int = 0
+    private var topBarBoundsDirty: Boolean = true
     private var aiPulseRadians: Float = 0f
 
     private var inClipboardPanelGesture: Boolean = false
@@ -286,6 +287,7 @@ class KeyboardView(
     fun refreshLayout() {
         val w = width.toFloat()
         val h = height.toFloat()
+        topBarBoundsDirty = true
         if (w > 0f) {
             placedKeys = LayoutEngine.computeKeys(state.currentRows(), w, density)
             computeTopBarBounds(w)
@@ -301,6 +303,7 @@ class KeyboardView(
     }
 
     fun onClipboardStateChanged() {
+        topBarBoundsDirty = true
         if (width > 0) {
             computeTopBarBounds(width.toFloat())
             computeClipboardPanelBounds(width.toFloat(), height.toFloat())
@@ -310,6 +313,7 @@ class KeyboardView(
     }
 
     fun onTypingUiChanged() {
+        topBarBoundsDirty = true
         if (width > 0) {
             computeTopBarBounds(width.toFloat())
         }
@@ -389,7 +393,7 @@ class KeyboardView(
             return
         }
 
-        if (width > 0) {
+        if (width > 0 && topBarBoundsDirty) {
             computeTopBarBounds(width.toFloat())
         }
         drawTopBar(canvas)
@@ -477,6 +481,7 @@ class KeyboardView(
     }
 
     private fun computeTopBarBounds(w: Float) {
+        topBarBoundsDirty = false
         val d = density
         val barH = Theme.TOP_BAR_HEIGHT_DP * d
         val slotW = Theme.TOP_BAR_SLOT_WIDTH_DP * d
@@ -1058,7 +1063,7 @@ class KeyboardView(
     }
 
     private fun handleTopBarTouch(event: MotionEvent): Boolean {
-        if (width > 0) {
+        if (width > 0 && topBarBoundsDirty) {
             computeTopBarBounds(width.toFloat())
         }
         when (event.actionMasked) {
@@ -1443,7 +1448,6 @@ class KeyboardView(
 
     private fun startPointerOnKey(pointerId: Int, x: Float, y: Float) {
         cancelTimers()
-        popupOverlay.dismiss()
         inLongPressPicker = false
         pickerUnlockedMove = false
         activeActionConsumedOnDown = false
@@ -1451,6 +1455,7 @@ class KeyboardView(
         lastTouchY = y
 
         val key = LayoutEngine.findKeyAt(placedKeys, x, y) ?: run {
+            popupOverlay.hide()
             activePointerId = MotionEvent.INVALID_POINTER_ID
             activeKey = null
             invalidate()
@@ -1463,11 +1468,13 @@ class KeyboardView(
 
         when (key.spec.action) {
             KeyAction.Backspace -> {
+                popupOverlay.hide()
                 activeActionConsumedOnDown = true
                 listener.onBackspace()
                 postDelayed(backspaceRepeatRunnable, Theme.BACKSPACE_INITIAL_DELAY_MS)
             }
             KeyAction.Shift -> {
+                popupOverlay.hide()
                 // Apply Shift immediately on press so rapid two-thumb Shift+letter capitalizes reliably
                 activeActionConsumedOnDown = true
                 listener.onKeyAction(KeyAction.Shift)
@@ -1475,6 +1482,8 @@ class KeyboardView(
             else -> {
                 if (key.spec.showTapPreview && key.spec.label.isNotEmpty()) {
                     popupOverlay.showTapPreview(this, key.drawRect, key.spec.label)
+                } else {
+                    popupOverlay.hide()
                 }
                 scheduleKeyLongPressIfApplicable(key)
             }
@@ -1488,7 +1497,7 @@ class KeyboardView(
         if (hovered.spec.showTapPreview && hovered.spec.label.isNotEmpty()) {
             popupOverlay.showTapPreview(this, hovered.drawRect, hovered.spec.label)
         } else {
-            popupOverlay.dismiss()
+            popupOverlay.hide()
         }
         scheduleKeyLongPressIfApplicable(hovered)
         invalidate()
@@ -1516,7 +1525,7 @@ class KeyboardView(
         val commitX = lastTouchX
         val commitY = lastTouchY
 
-        popupOverlay.dismiss()
+        popupOverlay.hide()
         activePointerId = MotionEvent.INVALID_POINTER_ID
         activeKey = null
         activeActionConsumedOnDown = false

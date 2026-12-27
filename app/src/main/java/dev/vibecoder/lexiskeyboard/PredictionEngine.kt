@@ -56,6 +56,15 @@ class PredictionEngine(
     private val etLmState = etMiniLm?.newSessionState()
     private val ruLmState = ruMiniLm?.newSessionState()
 
+    // Reusable depth-indexed DP buffers for zero-allocation fuzzy Trie traversal
+    private val walkRows = Array(MAX_FUZZY_DEPTH + 1) { FloatArray(MAX_FUZZY_WORD_LEN + 1) }
+    private val walkOps = Array(MAX_FUZZY_DEPTH + 1) { IntArray(MAX_FUZZY_WORD_LEN + 1) }
+    private val walkCompBuf = IntArray(10)
+
+    // Memoize Estonian sentence-context score across letters 1..N of the same composing word
+    private var lastEtCtxWords: List<String>? = null
+    private var lastEtCtxScore: Float = 0f
+
     enum class CasingStyle {
         LOWER,
         INITIAL_CAP,
@@ -74,6 +83,21 @@ class PredictionEngine(
         val langCode: Int,
     )
 
+    private class Stage1Candidate(
+        val wid: Int,
+        val display: String,
+        var quickScore: Float,
+        val unigram: Float,
+        val bigramOrTrigramFloor: Float,
+        var editCost: Float,
+        var editOps: Int,
+        var tailPenalty: Float,
+        var zeroEditBonus: Float,
+        var surfaceBonus: Float,
+        var isPrefixCompletion: Boolean,
+        var isExactFoldMatch: Boolean,
+    )
+
     fun spatialModelFor(language: Language): SpatialTouchModel =
         if (language == Language.RU) ruSpatial else enSpatial
 
@@ -84,6 +108,7 @@ class PredictionEngine(
         language: Language,
         recentWords: List<String>,
         computeNextWordTop: Boolean,
+        includeEstonianLm: Boolean = true,
     ): List<String> {
         val tail = if (recentWords.size <= 12) recentWords else recentWords.subList(recentWords.size - 12, recentWords.size)
         if (language == Language.RU) {
@@ -100,11 +125,13 @@ class PredictionEngine(
             if (enLex != null && enLm != null && enSt != null) {
                 enLm.setContextSurfaceWords(enSt, tail, enLex, computeTopPredictions = computeNextWordTop)
             }
-            val etLex = etLexicon
-            val etLm = etMiniLm
-            val etSt = etLmState
-            if (etLex != null && etLm != null && etSt != null) {
-                etLm.setContextSurfaceWords(etSt, tail, etLex, computeTopPredictions = computeNextWordTop)
+            if (includeEstonianLm) {
+                val etLex = etLexicon
+                val etLm = etMiniLm
+                val etSt = etLmState
+                if (etLex != null && etLm != null && etSt != null) {
+                    etLm.setContextSurfaceWords(etSt, tail, etLex, computeTopPredictions = computeNextWordTop)
+                }
             }
         }
         return tail
@@ -136,14 +163,19 @@ class PredictionEngine(
         capitalizeNext: Boolean,
     ): SuggestionEvaluation {
         if (recentWords.isEmpty()) return SuggestionEvaluation.EMPTY
-        syncContext(language, recentWords, computeNextWordTop = true)
+        val etPrior = if (language == Language.EN) detectEstonianContextScore(recentWords) else 0f
+        syncContext(
+            language = language,
+            recentWords = recentWords,
+            computeNextWordTop = true,
+            includeEstonianLm = etPrior >= 0.65f,
+        )
 
         val candidates = LinkedHashMap<String, Float>()
 
         fun addCand(word: String, score: Float) {
             if (word.isEmpty()) return
             val formatted = if (capitalizeNext) capitalizeFirst(word) else word
-            val key = formatted.lowercase()
             val prev = candidates[formatted]
             if (prev == null || score > prev) {
                 // Ensure case-insensitive dedup
@@ -169,7 +201,6 @@ class PredictionEngine(
                 sink = ::addCand,
             )
         } else {
-            val etPrior = detectEstonianContextScore(recentWords)
             if (etPrior >= 0.65f) {
                 collectNextWordsForLang(
                     lex = etLexicon,
@@ -237,7 +268,15 @@ class PredictionEngine(
             casing == CasingStyle.LOWER &&
             typedWord.drop(1).any { it.isUpperCase() }
 
-        syncContext(language, recentWords, computeNextWordTop = false)
+        val etContext = if (language == Language.EN) detectEstonianContextScore(recentWords) else 0f
+        if (recentWords.isNotEmpty()) {
+            syncContext(
+                language = language,
+                recentWords = recentWords,
+                computeNextWordTop = false,
+                includeEstonianLm = true,
+            )
+        }
 
         val rawCandidates = ArrayList<ScoredWord>(32)
 
@@ -258,9 +297,11 @@ class PredictionEngine(
                 )
             }
         } else {
-            val etContext = detectEstonianContextScore(recentWords)
             val enLex = enLexicon
             val etLex = etLexicon
+            val enHasStrongExact = enLex != null && hasStrongExactPrefix(enLex, typedWord)
+            val etHasStrongExact = etLex != null && hasStrongExactPrefix(etLex, typedWord)
+            val anyStrongExact = enHasStrongExact || etHasStrongExact
             if (enLex != null) {
                 scoreLanguageCandidates(
                     lex = enLex,
@@ -272,6 +313,7 @@ class PredictionEngine(
                     recentWords = recentWords,
                     langBias = if (etContext >= 0.65f) -1.8f else 0.45f,
                     restoreFoldEnabled = true,
+                    hasStrongExactPrefixHint = anyStrongExact,
                     out = rawCandidates,
                 )
             }
@@ -292,6 +334,7 @@ class PredictionEngine(
                     recentWords = recentWords,
                     langBias = etBias,
                     restoreFoldEnabled = true,
+                    hasStrongExactPrefixHint = anyStrongExact,
                     out = rawCandidates,
                 )
             }
@@ -351,8 +394,6 @@ class PredictionEngine(
         val hasExactEn = exactEnId >= 0 || enDawgTier > 0
         val hasExactEt = exactEtId >= 0 || etDawgTier > 0 || (language == Language.EN && isValidProductiveEstonianCompound(typedWord))
         val hasExactRu = exactRuId >= 0 || ruDawgTier > 0 || (language == Language.RU && isValidProductiveRussianCompound(typedWord))
-
-        val etContext = if (language == Language.EN) detectEstonianContextScore(recentWords) else 0f
 
         val top = ranked[0]
         val secondScore = ranked.getOrNull(1)?.score ?: (top.score - 5f)
@@ -585,6 +626,17 @@ class PredictionEngine(
         }
     }
 
+    private fun hasStrongExactPrefix(lex: BinaryLexicon, typedWord: String): Boolean {
+        val syms = lex.normalizeToSymbols(typedWord)
+        if (syms.isEmpty()) return false
+        var node = 0
+        for (s in syms) {
+            node = lex.findChild(node, s)
+            if (node < 0) return false
+        }
+        return lex.nodeMaxSubtreeLogProb(node) >= -11.5f
+    }
+
     private fun scoreLanguageCandidates(
         lex: BinaryLexicon,
         lm: QuantizedMiniLm?,
@@ -595,6 +647,7 @@ class PredictionEngine(
         recentWords: List<String>,
         langBias: Float,
         restoreFoldEnabled: Boolean,
+        hasStrongExactPrefixHint: Boolean = false,
         out: MutableList<ScoredWord>,
     ) {
         val syms = lex.normalizeToSymbols(typedWord)
@@ -610,12 +663,29 @@ class PredictionEngine(
 
         val prev1Id = recentWords.lastOrNull()?.let { lex.findWordId(it) } ?: -1
         val prev2Id = if (recentWords.size >= 2) lex.findWordId(recentWords[recentWords.size - 2]) else -1
+        val useNeural = lm != null && lmState != null && recentWords.isNotEmpty()
 
-        fun contextScoreFor(wid: Int, disp: String): Float {
-            val unigram = lex.wordLogProb(wid)
+        fun quickContextScoreFor(wid: Int, unigram: Float): Float {
             var best = unigram
-            if (lm != null && lmState != null && recentWords.isNotEmpty()) {
-                val neural = lm.scoreWordOrSubwords(lmState, wid, disp)
+            if (prev2Id >= 0 && prev1Id >= 0) {
+                val tp = lex.trigramPhraseLogProb(prev2Id, prev1Id, wid)
+                if (!tp.isNaN()) {
+                    best = max(best, tp + 2.2f)
+                }
+            }
+            if (prev1Id >= 0) {
+                val bg = lex.bigramLogProb(prev1Id, wid)
+                if (!bg.isNaN()) {
+                    best = max(best, 0.35f * best + 0.65f * bg + 1.15f)
+                }
+            }
+            return best + langBias
+        }
+
+        fun fullContextScoreFor(wid: Int, disp: String, unigram: Float): Float {
+            var best = unigram
+            if (useNeural) {
+                val neural = lm!!.scoreWordOrSubwords(lmState!!, wid, disp)
                 best = 0.45f * unigram + 0.55f * neural + 0.65f
             }
             if (prev2Id >= 0 && prev1Id >= 0) {
@@ -633,7 +703,7 @@ class PredictionEngine(
             return best + langBias
         }
 
-        val evaluatedIds = HashMap<Int, ScoredWord>(48)
+        val stage1Map = HashMap<Int, Stage1Candidate>(48)
 
         fun recordCandidate(
             wid: Int,
@@ -642,8 +712,8 @@ class PredictionEngine(
             matchedPrefixLen: Int,
         ) {
             val disp = lex.word(wid)
-            val wSyms = lex.normalizeToSymbols(disp)
-            val tailChars = (wSyms.size - matchedPrefixLen).coerceAtLeast(0)
+            val wSymCount = lex.countNormalizedSymbols(disp)
+            val tailChars = (wSymCount - matchedPrefixLen).coerceAtLeast(0)
             val isCompletion = tailChars > 0
             val isExactFold = editOps == 0 && !isCompletion
 
@@ -672,20 +742,34 @@ class PredictionEngine(
                 }
             }
 
-            val totalScore = contextScoreFor(wid, disp) - editCost - tailPenalty + zeroEditBonus + surfaceBonus
-            val prev = evaluatedIds[wid]
-            if (prev == null || totalScore > prev.score) {
-                evaluatedIds[wid] = ScoredWord(
+            val prev = stage1Map[wid]
+            val unigram = prev?.unigram ?: lex.wordLogProb(wid)
+            val quickCtx = prev?.bigramOrTrigramFloor ?: quickContextScoreFor(wid, unigram)
+            val quickTotal = quickCtx - editCost - tailPenalty + zeroEditBonus + surfaceBonus
+            if (prev == null) {
+                stage1Map[wid] = Stage1Candidate(
+                    wid = wid,
                     display = disp,
-                    score = totalScore,
+                    quickScore = quickTotal,
+                    unigram = unigram,
+                    bigramOrTrigramFloor = quickCtx,
                     editCost = editCost,
                     editOps = editOps,
+                    tailPenalty = tailPenalty,
+                    zeroEditBonus = zeroEditBonus,
+                    surfaceBonus = surfaceBonus,
                     isPrefixCompletion = isCompletion,
                     isExactFoldMatch = isExactFold,
-                    isUnambiguousFold = lex.isUnambiguousFold(wid),
-                    isProperNoun = lex.isProperNoun(wid),
-                    langCode = lex.langCode,
                 )
+            } else if (quickTotal > prev.quickScore) {
+                prev.quickScore = quickTotal
+                prev.editCost = editCost
+                prev.editOps = editOps
+                prev.tailPenalty = tailPenalty
+                prev.zeroEditBonus = zeroEditBonus
+                prev.surfaceBonus = surfaceBonus
+                prev.isPrefixCompletion = isCompletion
+                prev.isExactFoldMatch = isExactFold
             }
         }
 
@@ -701,19 +785,28 @@ class PredictionEngine(
             for (i in 0 until tCount) {
                 recordCandidate(lex.termWordId(tStart + i), editCost = 0f, editOps = 0, matchedPrefixLen = L)
             }
-            val compBuf = IntArray(10)
-            val nComp = lex.collectTopCompletions(exactNode, 10, compBuf)
+            val nComp = lex.collectTopCompletions(exactNode, 10, walkCompBuf)
             for (i in 0 until nComp) {
-                recordCandidate(compBuf[i], editCost = 0f, editOps = 0, matchedPrefixLen = L)
+                recordCandidate(walkCompBuf[i], editCost = 0f, editOps = 0, matchedPrefixLen = L)
             }
         }
 
         // 2. Full-word Spatial Damerau-Levenshtein Fuzzy Trie Walk (NO sacred first letter!)
-        if (L >= 2) {
-            val maxEdits = if (L >= 5) 2 else 1
-            val maxCostBudget = if (L >= 6) 4.4f else 3.4f
-            val initRow = FloatArray(L + 1) { j -> j * DELETION_COST }
-            val initOps = IntArray(L + 1) { j -> j }
+        val hasStrongExact = hasStrongExactPrefixHint ||
+            (exactNode >= 0 && lex.nodeMaxSubtreeLogProb(exactNode) >= -11.5f)
+        if (L in 2..MAX_FUZZY_WORD_LEN) {
+            val maxEdits = if (L >= 5 && !hasStrongExact) 2 else 1
+            val maxCostBudget = when {
+                hasStrongExact -> 2.6f
+                L >= 6 -> 4.4f
+                else -> 3.4f
+            }
+            val initRow = walkRows[0]
+            val initOps = walkOps[0]
+            for (j in 0..L) {
+                initRow[j] = j * DELETION_COST
+                initOps[j] = j
+            }
             fuzzyWalkTrie(
                 lex = lex,
                 nodeId = 0,
@@ -731,12 +824,12 @@ class PredictionEngine(
         }
 
         // 3. Mid/Tail Character 3-Gram Rescue Index (recovers severe early-word typos on L >= 5!)
-        if (L >= 5) {
+        if (L >= 5 && !hasStrongExact) {
             val rescueBuf = IntArray(28)
             val nRescued = lex.rescueByTailTrigrams(syms, 28, rescueBuf)
             for (i in 0 until nRescued) {
                 val wid = rescueBuf[i]
-                if (evaluatedIds.containsKey(wid)) continue
+                if (stage1Map.containsKey(wid)) continue
                 val wDisp = lex.word(wid)
                 val wSyms = lex.normalizeToSymbols(wDisp)
                 if (wSyms.size < L - 2) continue
@@ -749,6 +842,69 @@ class PredictionEngine(
                         matchedPrefixLen = align.matchedWordPrefixLen,
                     )
                 }
+            }
+        }
+
+        // Stage 2: Neural reranking ONLY on exact matches + top Stage-1 fuzzy finalists
+        val evaluatedIds = HashMap<Int, ScoredWord>(stage1Map.size + 4)
+        if (useNeural && stage1Map.size > NEURAL_RERANK_FUZZY_CAP) {
+            val fuzzyList = ArrayList<Stage1Candidate>(stage1Map.size)
+            for (c in stage1Map.values) {
+                if (c.editOps == 0) {
+                    val finalScore = fullContextScoreFor(c.wid, c.display, c.unigram) -
+                        c.editCost - c.tailPenalty + c.zeroEditBonus + c.surfaceBonus
+                    evaluatedIds[c.wid] = ScoredWord(
+                        display = c.display,
+                        score = finalScore,
+                        editCost = c.editCost,
+                        editOps = c.editOps,
+                        isPrefixCompletion = c.isPrefixCompletion,
+                        isExactFoldMatch = c.isExactFoldMatch,
+                        isUnambiguousFold = lex.isUnambiguousFold(c.wid),
+                        isProperNoun = lex.isProperNoun(c.wid),
+                        langCode = lex.langCode,
+                    )
+                } else {
+                    fuzzyList.add(c)
+                }
+            }
+            fuzzyList.sortByDescending { it.quickScore }
+            val rerankCount = min(NEURAL_RERANK_FUZZY_CAP, fuzzyList.size)
+            for (idx in 0 until rerankCount) {
+                val c = fuzzyList[idx]
+                val finalScore = fullContextScoreFor(c.wid, c.display, c.unigram) -
+                    c.editCost - c.tailPenalty + c.zeroEditBonus + c.surfaceBonus
+                evaluatedIds[c.wid] = ScoredWord(
+                    display = c.display,
+                    score = finalScore,
+                    editCost = c.editCost,
+                    editOps = c.editOps,
+                    isPrefixCompletion = c.isPrefixCompletion,
+                    isExactFoldMatch = c.isExactFoldMatch,
+                    isUnambiguousFold = lex.isUnambiguousFold(c.wid),
+                    isProperNoun = lex.isProperNoun(c.wid),
+                    langCode = lex.langCode,
+                )
+            }
+        } else {
+            for (c in stage1Map.values) {
+                val finalScore = if (useNeural) {
+                    fullContextScoreFor(c.wid, c.display, c.unigram) -
+                        c.editCost - c.tailPenalty + c.zeroEditBonus + c.surfaceBonus
+                } else {
+                    c.quickScore
+                }
+                evaluatedIds[c.wid] = ScoredWord(
+                    display = c.display,
+                    score = finalScore,
+                    editCost = c.editCost,
+                    editOps = c.editOps,
+                    isPrefixCompletion = c.isPrefixCompletion,
+                    isExactFoldMatch = c.isExactFoldMatch,
+                    isUnambiguousFold = lex.isUnambiguousFold(c.wid),
+                    isProperNoun = lex.isProperNoun(c.wid),
+                    langCode = lex.langCode,
+                )
             }
         }
 
@@ -1003,6 +1159,40 @@ class PredictionEngine(
         }
     }
 
+    private fun followExactSuffix(
+        lex: BinaryLexicon,
+        startNode: Int,
+        startDepth: Int,
+        syms: IntArray,
+        fromIdx: Int,
+        editCost: Float,
+        editOps: Int,
+        maxEdits: Int,
+        onCandidate: (wid: Int, editCost: Float, editOps: Int, matchedPrefixLen: Int) -> Unit,
+    ) {
+        val L = syms.size
+        var node = startNode
+        for (k in fromIdx until L) {
+            node = lex.findChild(node, syms[k])
+            if (node < 0) return
+        }
+        val endDepth = startDepth + (L - fromIdx)
+        val tCount = lex.nodeTermCount(node)
+        if (tCount > 0 && endDepth >= L - 1) {
+            val tStart = lex.nodeTermStart(node)
+            for (t in 0 until tCount) {
+                onCandidate(lex.termWordId(tStart + t), editCost, editOps, endDepth)
+            }
+        }
+        val compBudget = if (L >= 6) 3.85f else 2.9f
+        if (L >= 4 && endDepth >= L - 2 && editOps in 1..maxEdits && editCost <= compBudget) {
+            val nComp = lex.collectTopCompletions(node, 10, walkCompBuf)
+            for (c in 0 until nComp) {
+                onCandidate(walkCompBuf[c], editCost, editOps, endDepth)
+            }
+        }
+    }
+
     private fun fuzzyWalkTrie(
         lex: BinaryLexicon,
         nodeId: Int,
@@ -1018,23 +1208,23 @@ class PredictionEngine(
         onCandidate: (wid: Int, editCost: Float, editOps: Int, matchedPrefixLen: Int) -> Unit,
     ) {
         val L = syms.size
-        if (depth > L + 2) return
+        val curDepth = depth + 1
+        if (curDepth > L + 2 || curDepth > MAX_FUZZY_DEPTH) return
 
         val eStart = lex.nodeEdgeStart(nodeId)
         val eCount = lex.nodeEdgeCount(nodeId)
+        val curRow = walkRows[curDepth]
+        val curOps = walkOps[curDepth]
 
         for (e in 0 until eCount) {
             val sym = lex.edgeSymbol(eStart + e)
             val child = lex.edgeChild(eStart + e)
-            val curDepth = depth + 1
 
-            val curRow = FloatArray(L + 1)
-            val curOps = IntArray(L + 1)
             curRow[0] = curDepth * INSERTION_COST
             curOps[0] = curDepth
 
-            var rowMinCost = curRow[0]
-            var rowMinOps = curOps[0]
+            var hasAliveCell = curRow[0] <= maxCostBudget && curOps[0] <= maxEdits
+            var hasEditCapableCell = curOps[0] < maxEdits && curRow[0] <= maxCostBudget - MIN_EDIT_STEP_COST
 
             for (j in 1..L) {
                 val subStep = symCosts[j - 1][sym]
@@ -1072,11 +1262,15 @@ class PredictionEngine(
 
                 curRow[j] = bestCost
                 curOps[j] = bestOp
-                if (bestCost < rowMinCost) rowMinCost = bestCost
-                if (bestOp < rowMinOps) rowMinOps = bestOp
+                if (bestCost <= maxCostBudget && bestOp <= maxEdits) {
+                    hasAliveCell = true
+                    if (bestOp < maxEdits && bestCost <= maxCostBudget - MIN_EDIT_STEP_COST) {
+                        hasEditCapableCell = true
+                    }
+                }
             }
 
-            if (rowMinCost > maxCostBudget || rowMinOps > maxEdits) continue
+            if (!hasAliveCell) continue
 
             // Full-word match at this node (explains all L typed taps!)
             val fullCost = curRow[L]
@@ -1094,11 +1288,43 @@ class PredictionEngine(
                 // (e.g. "слобщен" -> node "сообщен", "калвиату" -> node "клавиату"), pull top completions!
                 val compBudget = if (L >= 6) 3.85f else 2.9f
                 if (L >= 4 && curDepth >= L - 2 && fullOps in 1..maxEdits && fullCost <= compBudget) {
-                    val compBuf = IntArray(10)
-                    val nComp = lex.collectTopCompletions(child, 10, compBuf)
+                    val nComp = lex.collectTopCompletions(child, 10, walkCompBuf)
                     for (c in 0 until nComp) {
-                        onCandidate(compBuf[c], fullCost, fullOps, curDepth)
+                        onCandidate(walkCompBuf[c], fullCost, fullOps, curDepth)
                     }
+                }
+            }
+
+            // Exact-suffix fast path: when no alive cell can afford another edit and no transposition
+            // can start at curDepth+1, jump straight along exact remaining syms[j..L-1] via findChild!
+            if (!hasEditCapableCell) {
+                var canTransposeNext = false
+                for (j in 2..L) {
+                    if (syms[j - 1] == sym &&
+                        parentOps[j - 2] < maxEdits &&
+                        parentRow[j - 2] + TRANSPOSITION_COST <= maxCostBudget
+                    ) {
+                        canTransposeNext = true
+                        break
+                    }
+                }
+                if (!canTransposeNext) {
+                    for (j in 0 until L) {
+                        if (curOps[j] <= maxEdits && curRow[j] <= maxCostBudget) {
+                            followExactSuffix(
+                                lex = lex,
+                                startNode = child,
+                                startDepth = curDepth,
+                                syms = syms,
+                                fromIdx = j,
+                                editCost = curRow[j],
+                                editOps = curOps[j],
+                                maxEdits = maxEdits,
+                                onCandidate = onCandidate,
+                            )
+                        }
+                    }
+                    continue
                 }
             }
 
@@ -1199,6 +1425,7 @@ class PredictionEngine(
         val enLex = enLexicon
         val etLex = etLexicon ?: return 0f
         val window = recentWords.takeLast(3)
+        if (lastEtCtxWords == window) return lastEtCtxScore
         var etEvidence = 0f
         for ((idx, raw) in window.withIndex()) {
             val weight = if (idx == window.lastIndex) 1.0f else 0.65f
@@ -1221,13 +1448,20 @@ class PredictionEngine(
                 etEvidence -= 0.8f * weight
             }
         }
-        return etEvidence.coerceIn(0f, 1.5f)
+        val score = etEvidence.coerceIn(0f, 1.5f)
+        lastEtCtxWords = window
+        lastEtCtxScore = score
+        return score
     }
 
     companion object {
         private const val INSERTION_COST = 1.85f
         private const val DELETION_COST = 1.95f
         private const val TRANSPOSITION_COST = 1.05f
+        private const val MIN_EDIT_STEP_COST = 0.65f
+        private const val MAX_FUZZY_WORD_LEN = 24
+        private const val MAX_FUZZY_DEPTH = MAX_FUZZY_WORD_LEN + 2
+        private const val NEURAL_RERANK_FUZZY_CAP = 24
 
         val RU_PRODUCTIVE_PREFIXES = arrayOf(
             "гидро", "электро", "авто", "авиа", "нейро", "видео", "аудио",

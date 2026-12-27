@@ -3,6 +3,8 @@ package dev.vibecoder.lexiskeyboard
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -26,6 +28,9 @@ class PersonalDictionary(
     private val wordsByLang = Array(3) { LinkedHashMap<String, LearnedWord>() }
     private val stagingByLang = Array(3) { LinkedHashMap<String, String>() }
     private val bigramsByLang = Array(3) { LinkedHashMap<String, LinkedHashMap<String, Int>>() }
+    private val persistScheduled = AtomicBoolean(false)
+    @Volatile
+    private var clearGeneration: Int = 0
 
     init {
         loadFromPrefs()
@@ -152,6 +157,8 @@ class PersonalDictionary(
 
     @Synchronized
     fun clearAll() {
+        clearGeneration++
+        persistScheduled.set(false)
         for (m in wordsByLang) m.clear()
         for (s in stagingByLang) s.clear()
         for (b in bigramsByLang) b.clear()
@@ -213,12 +220,43 @@ class PersonalDictionary(
         }
     }
 
+    private data class PersistSnapshot(
+        val generation: Int,
+        val words: List<LearnedWord>,
+        val staging: List<Pair<Int, String>>,
+        val bigrams: List<Triple<Int, String, List<Pair<String, Int>>>>,
+    )
+
+    @Synchronized
+    private fun capturePersistSnapshot(): PersistSnapshot {
+        val words = ArrayList<LearnedWord>()
+        val staging = ArrayList<Pair<Int, String>>()
+        val bigrams = ArrayList<Triple<Int, String, List<Pair<String, Int>>>>()
+        for (lang in 0..2) {
+            words.addAll(wordsByLang[lang].values)
+            for (disp in stagingByLang[lang].values) {
+                staging.add(lang to disp)
+            }
+            for ((prev, inner) in bigramsByLang[lang]) {
+                val pairs = ArrayList<Pair<String, Int>>(inner.size)
+                for ((next, cnt) in inner) {
+                    pairs.add(next to cnt)
+                }
+                bigrams.add(Triple(lang, prev, pairs))
+            }
+        }
+        return PersistSnapshot(clearGeneration, words, staging, bigrams)
+    }
+
     private fun persistToPrefs() {
         val prefs = backingPrefs ?: return
-        runCatching {
-            val wArr = JSONArray()
-            for (lang in 0..2) {
-                for (lw in wordsByLang[lang].values) {
+        if (!persistScheduled.compareAndSet(false, true)) return
+        persistExecutor.execute {
+            persistScheduled.set(false)
+            val snap = capturePersistSnapshot()
+            runCatching {
+                val wArr = JSONArray()
+                for (lw in snap.words) {
                     wArr.put(
                         JSONObject()
                             .put("w", lw.display)
@@ -226,10 +264,8 @@ class PersonalDictionary(
                             .put("c", lw.count),
                     )
                 }
-            }
-            val bArr = JSONArray()
-            for (lang in 0..2) {
-                for ((prev, inner) in bigramsByLang[lang]) {
+                val bArr = JSONArray()
+                for ((lang, prev, inner) in snap.bigrams) {
                     for ((next, cnt) in inner) {
                         bArr.put(
                             JSONObject()
@@ -240,26 +276,29 @@ class PersonalDictionary(
                         )
                     }
                 }
-            }
-            val sArr = JSONArray()
-            for (lang in 0..2) {
-                for (disp in stagingByLang[lang].values) {
+                val sArr = JSONArray()
+                for ((lang, disp) in snap.staging) {
                     sArr.put(
                         JSONObject()
                             .put("w", disp)
                             .put("l", lang),
                     )
                 }
-            }
-            prefs.edit {
-                putString(KEY_LEARNED_WORDS_JSON, wArr.toString())
-                putString(KEY_STAGING_WORDS_JSON, sArr.toString())
-                putString(KEY_PERSONAL_BIGRAMS_JSON, bArr.toString())
+                if (snap.generation == clearGeneration) {
+                    prefs.edit {
+                        putString(KEY_LEARNED_WORDS_JSON, wArr.toString())
+                        putString(KEY_STAGING_WORDS_JSON, sArr.toString())
+                        putString(KEY_PERSONAL_BIGRAMS_JSON, bArr.toString())
+                    }
+                }
             }
         }
     }
 
     companion object {
+        private val persistExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "lexis-personal-dict-io").apply { isDaemon = true }
+        }
         private const val PREFS_NAME = "lexis_personal_dict"
         private const val KEY_LEARNED_WORDS_JSON = "learned_words_v1"
         private const val KEY_STAGING_WORDS_JSON = "staging_words_v1"
