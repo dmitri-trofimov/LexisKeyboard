@@ -396,105 +396,172 @@ class KeyboardCoreTest {
     }
 
     @Test
-    fun topBarOverflowLadderMirrorsHiddenToolsToGlobeKeepsCompactPasteAndCentersScroll() {
+    fun rightAnchoredToolsCapsuleSupportsIdleAutofillAndOverlayGlideSuggestions() {
         val d = 2.625f
         val w = 1080f // ~411.4 dp
+        val rightEdge = w - Theme.TOP_BAR_EDGE_MARGIN_DP * d
 
-        // 1. Short suggestions + fresh clip + AI ready: everything fits in top bar, Globe has only Settings
+        // 1. Idle empty text field with voice enabled: right-anchored capsule holds [Settings, Clipboard, Voice]
+        val idleEmpty = LayoutEngine.resolveTopBarLayout(
+            totalWidthPx = w,
+            density = d,
+            wordSuggestionsVisible = false,
+            inlineAutofillVisible = false,
+            clipboardPanelVisible = false,
+            quickPasteAvailable = false,
+            voiceInputAvailable = true,
+            aiState = AiProofreadUiState.HIDDEN,
+            centerIndex = 0,
+            textWidthsAtMaxPx = FloatArray(0),
+            textWidthsAtMinPx = FloatArray(0),
+        )
+        assertFalse(idleEmpty.isCollapsible)
+        assertNull(idleEmpty.toggleRect)
+        assertEquals(
+            listOf(ToolbarTool.SETTINGS, ToolbarTool.CLIPBOARD_HISTORY, ToolbarTool.VOICE_INPUT),
+            idleEmpty.capsuleTools.map { it.tool },
+        )
+        assertEquals(rightEdge, idleEmpty.capsuleExpandedRect.right, 0.01f)
+        assertEquals(idleEmpty.capsuleCollapsedRect, idleEmpty.capsuleExpandedRect)
+        // Equal optical vertical clearance above capsule and between capsule and Row 1 digits (7.0 dp each)
+        val row1DigitTop = (Theme.TOP_BAR_HEIGHT_DP + Theme.PADDING_TOP_DP) * d
+        val gapAboveCapsule = idleEmpty.capsuleExpandedRect.top
+        val gapBelowCapsuleToDigits = row1DigitTop - idleEmpty.capsuleExpandedRect.bottom
+        assertEquals(gapAboveCapsule, gapBelowCapsuleToDigits, 0.05f)
+        assertFalse(idleEmpty.showSuggestions)
+        assertFalse(idleEmpty.showIdlePaste)
+
+        // 2. Idle with AI ready + Voice + Quick-Paste: 4 tools grouped in right capsule, Quick-Paste on left
+        val idleFullWithPaste = LayoutEngine.resolveTopBarLayout(
+            totalWidthPx = w,
+            density = d,
+            wordSuggestionsVisible = false,
+            inlineAutofillVisible = false,
+            clipboardPanelVisible = false,
+            quickPasteAvailable = true,
+            voiceInputAvailable = true,
+            aiState = AiProofreadUiState.READY,
+            centerIndex = 0,
+            textWidthsAtMaxPx = FloatArray(0),
+            textWidthsAtMinPx = FloatArray(0),
+        )
+        assertFalse(idleFullWithPaste.isCollapsible)
+        assertEquals(
+            listOf(
+                ToolbarTool.SETTINGS,
+                ToolbarTool.AI_PROOFREAD,
+                ToolbarTool.CLIPBOARD_HISTORY,
+                ToolbarTool.VOICE_INPUT,
+            ),
+            idleFullWithPaste.capsuleTools.map { it.tool },
+        )
+        assertTrue(idleFullWithPaste.showIdlePaste)
+        assertTrue(idleFullWithPaste.stripRect.right < idleFullWithPaste.capsuleExpandedRect.left)
+        assertTrue(idleFullWithPaste.stripRect.width > 200f * d)
+
+        // 3. Idle password/numpad field (voice & AI suppressed): 2 tools [Settings, Clipboard] in right capsule
+        val idlePassword = LayoutEngine.resolveTopBarLayout(
+            totalWidthPx = w,
+            density = d,
+            wordSuggestionsVisible = false,
+            inlineAutofillVisible = false,
+            clipboardPanelVisible = false,
+            quickPasteAvailable = true,
+            voiceInputAvailable = false,
+            aiState = AiProofreadUiState.HIDDEN,
+            centerIndex = 0,
+            textWidthsAtMaxPx = FloatArray(0),
+            textWidthsAtMinPx = FloatArray(0),
+        )
+        assertEquals(
+            listOf(ToolbarTool.SETTINGS, ToolbarTool.CLIPBOARD_HISTORY),
+            idlePassword.capsuleTools.map { it.tool },
+        )
+        assertTrue(idlePassword.capsuleExpandedRect.width < idleFullWithPaste.capsuleExpandedRect.width)
+
+        // 4. Inline autofill makes the right capsule collapsible so autofill chips get full left/center strip
+        val autofillLayout = LayoutEngine.resolveTopBarLayout(
+            totalWidthPx = w,
+            density = d,
+            wordSuggestionsVisible = false,
+            inlineAutofillVisible = true,
+            clipboardPanelVisible = false,
+            quickPasteAvailable = true,
+            voiceInputAvailable = true,
+            aiState = AiProofreadUiState.HIDDEN,
+            centerIndex = 0,
+            textWidthsAtMaxPx = FloatArray(0),
+            textWidthsAtMinPx = FloatArray(0),
+        )
+        assertTrue(autofillLayout.isCollapsible)
+        assertNotNull(autofillLayout.toggleRect)
+        assertFalse(autofillLayout.showSuggestions)
+        assertFalse(autofillLayout.showIdlePaste)
+        assertEquals(Theme.TOP_BAR_CAPSULE_TOGGLE_WIDTH_DP * d, autofillLayout.capsuleCollapsedRect.width, 0.01f)
+        assertTrue(autofillLayout.capsuleExpandedRect.width > autofillLayout.capsuleCollapsedRect.width + 100f * d)
+        assertTrue(autofillLayout.stripRect.right < autofillLayout.capsuleCollapsedRect.left)
+
+        // 5. Clipboard History open hides AI and Quick-Paste while keeping Settings, Clipboard, and Voice in capsule
+        val clipboardOpen = LayoutEngine.resolveTopBarLayout(
+            totalWidthPx = w,
+            density = d,
+            wordSuggestionsVisible = false,
+            inlineAutofillVisible = false,
+            clipboardPanelVisible = true,
+            quickPasteAvailable = true,
+            voiceInputAvailable = true,
+            aiState = AiProofreadUiState.READY,
+            centerIndex = 0,
+            textWidthsAtMaxPx = FloatArray(0),
+            textWidthsAtMinPx = FloatArray(0),
+        )
+        assertFalse(clipboardOpen.isCollapsible)
+        assertEquals(
+            listOf(ToolbarTool.SETTINGS, ToolbarTool.CLIPBOARD_HISTORY, ToolbarTool.VOICE_INPUT),
+            clipboardOpen.capsuleTools.map { it.tool },
+        )
+        assertFalse(clipboardOpen.showIdlePaste)
+
+        // 6. Typing with word suggestions + fresh clip: compact Paste on left, suggestions in middle,
+        //    collapsible ( ‹ ) capsule on right (sliding over suggestions on expand).
         val shortMax = floatArrayOf(48f * d, 58f * d, 52f * d)
         val shortMin = floatArrayOf(44f * d, 53f * d, 48f * d)
-        val fitAll = LayoutEngine.resolveTopBarLayout(
+        val typingWithPaste = LayoutEngine.resolveTopBarLayout(
             totalWidthPx = w,
             density = d,
             wordSuggestionsVisible = true,
             inlineAutofillVisible = false,
             clipboardPanelVisible = false,
             quickPasteAvailable = true,
+            voiceInputAvailable = true,
             aiState = AiProofreadUiState.READY,
             centerIndex = 1,
             textWidthsAtMaxPx = shortMax,
             textWidthsAtMinPx = shortMin,
         )
-        assertTrue(fitAll.showLeftAi)
-        assertTrue(fitAll.showRightHistory)
-        assertTrue(fitAll.showCompactPaste)
-        assertFalse(fitAll.showCenteredPaste)
-        assertEquals(Theme.TEXT_SUGGESTION_DP, fitAll.resolvedTextSizeDp, 0.001f)
-        assertEquals(0f, fitAll.maxScrollXPx, 0.01f)
-        assertEquals(listOf(GlobeAction.SETTINGS), fitAll.globeActions)
-
-        // 2. Medium-long suggestions (~295 dp total with slot padding) with fresh clip:
-        //    strip with AI + History + CompactPaste is ~272 dp, without AI is ~316 dp -> hides AI first!
-        val medMax = floatArrayOf(75f * d, 85f * d, 75f * d) // + 3*20dp pad = 295 dp
-        val medMin = floatArrayOf(69f * d, 78f * d, 69f * d)
-        val hideAiFirst = LayoutEngine.resolveTopBarLayout(
-            totalWidthPx = w,
-            density = d,
-            wordSuggestionsVisible = true,
-            inlineAutofillVisible = false,
-            clipboardPanelVisible = false,
-            quickPasteAvailable = true,
-            aiState = AiProofreadUiState.READY,
-            centerIndex = 1,
-            textWidthsAtMaxPx = medMax,
-            textWidthsAtMinPx = medMin,
-        )
-        assertFalse(hideAiFirst.showLeftAi)
-        assertTrue(hideAiFirst.showRightHistory)
-        assertTrue(hideAiFirst.showCompactPaste)
-        assertEquals(Theme.TEXT_SUGGESTION_DP, hideAiFirst.resolvedTextSizeDp, 0.001f)
-        assertEquals(0f, hideAiFirst.maxScrollXPx, 0.01f)
-        assertEquals(listOf(GlobeAction.SETTINGS, GlobeAction.AI_PROOFREAD), hideAiFirst.globeActions)
-
-        // 3. Longer suggestions (~345 dp total with padding) with fresh clip:
-        //    hides both AI and Clipboard History (mirroring both onto Globe), while keeping Priority-1 Compact Paste!
-        val longMax = floatArrayOf(92f * d, 101f * d, 92f * d) // + 60dp pad = 345 dp (fits ~358 dp strip)
-        val longMin = floatArrayOf(84f * d, 93f * d, 84f * d)
-        val hideBothKeepPaste = LayoutEngine.resolveTopBarLayout(
-            totalWidthPx = w,
-            density = d,
-            wordSuggestionsVisible = true,
-            inlineAutofillVisible = false,
-            clipboardPanelVisible = false,
-            quickPasteAvailable = true,
-            aiState = AiProofreadUiState.READY,
-            centerIndex = 1,
-            textWidthsAtMaxPx = longMax,
-            textWidthsAtMinPx = longMin,
-        )
-        assertFalse(hideBothKeepPaste.showLeftAi)
-        assertFalse(hideBothKeepPaste.showRightHistory)
-        assertTrue(hideBothKeepPaste.showCompactPaste)
-        assertEquals(Theme.TEXT_SUGGESTION_DP, hideBothKeepPaste.resolvedTextSizeDp, 0.001f)
-        assertEquals(0f, hideBothKeepPaste.maxScrollXPx, 0.01f)
+        assertTrue(typingWithPaste.isCollapsible)
+        assertNotNull(typingWithPaste.toggleRect)
+        assertNull(typingWithPaste.pinnedLeftAiRect)
+        assertTrue(typingWithPaste.showSuggestions)
+        assertTrue(typingWithPaste.showCompactPaste)
+        assertFalse(typingWithPaste.showIdlePaste)
         assertEquals(
-            listOf(GlobeAction.SETTINGS, GlobeAction.CLIPBOARD_HISTORY, GlobeAction.AI_PROOFREAD),
-            hideBothKeepPaste.globeActions,
+            listOf(
+                ToolbarTool.SETTINGS,
+                ToolbarTool.AI_PROOFREAD,
+                ToolbarTool.CLIPBOARD_HISTORY,
+                ToolbarTool.VOICE_INPUT,
+            ),
+            typingWithPaste.capsuleTools.map { it.tool },
         )
+        // Compact paste sits on left before suggestions strip; toggle sits on right after strip
+        val compactPasteBox = LayoutEngine.computeCompactPasteRect(d)
+        assertTrue(typingWithPaste.stripRect.left > compactPasteBox.right)
+        assertTrue(typingWithPaste.stripRect.right < typingWithPaste.capsuleCollapsedRect.left)
+        assertEquals(Theme.TEXT_SUGGESTION_DP, typingWithPaste.resolvedTextSizeDp, 0.001f)
+        assertEquals(0f, typingWithPaste.maxScrollXPx, 0.01f)
 
-        // 4. Anti-flicker latch keeps hidden buttons suppressed mid-word even when candidates momentarily narrow
-        val latched = LayoutEngine.resolveTopBarLayout(
-            totalWidthPx = w,
-            density = d,
-            wordSuggestionsVisible = true,
-            inlineAutofillVisible = false,
-            clipboardPanelVisible = false,
-            quickPasteAvailable = false,
-            aiState = AiProofreadUiState.READY,
-            centerIndex = 0,
-            textWidthsAtMaxPx = floatArrayOf(70f * d),
-            textWidthsAtMinPx = floatArrayOf(64f * d),
-            aiLatchedHidden = true,
-            historyLatchedHidden = true,
-        )
-        assertFalse(latched.showLeftAi)
-        assertFalse(latched.showRightHistory)
-        assertEquals(
-            listOf(GlobeAction.SETTINGS, GlobeAction.CLIPBOARD_HISTORY, GlobeAction.AI_PROOFREAD),
-            latched.globeActions,
-        )
-
-        // 5. UNDO_AVAILABLE stays pinned on the left even under long suggestions
+        // 7. Pinned UNDO_AVAILABLE AI state stays on far left during suggestions (not duplicated in right capsule)
         val pinnedUndo = LayoutEngine.resolveTopBarLayout(
             totalWidthPx = w,
             density = d,
@@ -502,18 +569,23 @@ class KeyboardCoreTest {
             inlineAutofillVisible = false,
             clipboardPanelVisible = false,
             quickPasteAvailable = false,
+            voiceInputAvailable = true,
             aiState = AiProofreadUiState.UNDO_AVAILABLE,
             centerIndex = 1,
-            textWidthsAtMaxPx = longMax,
-            textWidthsAtMinPx = longMin,
+            textWidthsAtMaxPx = shortMax,
+            textWidthsAtMinPx = shortMin,
         )
-        assertTrue(pinnedUndo.showLeftAi)
-        assertFalse(pinnedUndo.showRightHistory)
-        assertEquals(listOf(GlobeAction.SETTINGS, GlobeAction.CLIPBOARD_HISTORY), pinnedUndo.globeActions)
+        assertNotNull(pinnedUndo.pinnedLeftAiRect)
+        assertTrue(pinnedUndo.isCollapsible)
+        assertEquals(
+            listOf(ToolbarTool.SETTINGS, ToolbarTool.CLIPBOARD_HISTORY, ToolbarTool.VOICE_INPUT),
+            pinnedUndo.capsuleTools.map { it.tool },
+        )
+        assertTrue(pinnedUndo.stripRect.left > pinnedUndo.pinnedLeftAiRect!!.right)
 
-        // 6. Asymmetric candidates share elastic width without scrolling or truncating
-        val asymMax = floatArrayOf(36f * d, 110f * d, 150f * d) // 56 + 130 + 170 = 356 dp <= 399 dp
-        val asymMin = floatArrayOf(33f * d, 101f * d, 138f * d)
+        // 8. Asymmetric candidates share elastic width without scrolling or truncating
+        val asymMax = floatArrayOf(36f * d, 110f * d, 130f * d) // 56 + 130 + 150 = 336 dp <= ~359 dp
+        val asymMin = floatArrayOf(33f * d, 101f * d, 120f * d)
         val asym = LayoutEngine.resolveTopBarLayout(
             totalWidthPx = w,
             density = d,
@@ -521,18 +593,19 @@ class KeyboardCoreTest {
             inlineAutofillVisible = false,
             clipboardPanelVisible = false,
             quickPasteAvailable = false,
+            voiceInputAvailable = true,
             aiState = AiProofreadUiState.HIDDEN,
             centerIndex = 1,
             textWidthsAtMaxPx = asymMax,
             textWidthsAtMinPx = asymMin,
         )
         assertEquals(0f, asym.maxScrollXPx, 0.01f)
-        assertTrue((asym.slotRightsPx[2] - asym.slotLeftsPx[2]) >= 170f * d - 0.5f)
+        assertTrue((asym.slotRightsPx[2] - asym.slotLeftsPx[2]) >= 150f * d - 0.5f)
 
-        // 7. Three ultra-long words never shrink below 14.0 dp, activate horizontal scroll,
+        // 9. Three ultra-long words never shrink below 14.0 dp, activate horizontal scroll,
         //    and center the primary middle candidate in view by default
         val hugeMax = floatArrayOf(180f * d, 175f * d, 185f * d)
-        val hugeMin = floatArrayOf(165f * d, 160f * d, 170f * d) // 185 + 180 + 190 = 555 dp > 399 dp
+        val hugeMin = floatArrayOf(165f * d, 160f * d, 170f * d)
         val huge = LayoutEngine.resolveTopBarLayout(
             totalWidthPx = w,
             density = d,
@@ -540,6 +613,7 @@ class KeyboardCoreTest {
             inlineAutofillVisible = false,
             clipboardPanelVisible = false,
             quickPasteAvailable = false,
+            voiceInputAvailable = true,
             aiState = AiProofreadUiState.READY,
             centerIndex = 1,
             textWidthsAtMaxPx = hugeMax,
@@ -553,27 +627,59 @@ class KeyboardCoreTest {
         val visEnd = visStart + huge.stripRect.width
         assertTrue("Primary word left must be fully visible", huge.slotLeftsPx[1] >= visStart)
         assertTrue("Primary word right must be fully visible", huge.slotRightsPx[1] <= visEnd)
+    }
 
-        // 8. Globe popup places SETTINGS directly over Globe (col 0) and fans overflow tools to the right
-        val enKeys = LayoutEngine.computeKeys(
-            rows = Layouts.buildRows(Language.EN, KeyboardPage.LETTERS, ShiftState.LOWER),
-            totalWidthPx = w,
-            density = d,
+    @Test
+    fun toolbarExpandedToggleLifecycleSupportsSuggestionsAutofillAndAutoCollapse() {
+        val state = KeyboardState()
+        assertFalse(state.toolbarExpanded)
+
+        // Cannot expand when neither suggestions nor inline autofill are active (idle capsule already open)
+        state.toggleToolbarExpanded(hasInlineAutofill = false)
+        assertFalse(state.toolbarExpanded)
+
+        // Can expand during inline autofill and collapse cleanly
+        state.toggleToolbarExpanded(hasInlineAutofill = true)
+        assertTrue(state.toolbarExpanded)
+        state.collapseToolbar()
+        assertFalse(state.toolbarExpanded)
+
+        // With active suggestions, toggle expands and collapses cleanly
+        val eval = SuggestionEvaluation(
+            slots = listOf(SuggestionCandidate(text = "hello", score = 10f)),
+            centerIndex = 0,
+            autoCommitCandidate = null,
         )
-        val globePlaced = enKeys.first { it.spec.action == KeyAction.ToggleLanguage }
-        val globePopup = PopupSpec.ofAlternates(huge.globeActions.map { it.popupToken })
-        val globeLayout = globePopup.resolveForKey(
-            keyCenterX = globePlaced.drawRect.centerX,
-            containerWidth = w,
-            cellWidthPx = 46f * d,
-            padPx = 5f * d,
-            marginPx = 4f * d,
-        )
-        assertEquals(1, globeLayout.rows.size)
-        assertEquals(0, globeLayout.defaultCol)
-        assertEquals(GlobeAction.SETTINGS, GlobeAction.fromToken(globeLayout.charAt(0, 0)))
-        assertEquals(GlobeAction.CLIPBOARD_HISTORY, GlobeAction.fromToken(globeLayout.charAt(0, 1)))
-        assertEquals(GlobeAction.AI_PROOFREAD, GlobeAction.fromToken(globeLayout.charAt(0, 2)))
+        state.updateTypingUi(eval, hasComposing = true, proofreadState = AiProofreadUiState.HIDDEN)
+        state.toggleToolbarExpanded()
+        assertTrue(state.toolbarExpanded)
+        state.toggleToolbarExpanded()
+        assertFalse(state.toolbarExpanded)
+
+        // Committing a character collapses expanded toolbar
+        state.toggleToolbarExpanded()
+        assertTrue(state.toolbarExpanded)
+        state.onCharacterCommitted()
+        assertFalse(state.toolbarExpanded)
+
+        // Opening Clipboard History or Voice Dictation collapses expanded toolbar
+        state.toggleToolbarExpanded()
+        assertTrue(state.toolbarExpanded)
+        state.toggleClipboardPanel()
+        assertFalse(state.toolbarExpanded)
+        state.hideClipboardPanel()
+
+        state.toggleToolbarExpanded()
+        assertTrue(state.toolbarExpanded)
+        state.updateVoiceUiState(visible = true, phase = VoicePhase.CONNECTING)
+        assertFalse(state.toolbarExpanded)
+        state.hideVoicePanel()
+
+        // Clearing suggestions collapses expanded toolbar
+        state.toggleToolbarExpanded()
+        assertTrue(state.toolbarExpanded)
+        state.updateTypingUi(SuggestionEvaluation.EMPTY, hasComposing = false, proofreadState = AiProofreadUiState.HIDDEN)
+        assertFalse(state.toolbarExpanded)
     }
 }
 

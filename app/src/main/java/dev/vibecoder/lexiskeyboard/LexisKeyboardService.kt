@@ -310,7 +310,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                 bar.setSuggestions(pending, kv.isPopupShowing)
             }
         }
-        return ImeRootView(this, state, kv, bar).also { imeRootView = it }
+        return ImeRootView(this, kv, bar).also { imeRootView = it }
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
@@ -412,11 +412,9 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         val totalWidthPx = (imeRootView?.width?.takeIf { it > 0 }
             ?: resources.displayMetrics.widthPixels).toFloat()
         val density = resources.displayMetrics.density
-        val strip = LayoutEngine.computeTopBarCenterStrip(
+        val strip = LayoutEngine.computeTopBarAutofillStrip(
             totalWidthPx = totalWidthPx,
             density = density,
-            hasLeftAction = state.aiProofreadUiState != AiProofreadUiState.HIDDEN,
-            hasRightHistory = true,
         )
         return InlineAutofillController.buildInlineSuggestionsRequest(
             context = this,
@@ -486,11 +484,27 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     override fun onEvaluateFullscreenMode(): Boolean = false
 
+    override fun onToggleToolbarExpanded() {
+        state.toggleToolbarExpanded(hasInlineAutofill = inlineAutofillController.hasSuggestions)
+        syncInlineStripState()
+        keyboardView?.onTypingUiChanged()
+    }
+
+    override fun onCollapseToolbar() {
+        if (!state.toolbarExpanded) return
+        state.collapseToolbar()
+        syncInlineStripState()
+        keyboardView?.onTypingUiChanged()
+    }
+
     override fun onTopBarLeftActionTapped() {
+        state.collapseToolbar()
         val handledByAi = typingController.onTopLeftAiOrSettingsTapped(typingEditorAccessor)
         if (handledByAi) {
             syncTypingAndTopBarUi()
             syncAutoCapsFromConnection(forceRefresh = true)
+        } else {
+            keyboardView?.onTypingUiChanged()
         }
     }
 
@@ -508,6 +522,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onOpenSettings() {
+        state.collapseToolbar()
         if (state.voiceUiState.visible) {
             abortVoiceSession()
         }
@@ -537,6 +552,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onToggleClipboardPanel() {
+        state.collapseToolbar()
         if (!state.clipboardPanelVisible) {
             syncFromSystemClipboard(isChangeEvent = false)
         }
@@ -576,6 +592,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onStartVoiceInput() {
+        state.collapseToolbar()
         if (!state.isVoiceInputAvailable) return
         typingController.onEnterOrExternalInsertion(typingEditorAccessor, finalizeFirst = true)
         syncTypingAndTopBarUi()
@@ -666,6 +683,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         viewWidthPx: Float,
         density: Float,
     ) {
+        state.collapseToolbar()
         when (action) {
             is KeyAction.CommitText -> handleKeyCommitText(
                 text = action.text,

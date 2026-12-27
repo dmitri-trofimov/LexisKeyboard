@@ -10,7 +10,7 @@
     <string name="setup_select_button">Select Lexis Keyboard</string>
     <string name="test_keyboard_fab">Test</string>
     <string name="test_keyboard_title">Test keyboard</string>
-    <string name="test_keyboard_hint">Type or hold the space bar to dictate…</string>
+    <string name="test_keyboard_hint">Type or tap the microphone to dictate…</string>
     <string name="action_clear_test_text">Clear</string>
     <string name="action_close_test_keyboard">Close keyboard test</string>
     <string name="settings_section_typing">Typing &amp; suggestions</string>
@@ -36,8 +36,8 @@
     <string name="settings_cloud_suggestions_summary">Suggest contextual next words with Gemini after a brief pause</string>
     <string name="settings_ai_proofread_title">AI proofread button (✨)</string>
     <string name="settings_ai_proofread_summary">Show ✨ in the top bar on multi-word messages to fix typos, commas, «ё», and Estonian diacritics</string>
-    <string name="settings_voice_enable_title">Voice input on space bar</string>
-    <string name="settings_voice_enable_summary">Hold the space bar to dictate text with Gemini</string>
+    <string name="settings_voice_enable_title">Voice input</string>
+    <string name="settings_voice_enable_summary">Show the microphone button in the top toolbar to dictate with Gemini</string>
     <string name="settings_voice_mode_title">Transcription mode</string>
     <string name="settings_voice_mode_smart">Smart</string>
     <string name="settings_voice_mode_verbatim">Verbatim</string>

@@ -54,10 +54,12 @@ class InlineAutofillController {
         voicePanelVisible: Boolean,
         clipboardPanelVisible: Boolean,
         wordSuggestionsVisible: Boolean = false,
+        toolbarExpanded: Boolean = false,
     ): Boolean = hasSuggestions &&
         !voicePanelVisible &&
         !clipboardPanelVisible &&
-        !wordSuggestionsVisible
+        !wordSuggestionsVisible &&
+        !toolbarExpanded
 
     companion object {
         const val MAX_SUGGESTION_COUNT: Int = 8

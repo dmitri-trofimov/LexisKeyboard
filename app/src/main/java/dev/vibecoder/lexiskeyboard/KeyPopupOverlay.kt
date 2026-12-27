@@ -305,16 +305,6 @@ class KeyPopupOverlay(private val context: Context) {
             textAlign = Paint.Align.CENTER
             typeface = Typeface.SANS_SERIF
         }
-        private val iconStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Theme.TEXT_PRIMARY
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
-        private val iconFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Theme.TEXT_PRIMARY
-            style = Paint.Style.FILL
-        }
 
         private val previewRect = RectF()
         private val startRect = RectF()
@@ -322,8 +312,6 @@ class KeyPopupOverlay(private val context: Context) {
         private val currentRect = RectF()
         private val shadowRect = RectF()
         private val cellRect = RectF()
-        private val iconRectF = RectF()
-        private val iconPath = Path()
         private val clipPath = Path()
 
         private var previewLabel: String? = null
@@ -474,49 +462,8 @@ class KeyPopupOverlay(private val context: Context) {
                             cellRect.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
                             drawRoundRect(cellRect, cellCornerRadius, cellCornerRadius, selPaint)
                         }
-                        val cellAlpha = if (r == defRow && c == defCol) 255 else secondaryAlpha
-                        val globeAction = GlobeAction.fromToken(row[c])
-                        if (globeAction != null) {
-                            when (globeAction) {
-                                GlobeAction.SETTINGS -> KeyboardView.drawSettingsGearGlyph(
-                                    canvas = this,
-                                    cx = cx,
-                                    cy = cy,
-                                    density = d,
-                                    scale = 1.05f,
-                                    color = Theme.TEXT_PRIMARY,
-                                    alpha = cellAlpha,
-                                    strokePaint = iconStrokePaint,
-                                    path = iconPath,
-                                )
-                                GlobeAction.CLIPBOARD_HISTORY -> KeyboardView.drawClipboardGlyph(
-                                    canvas = this,
-                                    cx = cx,
-                                    cy = cy,
-                                    density = d,
-                                    scale = 1.05f,
-                                    color = Theme.TEXT_PRIMARY,
-                                    alpha = cellAlpha,
-                                    strokePaint = iconStrokePaint,
-                                    path = iconPath,
-                                    rectF = iconRectF,
-                                )
-                                GlobeAction.AI_PROOFREAD -> KeyboardView.drawAiSparklesGlyph(
-                                    canvas = this,
-                                    cx = cx,
-                                    cy = cy,
-                                    density = d,
-                                    scale = 1.08f,
-                                    color = Theme.TEXT_PRIMARY,
-                                    alpha = cellAlpha,
-                                    fillPaint = iconFillPaint,
-                                    path = iconPath,
-                                )
-                            }
-                        } else {
-                            textPaint.alpha = cellAlpha
-                            drawText(row[c], cx, cy + baselineShift, textPaint)
-                        }
+                        textPaint.alpha = if (r == defRow && c == defCol) 255 else secondaryAlpha
+                        drawText(row[c], cx, cy + baselineShift, textPaint)
                     }
                 }
             }

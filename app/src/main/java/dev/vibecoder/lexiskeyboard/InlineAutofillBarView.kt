@@ -26,7 +26,6 @@ import kotlin.math.roundToInt
 @SuppressLint("ViewConstructor")
 class ImeRootView(
     context: Context,
-    private val state: KeyboardState,
     val keyboardView: KeyboardView,
     val inlineBarView: InlineAutofillBarView?,
 ) : FrameLayout(context) {
@@ -59,14 +58,9 @@ class ImeRootView(
 
         val bar = inlineBarView
         if (bar != null && bar.visibility != View.GONE) {
-            val strip = LayoutEngine.computeTopBarCenterStrip(
-                totalWidthPx = desiredWidth.toFloat(),
-                density = density,
-                hasLeftAction = state.aiProofreadUiState != AiProofreadUiState.HIDDEN,
-                hasRightHistory = true,
-            )
+            val strip = computeIdleCenterStrip(desiredWidth.toFloat(), density)
             val stripW = (strip.right.roundToInt() - strip.left.roundToInt()).coerceAtLeast(0)
-            val stripH = strip.bottom.roundToInt().coerceAtLeast(0)
+            val stripH = (strip.bottom.roundToInt() - strip.top.roundToInt()).coerceAtLeast(0)
             bar.measure(
                 MeasureSpec.makeMeasureSpec(stripW, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(stripH, MeasureSpec.EXACTLY),
@@ -84,20 +78,21 @@ class ImeRootView(
         val bar = inlineBarView
         if (bar != null && bar.visibility != View.GONE) {
             val density = resources.displayMetrics.density
-            val strip = LayoutEngine.computeTopBarCenterStrip(
-                totalWidthPx = w.toFloat(),
-                density = density,
-                hasLeftAction = state.aiProofreadUiState != AiProofreadUiState.HIDDEN,
-                hasRightHistory = true,
-            )
+            val strip = computeIdleCenterStrip(w.toFloat(), density)
             bar.layout(
                 strip.left.roundToInt(),
-                0,
+                strip.top.roundToInt(),
                 strip.right.roundToInt(),
                 strip.bottom.roundToInt(),
             )
         }
     }
+
+    private fun computeIdleCenterStrip(widthPx: Float, density: Float): RectBox =
+        LayoutEngine.computeTopBarAutofillStrip(
+            totalWidthPx = widthPx,
+            density = density,
+        )
 
     override fun onConfigurationChanged(newConfig: Configuration?) {
         super.onConfigurationChanged(newConfig)
@@ -253,6 +248,7 @@ class InlineAutofillBarView(
             voicePanelVisible = state.voiceUiState.visible,
             clipboardPanelVisible = state.clipboardPanelVisible,
             wordSuggestionsVisible = state.isShowingWordSuggestions(inlineAutofillController.hasSuggestions),
+            toolbarExpanded = state.toolbarExpanded,
         ) && (scrollableInlineViews.isNotEmpty() || pinnedInlineViews.isNotEmpty())
 
         if (!shouldShow) {
@@ -454,7 +450,7 @@ class InlineAutofillBarView(
                 cx = iconCx,
                 cy = cy,
                 density = d,
-                scale = 0.82f,
+                scale = 0.90f,
                 color = Theme.TEXT_SPACE,
                 strokePaint = iconStrokePaint,
                 path = iconPath,

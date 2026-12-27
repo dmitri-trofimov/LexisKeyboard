@@ -115,68 +115,58 @@ object LayoutEngine {
         return placed
     }
 
-    fun computeTopBarCenterStrip(
+    /**
+     * Computes the available horizontal strip for Android 11+ system inline autofill pills
+     * to the left of the collapsed right-anchored `( ‹ )` tools capsule.
+     */
+    fun computeTopBarAutofillStrip(
         totalWidthPx: Float,
         density: Float,
-        hasLeftAction: Boolean = false,
-        hasRightHistory: Boolean = true,
-        hasCompactPaste: Boolean = false,
     ): RectBox {
-        val barH = Theme.TOP_BAR_HEIGHT_DP * density
-        val slotW = Theme.TOP_BAR_SLOT_WIDTH_DP * density
-        val sidePad = 2f * density
-        val outerEdgePad = 6f * density
-
-        val stripLeft = if (hasLeftAction) {
-            sidePad + slotW + 4f * density
-        } else {
-            outerEdgePad
-        }
-
-        val rawRight = when {
-            hasRightHistory && hasCompactPaste -> {
-                val pasteBox = computeCompactPasteRect(totalWidthPx, density, hasRightHistory = true)
-                pasteBox.left - 5f * density
-            }
-            hasRightHistory -> {
-                val clipboardLeft = totalWidthPx - sidePad - slotW
-                clipboardLeft - 4f * density
-            }
-            hasCompactPaste -> {
-                val pasteBox = computeCompactPasteRect(totalWidthPx, density, hasRightHistory = false)
-                pasteBox.left - 5f * density
-            }
-            else -> totalWidthPx - outerEdgePad
-        }
-
-        val stripRight = rawRight.coerceAtLeast(stripLeft)
-        return RectBox(stripLeft, 0f, stripRight, barH)
+        val barTop = Theme.PADDING_TOP_DP * density
+        val barBottom = Theme.TOP_BAR_HEIGHT_DP * density
+        val edge = Theme.TOP_BAR_EDGE_MARGIN_DP * density
+        val toggleW = Theme.TOP_BAR_CAPSULE_TOGGLE_WIDTH_DP * density
+        val stripLeft = edge
+        val stripRight = (totalWidthPx - edge - toggleW - 6f * density).coerceAtLeast(stripLeft)
+        return RectBox(stripLeft, barTop, stripRight, barBottom)
     }
 
     fun computeCompactPasteRect(
-        totalWidthPx: Float,
         density: Float,
-        hasRightHistory: Boolean,
+        leftEdgePx: Float = Theme.TOP_BAR_EDGE_MARGIN_DP * density,
     ): RectBox {
-        val barH = Theme.TOP_BAR_HEIGHT_DP * density
         val pillH = Theme.TOP_BAR_PILL_HEIGHT_DP * density
         val pillW = Theme.TOP_BAR_COMPACT_PASTE_WIDTH_DP * density
-        val pillTop = (barH - pillH) * 0.5f
-        val rightEdge = if (hasRightHistory) {
-            val clipboardLeft = totalWidthPx - 2f * density - Theme.TOP_BAR_SLOT_WIDTH_DP * density
-            clipboardLeft - 2f * density
-        } else {
-            totalWidthPx - 6f * density
-        }
-        val leftEdge = (rightEdge - pillW).coerceAtLeast(0f)
-        return RectBox(leftEdge, pillTop, rightEdge, pillTop + pillH)
+        val pillTop = Theme.TOP_BAR_VISUAL_TOP_DP * density
+        return RectBox(leftEdgePx, pillTop, leftEdgePx + pillW, pillTop + pillH)
     }
 
+    data class PlacedTopBarTool(
+        val tool: ToolbarTool,
+        val rect: RectBox,
+    )
+
     data class TopBarLayoutResult(
-        val showLeftAi: Boolean,
-        val showRightHistory: Boolean,
+        /** Right-anchored tools capsule pill bounds in its collapsed state (or idle full capsule). */
+        val capsuleCollapsedRect: RectBox,
+        /** Right-anchored tools capsule pill bounds in its expanded state. */
+        val capsuleExpandedRect: RectBox,
+        /** True when the capsule is collapsible (during word suggestions or inline autofill). */
+        val isCollapsible: Boolean,
+        /** Right-edge toggle button rect inside the capsule when [isCollapsible] is true. */
+        val toggleRect: RectBox?,
+        /** Tools positioned inside the expanded/idle right capsule (left-to-right). */
+        val capsuleTools: List<PlacedTopBarTool>,
+        /** Optional pinned far-left AI tool rect when `LOADING` or `UNDO_AVAILABLE` during suggestions. */
+        val pinnedLeftAiRect: RectBox?,
+        /** True when word suggestions are active (rendered beneath the sliding overlay when expanded). */
+        val showSuggestions: Boolean,
+        /** True when compact left-side Quick-Paste icon pill should show alongside suggestions. */
         val showCompactPaste: Boolean,
-        val showCenteredPaste: Boolean,
+        /** True when full left-side Quick-Paste capsule should show while idle. */
+        val showIdlePaste: Boolean,
+        /** Available left-side strip rect (suggestions when typing, or idle paste space). */
         val stripRect: RectBox,
         val resolvedTextSizeDp: Float,
         val slotLeftsPx: FloatArray,
@@ -184,7 +174,6 @@ object LayoutEngine {
         val contentWidthPx: Float,
         val defaultScrollXPx: Float,
         val maxScrollXPx: Float,
-        val globeActions: List<GlobeAction>,
     )
 
     fun resolveTopBarLayout(
@@ -194,53 +183,62 @@ object LayoutEngine {
         inlineAutofillVisible: Boolean,
         clipboardPanelVisible: Boolean,
         quickPasteAvailable: Boolean,
+        voiceInputAvailable: Boolean,
         aiState: AiProofreadUiState,
         centerIndex: Int,
         textWidthsAtMaxPx: FloatArray,
         textWidthsAtMinPx: FloatArray,
-        aiLatchedHidden: Boolean = false,
-        historyLatchedHidden: Boolean = false,
     ): TopBarLayoutResult {
-        if (clipboardPanelVisible) {
-            val strip = computeTopBarCenterStrip(
-                totalWidthPx = totalWidthPx,
-                density = density,
-                hasLeftAction = false,
-                hasRightHistory = true,
-                hasCompactPaste = false,
-            )
-            return TopBarLayoutResult(
-                showLeftAi = false,
-                showRightHistory = true,
-                showCompactPaste = false,
-                showCenteredPaste = false,
-                stripRect = strip,
-                resolvedTextSizeDp = Theme.TEXT_SUGGESTION_DP,
-                slotLeftsPx = EMPTY_FLOATS,
-                slotRightsPx = EMPTY_FLOATS,
-                contentWidthPx = 0f,
-                defaultScrollXPx = 0f,
-                maxScrollXPx = 0f,
-                globeActions = listOf(GlobeAction.SETTINGS),
-            )
-        }
+        val barH = Theme.TOP_BAR_HEIGHT_DP * density
+        val pillH = Theme.TOP_BAR_PILL_HEIGHT_DP * density
+        val pillTop = Theme.TOP_BAR_VISUAL_TOP_DP * density
+        val pillBottom = pillTop + pillH
+        val edge = Theme.TOP_BAR_EDGE_MARGIN_DP * density
+        val toolW = Theme.TOP_BAR_CAPSULE_TOOL_WIDTH_DP * density
+        val toggleW = Theme.TOP_BAR_CAPSULE_TOGGLE_WIDTH_DP * density
+        val hPad = Theme.TOP_BAR_CAPSULE_HPAD_DP * density
+        val divGap = Theme.TOP_BAR_CAPSULE_DIVIDER_GAP_DP * density
 
         val count = textWidthsAtMaxPx.size.coerceAtMost(textWidthsAtMinPx.size)
-        if (!wordSuggestionsVisible || count <= 0) {
-            val showLeftAi = aiState != AiProofreadUiState.HIDDEN
-            val showRightHistory = true
-            val strip = computeTopBarCenterStrip(
-                totalWidthPx = totalWidthPx,
-                density = density,
-                hasLeftAction = showLeftAi,
-                hasRightHistory = showRightHistory,
-                hasCompactPaste = false,
-            )
+        val hasSuggestions = !clipboardPanelVisible && wordSuggestionsVisible && count > 0
+        val aiPinnedLeft = hasSuggestions &&
+            (aiState == AiProofreadUiState.LOADING || aiState == AiProofreadUiState.UNDO_AVAILABLE)
+
+        // Build right-anchored capsule tools in consistent left-to-right order
+        val capsuleToolTypes = ArrayList<ToolbarTool>(4)
+        capsuleToolTypes.add(ToolbarTool.SETTINGS)
+        if (!clipboardPanelVisible && aiState != AiProofreadUiState.HIDDEN && !aiPinnedLeft) {
+            capsuleToolTypes.add(ToolbarTool.AI_PROOFREAD)
+        }
+        capsuleToolTypes.add(ToolbarTool.CLIPBOARD_HISTORY)
+        if (voiceInputAvailable) {
+            capsuleToolTypes.add(ToolbarTool.VOICE_INPUT)
+        }
+
+        val capsuleRight = totalWidthPx - edge
+
+        // Mode 1: Idle (no active word suggestions and no inline autofill) or Clipboard History open
+        // Tools capsule stays permanently open on the right; idle Quick-Paste docks on the left.
+        if (!hasSuggestions && !inlineAutofillVisible) {
+            val capsuleW = hPad * 2f + capsuleToolTypes.size * toolW
+            val capsuleLeft = (capsuleRight - capsuleW).coerceAtLeast(edge)
+            val capsuleRect = RectBox(capsuleLeft, pillTop, capsuleRight, pillBottom)
+            val placedTools = capsuleToolTypes.mapIndexed { idx, tool ->
+                val tLeft = capsuleLeft + hPad + idx * toolW
+                PlacedTopBarTool(tool, RectBox(tLeft, 0f, tLeft + toolW, barH))
+            }
+            val leftStripRight = (capsuleLeft - 8f * density).coerceAtLeast(edge)
+            val strip = RectBox(edge, 0f, leftStripRight, barH)
             return TopBarLayoutResult(
-                showLeftAi = showLeftAi,
-                showRightHistory = showRightHistory,
+                capsuleCollapsedRect = capsuleRect,
+                capsuleExpandedRect = capsuleRect,
+                isCollapsible = false,
+                toggleRect = null,
+                capsuleTools = placedTools,
+                pinnedLeftAiRect = null,
+                showSuggestions = false,
                 showCompactPaste = false,
-                showCenteredPaste = !inlineAutofillVisible && quickPasteAvailable,
+                showIdlePaste = !clipboardPanelVisible && quickPasteAvailable,
                 stripRect = strip,
                 resolvedTextSizeDp = Theme.TEXT_SUGGESTION_DP,
                 slotLeftsPx = EMPTY_FLOATS,
@@ -248,15 +246,67 @@ object LayoutEngine {
                 contentWidthPx = 0f,
                 defaultScrollXPx = 0f,
                 maxScrollXPx = 0f,
-                globeActions = buildGlobeActions(aiState, showLeftAi, showRightHistory),
             )
         }
 
-        // Priority 1: compact Quick-Paste pill stays visible alongside word suggestions when fresh clip exists
+        // Collapsible capsule geometry (shared by Inline Autofill and Word Suggestions modes)
+        val collapsedLeft = (capsuleRight - toggleW).coerceAtLeast(edge)
+        val collapsedRect = RectBox(collapsedLeft, pillTop, capsuleRight, pillBottom)
+        val toggleRect = RectBox(collapsedLeft, 0f, capsuleRight, barH)
+
+        val expandedW = hPad + capsuleToolTypes.size * toolW + divGap + toggleW
+        val expandedLeft = (capsuleRight - expandedW).coerceAtLeast(edge)
+        val expandedRect = RectBox(expandedLeft, pillTop, capsuleRight, pillBottom)
+        val placedTools = capsuleToolTypes.mapIndexed { idx, tool ->
+            val tLeft = expandedLeft + hPad + idx * toolW
+            PlacedTopBarTool(tool, RectBox(tLeft, 0f, tLeft + toolW, barH))
+        }
+
+        // Mode 2: System Inline Autofill active (no word suggestions)
+        if (!hasSuggestions) {
+            val strip = computeTopBarAutofillStrip(totalWidthPx, density)
+            return TopBarLayoutResult(
+                capsuleCollapsedRect = collapsedRect,
+                capsuleExpandedRect = expandedRect,
+                isCollapsible = true,
+                toggleRect = toggleRect,
+                capsuleTools = placedTools,
+                pinnedLeftAiRect = null,
+                showSuggestions = false,
+                showCompactPaste = false,
+                showIdlePaste = false,
+                stripRect = strip,
+                resolvedTextSizeDp = Theme.TEXT_SUGGESTION_DP,
+                slotLeftsPx = EMPTY_FLOATS,
+                slotRightsPx = EMPTY_FLOATS,
+                contentWidthPx = 0f,
+                defaultScrollXPx = 0f,
+                maxScrollXPx = 0f,
+            )
+        }
+
+        // Mode 3: Word Suggestions active — suggestions span the left/center strip beneath the
+        // right-anchored collapsible capsule (Overlay Glide slides the capsule over the right edge).
+        val pinnedAiRect = if (aiPinnedLeft) {
+            RectBox(2f * density, 0f, 2f * density + Theme.TOP_BAR_SLOT_WIDTH_DP * density, barH)
+        } else {
+            null
+        }
         val showCompactPaste = quickPasteAvailable
-        val aiPinned = aiState == AiProofreadUiState.LOADING || aiState == AiProofreadUiState.UNDO_AVAILABLE
-        var showLeftAi = aiPinned || (aiState == AiProofreadUiState.READY && !aiLatchedHidden)
-        var showRightHistory = !historyLatchedHidden
+        val stripLeft = when {
+            pinnedAiRect != null && showCompactPaste -> {
+                val pasteBox = computeCompactPasteRect(density, leftEdgePx = pinnedAiRect.right + 2f * density)
+                pasteBox.right + 5f * density
+            }
+            pinnedAiRect != null -> pinnedAiRect.right + 4f * density
+            showCompactPaste -> {
+                val pasteBox = computeCompactPasteRect(density, leftEdgePx = edge)
+                pasteBox.right + 5f * density
+            }
+            else -> edge
+        }
+        val stripRight = (collapsedLeft - 6f * density).coerceAtLeast(stripLeft)
+        val strip = RectBox(stripLeft, 0f, stripRight, barH)
 
         val padPx = Theme.SUGGESTION_SLOT_H_PAD_DP * density
         val minSlotPx = Theme.SUGGESTION_MIN_SLOT_WIDTH_DP * density
@@ -264,20 +314,6 @@ object LayoutEngine {
         val natMin = FloatArray(count) { i -> (textWidthsAtMinPx[i] + padPx).coerceAtLeast(minSlotPx) }
         val sumMax = natMax.sum()
         val sumMin = natMin.sum()
-
-        var strip = computeTopBarCenterStrip(totalWidthPx, density, showLeftAi, showRightHistory, showCompactPaste)
-        if (sumMax > strip.width) {
-            // Priority 3 hides first: ✨ AI Proofread (unless pinned in LOADING / UNDO_AVAILABLE)
-            if (showLeftAi && !aiPinned) {
-                showLeftAi = false
-                strip = computeTopBarCenterStrip(totalWidthPx, density, false, showRightHistory, showCompactPaste)
-            }
-            // Priority 2 hides next: Clipboard History
-            if (sumMax > strip.width && showRightHistory) {
-                showRightHistory = false
-                strip = computeTopBarCenterStrip(totalWidthPx, density, showLeftAi, false, showCompactPaste)
-            }
-        }
 
         val availW = strip.width.coerceAtLeast(1f)
         val slotWidths = FloatArray(count)
@@ -327,10 +363,15 @@ object LayoutEngine {
         }
 
         return TopBarLayoutResult(
-            showLeftAi = showLeftAi,
-            showRightHistory = showRightHistory,
+            capsuleCollapsedRect = collapsedRect,
+            capsuleExpandedRect = expandedRect,
+            isCollapsible = true,
+            toggleRect = toggleRect,
+            capsuleTools = placedTools,
+            pinnedLeftAiRect = pinnedAiRect,
+            showSuggestions = true,
             showCompactPaste = showCompactPaste,
-            showCenteredPaste = false,
+            showIdlePaste = false,
             stripRect = strip,
             resolvedTextSizeDp = resolvedTextSizeDp,
             slotLeftsPx = slotLefts,
@@ -338,22 +379,7 @@ object LayoutEngine {
             contentWidthPx = contentW,
             defaultScrollXPx = defaultScrollX,
             maxScrollXPx = maxScrollX,
-            globeActions = buildGlobeActions(aiState, showLeftAi, showRightHistory),
         )
-    }
-
-    private fun buildGlobeActions(
-        aiState: AiProofreadUiState,
-        showLeftAi: Boolean,
-        showRightHistory: Boolean,
-    ): List<GlobeAction> = buildList(3) {
-        add(GlobeAction.SETTINGS)
-        if (!showRightHistory) {
-            add(GlobeAction.CLIPBOARD_HISTORY)
-        }
-        if (aiState == AiProofreadUiState.READY && !showLeftAi) {
-            add(GlobeAction.AI_PROOFREAD)
-        }
     }
 
     private fun distributeFittingWidths(

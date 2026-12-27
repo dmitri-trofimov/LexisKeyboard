@@ -32,6 +32,9 @@ class KeyboardState(
     var clipboardPanelVisible: Boolean = false
         private set
 
+    var toolbarExpanded: Boolean = false
+        private set
+
     var suggestionEvaluation: SuggestionEvaluation = SuggestionEvaluation.EMPTY
         private set
 
@@ -61,6 +64,24 @@ class KeyboardState(
         suggestionEvaluation = evaluation
         hasActiveComposingWord = hasComposing
         aiProofreadUiState = proofreadState
+        if (evaluation.isEmpty) {
+            toolbarExpanded = false
+        }
+    }
+
+    fun setToolbarExpanded(expanded: Boolean, hasInlineAutofill: Boolean = false) {
+        toolbarExpanded = expanded &&
+            !voiceUiState.visible &&
+            !clipboardPanelVisible &&
+            (!suggestionEvaluation.isEmpty || hasInlineAutofill)
+    }
+
+    fun toggleToolbarExpanded(hasInlineAutofill: Boolean = false) {
+        setToolbarExpanded(!toolbarExpanded, hasInlineAutofill = hasInlineAutofill)
+    }
+
+    fun collapseToolbar() {
+        toolbarExpanded = false
     }
 
     private var isAutoShifted: Boolean = false
@@ -92,6 +113,7 @@ class KeyboardState(
     ) {
         if (visible) {
             clipboardPanelVisible = false
+            toolbarExpanded = false
         }
         voiceUiState = VoiceUiState(
             visible = visible,
@@ -109,6 +131,7 @@ class KeyboardState(
         clipboardPanelVisible = !clipboardPanelVisible
         if (clipboardPanelVisible) {
             voiceUiState = VoiceUiState()
+            toolbarExpanded = false
         }
     }
 
@@ -120,6 +143,7 @@ class KeyboardState(
         this.inputType = inputType
         voiceUiState = VoiceUiState()
         clipboardPanelVisible = false
+        toolbarExpanded = false
         suggestionEvaluation = SuggestionEvaluation.EMPTY
         hasActiveComposingWord = false
         aiProofreadUiState = AiProofreadUiState.HIDDEN
@@ -187,6 +211,7 @@ class KeyboardState(
 
     fun onCharacterCommitted() {
         autoCapsSuppressedForCursor = false
+        toolbarExpanded = false
         if (shiftState == ShiftState.SHIFTED) {
             shiftState = ShiftState.LOWER
             isAutoShifted = false
@@ -195,6 +220,7 @@ class KeyboardState(
 
     fun onTextModified() {
         autoCapsSuppressedForCursor = false
+        toolbarExpanded = false
     }
 
     fun onCursorMoved() {
@@ -230,6 +256,7 @@ class KeyboardState(
     fun onToggleLanguage() {
         language = if (language == Language.EN) Language.RU else Language.EN
         page = KeyboardPage.LETTERS
+        toolbarExpanded = false
         if (!isAutoShifted && shiftState == ShiftState.SHIFTED) {
             shiftState = ShiftState.LOWER
         }
@@ -237,6 +264,7 @@ class KeyboardState(
 
     fun onSwitchPage(target: KeyboardPage) {
         page = target
+        toolbarExpanded = false
     }
 
     companion object {

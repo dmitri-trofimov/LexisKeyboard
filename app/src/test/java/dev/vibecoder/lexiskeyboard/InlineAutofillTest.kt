@@ -28,41 +28,28 @@ class InlineAutofillTest {
     }
 
     @Test
-    fun computesTopBarCenterStripAndChipBoundsWithAdaptiveToolbarSlots() {
+    fun computesTopBarAutofillStripAndChipBoundsNextToRightCapsule() {
         val density = 2.625f
         val widthPx = 1080f
 
-        val withLeftAiStrip = LayoutEngine.computeTopBarCenterStrip(
+        val autofillStrip = LayoutEngine.computeTopBarAutofillStrip(
             totalWidthPx = widthPx,
             density = density,
-            hasLeftAction = true,
-            hasRightHistory = true,
-        )
-        val noLeftAiStrip = LayoutEngine.computeTopBarCenterStrip(
-            totalWidthPx = widthPx,
-            density = density,
-            hasLeftAction = false,
-            hasRightHistory = true,
-        )
-        val fullWidthStrip = LayoutEngine.computeTopBarCenterStrip(
-            totalWidthPx = widthPx,
-            density = density,
-            hasLeftAction = false,
-            hasRightHistory = false,
         )
 
-        // Removing permanent Settings/Mic frees left 44 dp whenever AI proofread is hidden,
-        // and hiding Clipboard History expands strip across nearly the entire keyboard width.
-        assertEquals(noLeftAiStrip.right, withLeftAiStrip.right, 0.01f)
-        assertTrue(noLeftAiStrip.width > withLeftAiStrip.width + 40f * density)
-        assertTrue(fullWidthStrip.width > noLeftAiStrip.width + 40f * density)
-        assertEquals(widthPx - 12f * density, fullWidthStrip.width, 0.01f)
+        // Autofill strip spans from left edge margin up to the collapsed right-anchored ( ‹ ) capsule
+        val expectedLeft = Theme.TOP_BAR_EDGE_MARGIN_DP * density
+        val expectedRight = widthPx -
+            (Theme.TOP_BAR_EDGE_MARGIN_DP + Theme.TOP_BAR_CAPSULE_TOGGLE_WIDTH_DP + 6f) * density
+        assertEquals(expectedLeft, autofillStrip.left, 0.01f)
+        assertEquals(expectedRight, autofillStrip.right, 0.01f)
+        assertTrue(autofillStrip.width > 340f * density)
 
-        val bounds = InlineAutofillController.computeChipBounds(noLeftAiStrip.width, density)
+        val bounds = InlineAutofillController.computeChipBounds(autofillStrip.width, density)
         val expectedPillH = (Theme.TOP_BAR_PILL_HEIGHT_DP * density).roundToInt()
         assertEquals(expectedPillH, bounds.heightPx)
         assertEquals(expectedPillH, bounds.minWidthPx)
-        assertEquals((noLeftAiStrip.width - 8f * density).roundToInt(), bounds.maxWidthPx)
+        assertEquals((autofillStrip.width - 8f * density).roundToInt(), bounds.maxWidthPx)
         assertTrue(bounds.maxWidthPx > bounds.minWidthPx)
 
         // Very narrow container still guarantees valid min <= max bounds
@@ -161,6 +148,25 @@ class InlineAutofillTest {
         assertFalse(autofill.isStripVisible(state.voiceUiState.visible, state.clipboardPanelVisible))
         state.hideVoicePanel()
         assertTrue(autofill.isStripVisible(state.voiceUiState.visible, state.clipboardPanelVisible))
+
+        // Expanding the right tools capsule hides inline autofill temporarily; collapsing restores it
+        state.toggleToolbarExpanded(hasInlineAutofill = autofill.hasSuggestions)
+        assertTrue(state.toolbarExpanded)
+        assertFalse(
+            autofill.isStripVisible(
+                state.voiceUiState.visible,
+                state.clipboardPanelVisible,
+                toolbarExpanded = state.toolbarExpanded,
+            ),
+        )
+        state.collapseToolbar()
+        assertTrue(
+            autofill.isStripVisible(
+                state.voiceUiState.visible,
+                state.clipboardPanelVisible,
+                toolbarExpanded = state.toolbarExpanded,
+            ),
+        )
 
         // System clears inline suggestions after typing/selection -> standalone Quick-Paste remains available
         autofill.clear()

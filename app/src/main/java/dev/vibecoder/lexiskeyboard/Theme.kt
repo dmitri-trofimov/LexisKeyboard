@@ -26,16 +26,24 @@ object Theme {
     const val POPUP_SELECTED_BG: Int = 0xFF2A3F6B.toInt()
     const val POPUP_BORDER: Int = 0xFF1D2026.toInt()
     const val SUGGESTION_DIVIDER: Int = 0xFF25272B.toInt()
-    const val SPACE_MIC_ICON: Int = 0xFF8AA5DF.toInt()
     const val VOICE_HALO_OUTER: Int = 0x264169E1
     const val VOICE_HALO_INNER: Int = 0x4D4169E1
     const val VOICE_ERROR_TEXT: Int = 0xFFFF8A80.toInt()
 
     // Exact 5-row keypad + permanent 43.43 dp top bar geometry in dp (derived from 1080x2340 @ 420 dpi = 2.625 px/dp)
+    // Visual top-bar pills (34 dp) center optically at y = 24.0 dp so top gap (7.0 dp) equals gap to digit row (7.0 dp).
     const val TOP_BAR_HEIGHT_DP: Float = 43.43f
-    const val TOP_BAR_PILL_HEIGHT_DP: Float = 30.0f
+    const val TOP_BAR_PILL_HEIGHT_DP: Float = 34.0f
+    const val TOP_BAR_VISUAL_TOP_DP: Float = 7.0f
+    const val TOP_BAR_VISUAL_CENTER_Y_DP: Float = 24.0f
     const val TOP_BAR_SLOT_WIDTH_DP: Float = 44.0f
-    const val TOP_BAR_COMPACT_PASTE_WIDTH_DP: Float = 36.0f
+    const val TOP_BAR_CAPSULE_TOOL_WIDTH_DP: Float = 41.0f
+    const val TOP_BAR_CAPSULE_TOGGLE_WIDTH_DP: Float = 38.0f
+    const val TOP_BAR_CAPSULE_HPAD_DP: Float = 4.0f
+    const val TOP_BAR_CAPSULE_DIVIDER_GAP_DP: Float = 6.0f
+    const val TOP_BAR_EDGE_MARGIN_DP: Float = 6.0f
+    const val TOP_BAR_OVERLAY_PARALLAX_DP: Float = 14.0f
+    const val TOP_BAR_COMPACT_PASTE_WIDTH_DP: Float = 38.0f
     const val SUGGESTION_EDGE_FADE_DP: Float = 14.0f
     const val SUGGESTION_SLOT_H_PAD_DP: Float = 20.0f
     const val SUGGESTION_MIN_SLOT_WIDTH_DP: Float = 56.0f
@@ -78,8 +86,9 @@ object Theme {
     // Interaction timings
     const val DOUBLE_TAP_SHIFT_MS: Long = 300L
     const val LONG_PRESS_DELAY_MS: Long = 250L
-    const val SPACE_VOICE_LONG_PRESS_DELAY_MS: Long = 280L
     const val BACKSPACE_INITIAL_DELAY_MS: Long = 400L
     const val BACKSPACE_REPEAT_INTERVAL_MS: Long = 50L
     const val QUICK_PASTE_TTL_MS: Long = 180_000L
+    const val TOP_BAR_EXPAND_DURATION_MS: Long = 320L
+    const val TOP_BAR_COLLAPSE_DURATION_MS: Long = 240L
 }
