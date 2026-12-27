@@ -45,31 +45,31 @@ The keyboard always renders in its fixed dark theme regardless of Android system
 - The space bar displays the centered active language name (`English` or `Русский`) and, when voice input is enabled on non-password letter/symbol pages, a Yandex-style capsule microphone icon inside its right edge.
 
 ### English Letters (`QWERTY`)
-- Row 1 (10): `1 2 3 4 5 6 7 8 9 0`
-- Row 2 (10): `q w e r t y u i o p`
-- Row 3 (9): `a(@)` `s(#)` `d($; ₽)` `f(%)` `g(&)` `h(-)` `j(+)` `k(()` `l())`
-- Row 4 (9): `[Shift]` `z(*)` `x(")` `c(')` `v(:)` `b(;)` `n(!)` `m(?)` `[Backspace]`
+- Row 1 (10): `1(¹, ½, ⅓, ¼, ⅛)` `2(², ⅔)` `3(³, ¾, ⅜)` `4(⁴)` `5(⁵, ⅝)` `6(⁶)` `7(⁷, ⅞)` `8(⁸, ∞)` `9(⁹)` `0(⁰, ⁿ, ∅, °)` (clean digit keycaps without corner hints; superscripts and fractions appear on long-press across letter and symbol pages)
+- Row 2 (10): `q` `w(ŵ)` `e(é, è, ê, ë, ē, ė, ę, ě)` `r(ř, ŕ, ŗ)` `t(ť, ț, ţ, þ, ŧ)` `y(ý, ÿ, ŷ)` `u(ü, ú, ù, û, ū, ů, ű, ų)` `i(í, ì, î, ï, ī, į, ı)` `o(ö, õ, ó, ò, ô, œ, ø, ō, ő)` `p`
+- Row 3 (9): `a(@; ä, á, à, â, ã, å, æ, ā, ą)` `s(#; š, ß, ś, ş, ș)` `d($; €, ₽, £, ¥, ď, đ, ð)` `f(%; ‰)` `g(&; ğ, ģ, ġ, ĝ)` `h(-; —, –, _, ĥ, ħ)` `j(+; ±, ĵ)` `k((; [, {, <, ķ)` `l(); ], }, >, ł, ļ, ľ, ĺ)`
+- Row 4 (9): `[Shift]` `z(*; ž, ź, ż)` `x("; “, ”, „, «, »)` `c('; ’, ‘, `, ç, č, ć)` `v(:)` `b(;)` `n(!; ñ, ń, ň, ņ, ŋ, ¡)` `m(?; ¿)` `[Backspace]`
 - Row 5 (6): `[#1?]` `[Globe]` `[,]` `[English]` `[.]` `[Enter]`
 
 ### Russian Letters (`ЙЦУКЕН`)
-- Row 1 (10): `1 2 3 4 5 6 7 8 9 0`
-- Row 2 (11): `й ц у к е(ё, é) н г ш щ з х`
-- Row 3 (11): `ф(@)` `ы(#)` `в(₽; $)` `а(%)` `п(&)` `р(-)` `о(+)` `л(()` `д())` `ж(/)` `э(~)`
-- Row 4 (11): `[Shift]` `я(*)` `ч(")` `с(')` `м(:)` `и(;)` `т(!)` `ь(ъ)` `б(?)` `ю(_)` `[Backspace]`
+- Row 1 (10): `1 2 3 4 5 6 7 8 9 0` (same superscript & fraction long-press alternates as English)
+- Row 2 (11): `й` `ц` `у(ў, ү, ұ)` `к(қ, ќ)` `е(ё; є, ѣ, é)` `н(ң, њ)` `г(ґ, ғ, ѓ)` `ш` `щ` `з` `х(ҳ)`
+- Row 3 (11): `ф(@)` `ы(#; №)` `в(₽; $, €, £, ¥, ₴, ₸, ₿)` `а(%; ‰, ә)` `п(&; §)` `р(-; —, –, _)` `о(+; ±, ө)` `л((; «, [, {, <)` `д(); », ], }, >)` `ж(/; \, |)` `э(~; `, є)`
+- Row 4 (11): `[Shift]` `я(*; …)` `ч("; «, », „, “, ”)` `с('; ’, ‘, `)` `м(:)` `и(;; і, ї)` `т(!; ¡)` `ь(ъ)` `б(?; ¿)` `ю(_; —, –)` `[Backspace]`
 - Row 5 (6): `[#1?]` `[Globe]` `[,]` `[Русский]` `[.]` `[Enter]`
 
 ### Symbols Page 1 (`#1?`)
-- Row 1 (10): `1 2 3 4 5 6 7 8 9 0`
-- Row 2 (10): `\ < > « » { } [ ] =`
-- Row 3 (10): `&(§)` `#(№)` `$(₽)`/`₽($)` `%(‰)` `_(-)` `-(—)` `+(±)` `((‹)` `)(›)` `/(\)` (currency primary is `$` in English and `₽` in Russian, with the other on long-press)
-- Row 4 (10): `[=\<]` `@(~)` `*(…)` `"(“, ”)` `'(’, ‘, `)` `:({)` `;(})` `!(¡)` `?(¿)` `[Backspace]`
+- Row 1 (10): `1 2 3 4 5 6 7 8 9 0` (same superscript & fraction long-press alternates)
+- Row 2 (10): `\(|, /)` `<(≤, ‹, «)` `>(≥, ›, »)` `«(‹, “, „)` `»(›, ”)` `{([, ()` `}(], ))` `[({, ()` `](}, ))` `=(≠, ≈, ≡, ∞)`
+- Row 3 (10): `&(§; ¶)` `#(№)` `$(₽)`/`₽($)` `(€, £, ¥, ¢, ₿, ₴, ₸)` `%(‰; ‱)` `_(-; —, –)` `-(—; –, _, •)` `+(±)` `((‹; [, {, <)` `)(›; ], }, >)` `/(\; |, ÷)` (currency primary is `$` in English and `₽` in Russian, with the full currency list on long-press)
+- Row 4 (10): `[=\<]` `@(~; `)` `*(…; †, ‡, ★, ×)` `"(“; ”, „, «, »)` `'(’; ‘, ‚, `, ‹, ›)` `:({; [)` `;(}; ])` `!(¡; ‼)` `?(¿; ‽)` `[Backspace]`
 - Row 5 (6): `[ABC]` `[12/34]` `[,]` `[English/Русский]` `[.]` `[Enter]`
 
 ### Symbols Page 2 (`=\<`)
-- Row 1 (10): `1 2 3 4 5 6 7 8 9 0`
-- Row 2 (10): `&(§)` `#(№)` `$(₽)`/`₽($)` `%` `_(-)` `"(«)` `'(»)` `((‹)` `)(›)` `/(\)`
-- Row 3 (10): `× ÷ ^ √ Δ -(—) +(±) <(≤) >(≥) =(≠)`
-- Row 4 (10): `[#1?]` `α(π)` `°(∅)` `•(©, ®, ™)` `|` `{` `}` `[` `]` `[Backspace]`
+- Row 1 (10): `1 2 3 4 5 6 7 8 9 0` (same superscript & fraction long-press alternates)
+- Row 2 (10): `&(§; ¶)` `#(№)` `$(₽)`/`₽($)` `(€, £, ¥, ¢, ₿, ₴, ₸)` `%(‰, ‱)` `_(-; —, –)` `"(«; », “, ”, „)` `'(»; «, ’, ‘, `)` `((‹; [, {, <)` `)(›; ], }, >)` `/(\; |, ÷)`
+- Row 3 (10): `×(⋅, ∗)` `÷(∕)` `^(↑, ↓, ←, →)` `√(∛, ∜)` `Δ(Ω, Σ, Π, μ, β, λ)` `-(—; –, _, −)` `+(±)` `<(≤; ≪, ‹, «)` `>(≥; ≫, ›, »)` `=(≠; ≈, ≡, ∞)`
+- Row 4 (10): `[#1?]` `α(π; β, γ, δ, μ, λ, σ, ω, Ω)` `°(∅; ′, ″, ℃, ℉)` `•(©; ®, ™, ♪, ♥, ♠, ♦, ♣)` `|(¦, \)` `{([, ()` `}(], ))` `[({, ()` `](}, ))` `[Backspace]`
 - Row 5 (6): `[ABC]` `[12/34]` `[,]` `[English/Русский]` `[.]` `[Enter]`
 
 ### Numpad (`12/34`)
@@ -102,7 +102,7 @@ Long-pressing `.` opens a `2×8` popup grid directly above the key:
 - **Shift, Caps Lock & Auto-Capitalization:**
   - Single tap from lowercase enters one-shot uppercase (`Shift`), displayed as a filled white upward arrow; committing any letter automatically returns to lowercase.
   - Double-tapping `Shift` within `300 ms` (from lowercase or from an active auto-shift) locks `Caps Lock`, displayed as a filled white upward arrow with an underline bar; tapping `Shift` again returns to lowercase.
-  - Uppercase letters render uppercase primary labels and uppercase letter hints (`Ё`, `Ъ`).
+  - Uppercase letters render uppercase primary labels, uppercase letter hints (`Ё`, `Ъ`), and uppercase alphabetic long-press alternates (including `ß → ẞ` and `ı → İ`).
   - **Auto-capitalization** (enabled by default, configurable in Settings): when enabled, inspects the target field's `EditorInfo.inputType` capitalization flags (`TYPE_TEXT_FLAG_CAP_SENTENCES`, `TYPE_TEXT_FLAG_CAP_WORDS`, `TYPE_TEXT_FLAG_CAP_CHARACTERS`) while suppressing passwords, email addresses, URIs, filters, phonetic fields, and non-text fields. In sentence mode, one-shot `Shift` activates automatically at the start of a field, after a newline (`\n`), and after `.`, `!`, `?`, or `…` (optionally followed by closing quotes/brackets) plus at least one space, including after opening quotes/brackets at those boundaries. Auto-shift recalculates live on typing, voice commits, `Backspace`, cursor moves, language switches (`Globe` preserves active auto-shift), and returning from symbol pages; tapping `Shift` once dismisses auto-shift at the current cursor position, and `Caps Lock` is never downgraded automatically.
 - **Voice Dictation (Space Bar Long-Press, Top-Bar Mic & Gemini Live Transcription):**
   - **Trigger & Suppression:** When voice input is enabled in Settings (on by default), holding anywhere on the language space bar (`English` / `Русский`) for `280 ms` (triggers long-press haptics and suppresses space insertion) or tapping the top-bar microphone icon enters hands-free voice dictation mode. Voice input, the top-bar microphone icon, and the space-bar microphone icon are hidden when disabled in Settings, on the Numpad, and on all password input types (`TYPE_TEXT_VARIATION_PASSWORD`, `VISIBLE_PASSWORD`, `WEB_PASSWORD`, `TYPE_NUMBER_VARIATION_PASSWORD`).
@@ -114,7 +114,7 @@ Long-pressing `.` opens a `2×8` popup grid directly above the key:
 - **Multi-touch:** Pressing a second key with another finger while a first character or space key is still held down immediately commits the first key (cancelling any pending long-press timer) and activates the second key.
 - **Popups:**
   - Pressing a character/digit key displays a floating preview bubble above the key.
-  - Holding a key with alternate characters for `250 ms` transitions the popup into an interactive character picker; sliding the finger selects the highlighted cell and lifting commits it.
+  - Holding a key with alternate characters for `250 ms` smoothly unfurls the preview bubble (`135 ms` cubic ease-out, expanding rightward from left-edge keys, leftward from right-edge keys, and symmetrically from center keys) into an interactive 1-row (`≤ 5` alternates) or compact 2-row (`6+` alternates) character picker positioned so the primary default alternate sits directly above the pressed key and secondary alternates fan inward toward the center of the keyboard; initial selection stays locked against sub-slop touch jitter until the finger slides to highlight another cell, and lifting commits the highlighted character.
 - **Backspace repeat:** Holding `Backspace` deletes immediately on press, waits `400 ms`, then repeats every `50 ms`, deleting whole Unicode grapheme/surrogate pairs cleanly (including emojis).
 - **Contextual Enter:** Inspects `EditorInfo.imeOptions` and renders the appropriate icon (`Enter ↵`, `Search 🔍`, `Go/Next →`, `Send ➤`, `Done ✓`), invoking the editor action or inserting `\n` when multiline / `IME_FLAG_NO_ENTER_ACTION` is set.
 - **Haptic feedback:** Triggers system keyboard tap vibration on key press (`ACTION_DOWN`) and long-press vibration on popup/voice activation. Sound is off.

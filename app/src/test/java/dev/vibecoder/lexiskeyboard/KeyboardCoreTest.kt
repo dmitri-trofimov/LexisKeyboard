@@ -299,6 +299,101 @@ class KeyboardCoreTest {
         assertEquals("Paste", Language.EN.pasteLabel)
         assertEquals("Вставить", Language.RU.pasteLabel)
     }
+
+    @Test
+    fun expandedLongPressAlternatesCoverLatinEstonianCyrillicDigitsAndSymbols() {
+        val enLower = Layouts.buildRows(Language.EN, KeyboardPage.LETTERS, ShiftState.LOWER)
+        val enUpper = Layouts.buildRows(Language.EN, KeyboardPage.LETTERS, ShiftState.SHIFTED)
+
+        // Digit row superscripts and fractions
+        assertEquals(listOf("¹", "½", "⅓", "¼", "⅛"), enLower[0].keys[0].popup?.alternates)
+        assertEquals(listOf("⁰", "ⁿ", "∅", "°"), enLower[0].keys[9].popup?.alternates)
+
+        // English 'o' includes Estonian/European ö and õ first, and uppercases cleanly under Shift
+        val oLower = enLower[1].keys[8]
+        val oUpper = enUpper[1].keys[8]
+        assertEquals("o", oLower.label)
+        assertEquals(listOf("ö", "õ", "ó", "ò", "ô", "œ", "ø", "ō", "ő"), oLower.popup?.alternates)
+        assertEquals("O", oUpper.label)
+        assertEquals(listOf("Ö", "Õ", "Ó", "Ò", "Ô", "Œ", "Ø", "Ō", "Ő"), oUpper.popup?.alternates)
+
+        // English 'a', 'u', 's', 'i', 'z', 'd' preserve corner symbol defaults + full diacritics
+        assertEquals(listOf("@", "ä", "á", "à", "â", "ã", "å", "æ", "ā", "ą"), enLower[2].keys[0].popup?.alternates)
+        assertEquals(listOf("@", "Ä", "Á", "À", "Â", "Ã", "Å", "Æ", "Ā", "Ą"), enUpper[2].keys[0].popup?.alternates)
+        assertEquals(listOf("ü", "ú", "ù", "û", "ū", "ů", "ű", "ų"), enLower[1].keys[6].popup?.alternates)
+        assertEquals(listOf("#", "š", "ß", "ś", "ş", "ș"), enLower[2].keys[1].popup?.alternates)
+        assertEquals(listOf("#", "Š", "ẞ", "Ś", "Ş", "Ș"), enUpper[2].keys[1].popup?.alternates)
+        assertEquals(listOf("í", "ì", "î", "ï", "ī", "į", "ı"), enLower[1].keys[7].popup?.alternates)
+        assertEquals(listOf("Í", "Ì", "Î", "Ï", "Ī", "Į", "İ"), enUpper[1].keys[7].popup?.alternates)
+        assertEquals(listOf("$", "€", "₽", "£", "¥", "ď", "đ", "ð"), enLower[2].keys[2].popup?.alternates)
+        assertEquals(listOf("*", "ž", "ź", "ż"), enLower[3].keys[1].popup?.alternates)
+
+        // Russian Cyrillic and typographic alternates + uppercase casing
+        val ruLower = Layouts.buildRows(Language.RU, KeyboardPage.LETTERS, ShiftState.LOWER)
+        val ruUpper = Layouts.buildRows(Language.RU, KeyboardPage.LETTERS, ShiftState.CAPS_LOCK)
+        assertEquals(listOf("ё", "є", "ѣ", "é"), ruLower[1].keys[4].popup?.alternates)
+        assertEquals(listOf("Ё", "Є", "Ѣ", "É"), ruUpper[1].keys[4].popup?.alternates)
+        assertEquals(listOf(";", "і", "ї"), ruLower[3].keys[5].popup?.alternates)
+        assertEquals(listOf(";", "І", "Ї"), ruUpper[3].keys[5].popup?.alternates)
+        assertEquals(listOf("₽", "$", "€", "£", "¥", "₴", "₸", "₿"), ruLower[2].keys[2].popup?.alternates)
+        assertEquals(listOf("-", "—", "–", "_"), ruLower[2].keys[5].popup?.alternates)
+
+        // No popup across any layout/shift state duplicates items or repeats the key's primary label
+        for (lang in Language.entries) {
+            for (page in KeyboardPage.entries) {
+                for (shift in ShiftState.entries) {
+                    for (row in Layouts.buildRows(lang, page, shift)) {
+                        for (key in row.keys) {
+                            val popup = key.popup ?: continue
+                            val items = popup.rows.flatten()
+                            assertEquals(
+                                "Duplicate popup entry on '${key.label}' ($lang/$page/$shift): $items",
+                                items.size,
+                                items.distinct().size,
+                            )
+                            if (key.label != ".") {
+                                assertFalse(
+                                    "Primary label '${key.label}' repeated in popup ($lang/$page/$shift)",
+                                    items.contains(key.label),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun adaptivePopupGridPlacesPrimaryAlternateOverKeyAndFansInward() {
+        val containerW = 1080f
+        val cellW = 120f
+        val pad = 13f
+        val margin = 10f
+
+        // Right-side 'o' key (~85% width): 'ö' sits directly above the key on bottom row, 'õ' 1 cell inward (left)
+        val oPopup = PopupSpec.ofAlternates(listOf("ö", "õ", "ó", "ò", "ô", "œ", "ø", "ō", "ő"))
+        val oKeyX = 918f
+        val oResolved = oPopup.resolveForKey(oKeyX, containerW, cellW, pad, margin)
+        assertEquals(2, oResolved.rows.size)
+        assertEquals(1, oResolved.defaultRow)
+        assertEquals("ö", oResolved.charAt(oResolved.defaultRow, oResolved.defaultCol))
+        assertEquals("õ", oResolved.charAt(1, oResolved.defaultCol - 1))
+        val oColUnderFinger = kotlin.math.floor((oKeyX - (oResolved.popupLeft + pad)) / cellW)
+            .toInt()
+            .coerceIn(0, oResolved.rows[1].lastIndex)
+        assertEquals(oResolved.defaultCol, oColUnderFinger)
+
+        // Left-side 'a' key (~10% width): '@' sits directly above the key at col 0, 'ä' 1 cell inward (right)
+        val aPopup = PopupSpec.ofAlternates(listOf("@", "ä", "á", "à", "â", "ã", "å", "æ", "ā", "ą"))
+        val aKeyX = 110f
+        val aResolved = aPopup.resolveForKey(aKeyX, containerW, cellW, pad, margin)
+        assertEquals(2, aResolved.rows.size)
+        assertEquals(1, aResolved.defaultRow)
+        assertEquals(0, aResolved.defaultCol)
+        assertEquals("@", aResolved.charAt(1, 0))
+        assertEquals("ä", aResolved.charAt(1, 1))
+    }
 }
 
 private val KeyboardState.Companion.IME_ACTION_NONE_FALLBACK: Int

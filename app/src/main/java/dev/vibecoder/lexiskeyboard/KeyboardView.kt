@@ -89,6 +89,11 @@ class KeyboardView(
     private var activeKey: PlacedKey? = null
     private var activeActionConsumedOnDown: Boolean = false
     private var inLongPressPicker: Boolean = false
+    private var lastTouchX: Float = 0f
+    private var lastTouchY: Float = 0f
+    private var pickerOriginX: Float = 0f
+    private var pickerOriginY: Float = 0f
+    private var pickerUnlockedMove: Boolean = false
 
     private var inTopBarGesture: Boolean = false
     private var activeTopBarTarget: TopBarTarget? = null
@@ -172,6 +177,9 @@ class KeyboardView(
         val key = activeKey ?: return@Runnable
         val popup = key.spec.popup ?: return@Runnable
         inLongPressPicker = true
+        pickerOriginX = lastTouchX
+        pickerOriginY = lastTouchY
+        pickerUnlockedMove = false
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         popupOverlay.showPicker(this, key.drawRect, popup)
         invalidate()
@@ -248,6 +256,7 @@ class KeyboardView(
         isScrollingClipboard = false
         activeActionConsumedOnDown = false
         inLongPressPicker = false
+        pickerUnlockedMove = false
         syncVoiceAnimator()
         invalidate()
     }
@@ -801,8 +810,17 @@ class KeyboardView(
                 if (idx < 0) return true
                 val x = event.getX(idx)
                 val y = event.getY(idx)
+                lastTouchX = x
+                lastTouchY = y
                 if (inLongPressPicker) {
-                    popupOverlay.updateSelection(x, y)
+                    if (!pickerUnlockedMove &&
+                        hypot(x - pickerOriginX, y - pickerOriginY) >= touchSlopPx * 0.5f
+                    ) {
+                        pickerUnlockedMove = true
+                    }
+                    if (pickerUnlockedMove) {
+                        popupOverlay.updateSelection(x, y)
+                    }
                 } else if (!activeActionConsumedOnDown) {
                     val current = activeKey
                     val hovered = LayoutEngine.findKeyAt(placedKeys, x, y)
@@ -1073,7 +1091,10 @@ class KeyboardView(
         cancelTimers()
         popupOverlay.dismiss()
         inLongPressPicker = false
+        pickerUnlockedMove = false
         activeActionConsumedOnDown = false
+        lastTouchX = x
+        lastTouchY = y
 
         val key = LayoutEngine.findKeyAt(placedKeys, x, y) ?: run {
             activePointerId = MotionEvent.INVALID_POINTER_ID
@@ -1142,6 +1163,7 @@ class KeyboardView(
         activeKey = null
         activeActionConsumedOnDown = false
         inLongPressPicker = false
+        pickerUnlockedMove = false
 
         if (commit) {
             if (pickedText != null) {
