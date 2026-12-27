@@ -24,6 +24,7 @@ class PersonalDictionary(
     )
 
     private val wordsByLang = Array(3) { LinkedHashMap<String, LearnedWord>() }
+    private val stagingByLang = Array(3) { LinkedHashMap<String, String>() }
     private val bigramsByLang = Array(3) { LinkedHashMap<String, LinkedHashMap<String, Int>>() }
 
     init {
@@ -39,6 +40,7 @@ class PersonalDictionary(
         if (norm.isEmpty()) return
 
         val map = wordsByLang[langCode]
+        stagingByLang[langCode].remove(clean.lowercase())
         val existing = map.remove(clean.lowercase())
         val updated = if (existing != null) {
             existing.copy(display = clean, count = (existing.count + increment).coerceAtMost(10_000))
@@ -77,6 +79,45 @@ class PersonalDictionary(
         }
     }
 
+    /**
+     * Observes a cleanly committed out-of-vocabulary word:
+     * - 1st occurrence enters the bounded staging buffer (so one-off typos never pollute dictionary).
+     * - 2nd occurrence automatically promotes the word into [wordsByLang].
+     * Returns `true` if the word is now learned/whitelisted in the personal dictionary.
+     */
+    @Synchronized
+    fun observeUnconfirmedOovWord(word: String, langCode: Int): Boolean {
+        val clean = word.trim()
+        if (clean.length < 3 || clean.length > 40 || langCode !in 0..2) return false
+        if (clean.any { it.isWhitespace() || it.isDigit() }) return false
+        val norm = normalize(clean, langCode)
+        if (norm.length < 3) return false
+
+        val key = clean.lowercase()
+        if (wordsByLang[langCode].containsKey(key)) {
+            learnWord(clean, langCode, increment = 1)
+            return true
+        }
+        val stage = stagingByLang[langCode]
+        if (stage.remove(key) != null) {
+            learnWord(clean, langCode, increment = 2)
+            return true
+        }
+        while (stage.size >= MAX_STAGING_PER_LANG) {
+            val eldest = stage.keys.firstOrNull() ?: break
+            stage.remove(eldest)
+        }
+        stage[key] = clean
+        persistToPrefs()
+        return false
+    }
+
+    @Synchronized
+    fun isStagedCandidate(word: String, langCode: Int): Boolean {
+        if (langCode !in 0..2) return false
+        return stagingByLang[langCode].containsKey(word.trim().lowercase())
+    }
+
     @Synchronized
     fun isWhitelisted(word: String, langCode: Int): Boolean {
         if (langCode !in 0..2) return false
@@ -112,9 +153,11 @@ class PersonalDictionary(
     @Synchronized
     fun clearAll() {
         for (m in wordsByLang) m.clear()
+        for (s in stagingByLang) s.clear()
         for (b in bigramsByLang) b.clear()
         backingPrefs?.edit {
             remove(KEY_LEARNED_WORDS_JSON)
+            remove(KEY_STAGING_WORDS_JSON)
             remove(KEY_PERSONAL_BIGRAMS_JSON)
         }
     }
@@ -137,6 +180,18 @@ class PersonalDictionary(
                             langCode = lang,
                             count = cnt,
                         )
+                    }
+                }
+            }
+            val rawStage = prefs.getString(KEY_STAGING_WORDS_JSON, null)
+            if (!rawStage.isNullOrBlank()) {
+                val arr = JSONArray(rawStage)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val disp = obj.optString("w", "")
+                    val lang = obj.optInt("l", 0)
+                    if (disp.isNotEmpty() && lang in 0..2) {
+                        stagingByLang[lang][disp.lowercase()] = disp
                     }
                 }
             }
@@ -186,8 +241,19 @@ class PersonalDictionary(
                     }
                 }
             }
+            val sArr = JSONArray()
+            for (lang in 0..2) {
+                for (disp in stagingByLang[lang].values) {
+                    sArr.put(
+                        JSONObject()
+                            .put("w", disp)
+                            .put("l", lang),
+                    )
+                }
+            }
             prefs.edit {
                 putString(KEY_LEARNED_WORDS_JSON, wArr.toString())
+                putString(KEY_STAGING_WORDS_JSON, sArr.toString())
                 putString(KEY_PERSONAL_BIGRAMS_JSON, bArr.toString())
             }
         }
@@ -196,8 +262,10 @@ class PersonalDictionary(
     companion object {
         private const val PREFS_NAME = "lexis_personal_dict"
         private const val KEY_LEARNED_WORDS_JSON = "learned_words_v1"
+        private const val KEY_STAGING_WORDS_JSON = "staging_words_v1"
         private const val KEY_PERSONAL_BIGRAMS_JSON = "personal_bigrams_v1"
         private const val MAX_WORDS_PER_LANG = 800
+        private const val MAX_STAGING_PER_LANG = 400
         private const val MAX_BIGRAM_CONTEXTS_PER_LANG = 600
 
         fun create(context: Context): PersonalDictionary =

@@ -618,4 +618,60 @@ class TypingSessionControllerTest {
         )
         assertFalse(controller.hasActiveComposing)
     }
+
+    @Test
+    fun quietSecondUseAutoLearningPromotesRepeatedOovWordsAndSkipsOneOffsOrIncognito() {
+        val dict = PersonalDictionary()
+        val engine = newEngine(dict)
+        val editor = FakeEditor()
+        val controller = TypingSessionController(getEngine = { engine })
+
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, editor)
+
+        // Known dictionary words ('гидронасос', 'шпилить') must NOT bloat PersonalDictionary
+        for (ch in "гидронасос") controller.onTextKeyCommitted(ch.toString(), editor)
+        controller.onSpacePressed(editor) { false }
+        for (ch in "гидронасос") controller.onTextKeyCommitted(ch.toString(), editor)
+        controller.onSpacePressed(editor) { false }
+        assertEquals(0, dict.totalLearnedWords())
+
+        // Novel OOV word ('квазитроник'): 1st commit stages only; 2nd commit promotes to PersonalDictionary!
+        val novelWord = "квазитроник"
+        assertFalse(engine.isKnownDictionaryWord(Language.RU, novelWord))
+
+        for (ch in novelWord) controller.onTextKeyCommitted(ch.toString(), editor)
+        controller.onSpacePressed(editor) { false }
+        assertTrue(dict.isStagedCandidate(novelWord, BinaryLexicon.LANG_RU))
+        assertFalse(dict.isWhitelisted(novelWord, BinaryLexicon.LANG_RU))
+        assertEquals(0, dict.totalLearnedWords())
+
+        for (ch in novelWord) controller.onTextKeyCommitted(ch.toString(), editor)
+        controller.onSpacePressed(editor) { false }
+        assertTrue(dict.isWhitelisted(novelWord, BinaryLexicon.LANG_RU))
+        assertEquals(1, dict.totalLearnedWords())
+
+        // Now typing prefix 'квазитр' immediately offers 'квазитроник' in the suggestion strip
+        for (ch in "квазитр") controller.onTextKeyCommitted(ch.toString(), editor)
+        assertTrue(
+            "Expected learned '$novelWord' in suggestions, got ${controller.currentEvaluation.slots.map { it.text }}",
+            controller.currentEvaluation.slots.any { it.text == novelWord },
+        )
+        controller.onSpacePressed(editor) { false }
+
+        // Incognito mode (IME_FLAG_NO_PERSONALIZED_LEARNING) never stages or learns novel words
+        val incogEditor = FakeEditor()
+        controller.onStartInput(
+            inputType = KeyboardState.TYPE_CLASS_TEXT,
+            imeOptions = TypingSessionController.IME_FLAG_NO_PERSONALIZED_LEARNING,
+            language = Language.RU,
+            page = KeyboardPage.LETTERS,
+            editor = incogEditor,
+        )
+        repeat(3) {
+            for (ch in "нейропульсар") controller.onTextKeyCommitted(ch.toString(), incogEditor)
+            controller.onSpacePressed(incogEditor) { false }
+        }
+        assertFalse(dict.isStagedCandidate("нейропульсар", BinaryLexicon.LANG_RU))
+        assertFalse(dict.isWhitelisted("нейропульсар", BinaryLexicon.LANG_RU))
+    }
 }

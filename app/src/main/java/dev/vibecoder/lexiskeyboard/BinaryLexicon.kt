@@ -9,16 +9,33 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Memory-mapped / zero-copy reader for the compact `LEX1` binary dictionary format containing:
- * - Frequency-sorted vocabulary (`wordId 0` = most frequent) with UTF-8 string pool and fold flags
+ * Memory-mapped / zero-copy reader for the `LEX1` (v1 & v2) binary dictionary format containing:
+ * - Tier 1 Core frequency-sorted vocabulary (`wordId 0` = most frequent) with UTF-8 string pool and fold flags
  * - Flat succinct normalized prefix Trie with `maxSubtreeLogProbQ` upper bounds for A* pruning
  * - Mid/tail character 3-gram rescue index for early-character typo recovery
  * - Pruned word bigrams and word trigrams for fast collocation scoring
+ * - Tier 2 Minimal Morphological Surface DAWG (`v2`, millions of inflected, compound, and colloquial forms
+ *   with exact surface diacritics / Russian `ё` and 4 priority tiers)
+ * - Phonotactic Character 4-gram conditional log-probability table (`v2`) for OOV typo vs word discrimination
  */
 class BinaryLexicon(rawBuffer: ByteBuffer) {
 
+    data class DawgCandidate(
+        val surface: String,
+        val tier: Int,
+        val isProperNoun: Boolean,
+        val tailChars: Int,
+    )
+
+    data class PhonotacticScore(
+        val avgLogProb: Float,
+        val minLogProb: Float,
+        val transitionCount: Int,
+    )
+
     private val buf: ByteBuffer = rawBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
 
+    val version: Int
     val langCode: Int
     val wordCount: Int
     val trieNodeCount: Int
@@ -26,6 +43,7 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
     val bigramHeaderCount: Int
     val trigramPhraseHeaderCount: Int
     val alphabetLen: Int
+    val extFlags: Int
     val alphabet: CharArray
 
     private val asciiSymLookup = IntArray(128) { -1 }
@@ -55,18 +73,37 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
     private val tpOffsetsPos: Int
     private val tpTargetsPos: Int
 
+    // Tier 2 Minimal Surface DAWG (v2)
+    val hasMorphDawg: Boolean
+    val dawgAlphaLen: Int
+    val dawgRootId: Int
+    val dawgCapSym: Int
+    val dawgNodeCount: Int
+    val dawgEdgeCount: Int
+    val dawgWordCount: Int
+    private val dawgAlphabet: CharArray
+    private val dawgNodesLoPos: Int
+    private val dawgNodesHiPos: Int
+    private val dawgEdgesPos: Int
+    private val dawgAsciiLookup = IntArray(128) { -1 }
+    private val dawgLatinExtLookup = IntArray(256) { -1 } // U+00C0..U+01BF
+    private val dawgCyrillicLookup = IntArray(96) { -1 } // U+0410..U+046F
+
+    // Phonotactic Character 4-gram table (v2)
+    val hasPhonotactics: Boolean
+    val phonCount: Int
+    private val phonKeysPos: Int
+    private val phonProbsPos: Int
+
     // Small direct-mapped cache so hot candidate words aren't re-decoded from UTF-8 repeatedly
     private val cachedIds = IntArray(WORD_CACHE_SIZE) { -1 }
     private val cachedStrings = arrayOfNulls<String>(WORD_CACHE_SIZE)
-    private val lookupMapLock = Any()
-    @Volatile
-    private var exactWordIndex: HashMap<String, Int>? = null
 
     init {
         val magic = buf.getInt(0)
         require(magic == MAGIC_LEX1) { "Invalid LEX1 magic: 0x${Integer.toHexString(magic)}" }
-        val version = buf.getInt(4)
-        require(version == 1) { "Unsupported LEX1 version: $version" }
+        version = buf.getInt(4)
+        require(version == 1 || version == 2) { "Unsupported LEX1 version: $version" }
 
         langCode = buf.getInt(8)
         wordCount = buf.getInt(12)
@@ -75,6 +112,7 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
         bigramHeaderCount = buf.getInt(24)
         trigramPhraseHeaderCount = buf.getInt(28)
         alphabetLen = buf.getInt(32)
+        extFlags = if (version >= 2) buf.getInt(36) else 0
 
         var pos = 40
         alphabet = CharArray(alphabetLen)
@@ -142,6 +180,62 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
         pos += (trigramPhraseHeaderCount + 1) * 4
         tpTargetsPos = pos
         pos += tpTargetsTotal * 4
+
+        if (version >= 2 && (extFlags and EXT_HAS_DAWG) != 0 && pos + 28 <= buf.limit() && buf.getInt(pos) == MAGIC_DAWG) {
+            hasMorphDawg = true
+            dawgAlphaLen = buf.getInt(pos + 4)
+            dawgRootId = buf.getInt(pos + 8)
+            dawgCapSym = buf.getInt(pos + 12)
+            dawgNodeCount = buf.getInt(pos + 16)
+            dawgEdgeCount = buf.getInt(pos + 20)
+            dawgWordCount = buf.getInt(pos + 24)
+            pos += 28
+
+            dawgAlphabet = CharArray(dawgAlphaLen)
+            for (i in 0 until dawgAlphaLen) {
+                val ch = (buf.getShort(pos + i * 2).toInt() and 0xFFFF).toChar()
+                dawgAlphabet[i] = ch
+                when {
+                    ch.code < 128 -> dawgAsciiLookup[ch.code] = i
+                    ch.code in 0x00C0..0x01BF -> dawgLatinExtLookup[ch.code - 0x00C0] = i
+                    ch.code in 0x0410..0x046F -> dawgCyrillicLookup[ch.code - 0x0410] = i
+                }
+            }
+            pos += align4(dawgAlphaLen * 2)
+
+            dawgNodesLoPos = pos
+            pos += dawgNodeCount * 4
+            dawgNodesHiPos = pos
+            pos += dawgNodeCount * 4
+            dawgEdgesPos = pos
+            pos += dawgEdgeCount * 4
+        } else {
+            hasMorphDawg = false
+            dawgAlphaLen = 0
+            dawgRootId = -1
+            dawgCapSym = -1
+            dawgNodeCount = 0
+            dawgEdgeCount = 0
+            dawgWordCount = 0
+            dawgAlphabet = CharArray(0)
+            dawgNodesLoPos = 0
+            dawgNodesHiPos = 0
+            dawgEdgesPos = 0
+        }
+
+        if (version >= 2 && (extFlags and EXT_HAS_PHON) != 0 && pos + 8 <= buf.limit() && buf.getInt(pos) == MAGIC_PHON) {
+            hasPhonotactics = true
+            phonCount = buf.getInt(pos + 4)
+            pos += 8
+            phonKeysPos = pos
+            pos += phonCount * 4
+            phonProbsPos = pos
+        } else {
+            hasPhonotactics = false
+            phonCount = 0
+            phonKeysPos = 0
+            phonProbsPos = 0
+        }
     }
 
     fun charToSymbol(ch: Char): Int {
@@ -205,7 +299,7 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
     fun isUnambiguousFold(wordId: Int): Boolean =
         (wordFlags(wordId) and FLAG_UNAMBIGUOUS_FOLD) != 0
 
-    // --- Trie accessors ---
+    // --- Tier 1 Trie accessors ---
 
     fun nodeEdgeCount(nodeId: Int): Int {
         val pack = buf.getInt(trieNodesPos + nodeId * 12)
@@ -260,8 +354,8 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
     }
 
     /**
-     * Finds the exact wordId matching [rawWord] (case-insensitive, preferring exact diacritic/case
-     * match first, else highest-frequency folded terminal if unambiguous).
+     * Finds the exact Tier-1 wordId matching [rawWord] (case-insensitive, preferring exact diacritic/case
+     * match first, else highest-frequency folded terminal).
      */
     fun findWordId(rawWord: String): Int {
         if (rawWord.isEmpty()) return -1
@@ -287,13 +381,288 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
         return if (caseInsensitiveMatch >= 0) caseInsensitiveMatch else termWordId(tStart)
     }
 
+    // --- Tier 2 Minimal Morphological DAWG accessors ---
+
+    private fun dawgExactCharSym(ch: Char): Int {
+        val low = if (ch == '’') '\'' else ch.lowercaseChar()
+        val c = low.code
+        return when {
+            c < 128 -> dawgAsciiLookup[c]
+            c in 0x00C0..0x01BF -> dawgLatinExtLookup[c - 0x00C0]
+            c in 0x0410..0x046F -> dawgCyrillicLookup[c - 0x0410]
+            else -> -1
+        }
+    }
+
+    private fun dawgNodeEdgeCount(nodeId: Int): Int =
+        (buf.getInt(dawgNodesLoPos + nodeId * 4) ushr 26) and 0x3F
+
+    private fun dawgNodeEdgeStart(nodeId: Int): Int =
+        buf.getInt(dawgNodesLoPos + nodeId * 4) and 0x03FFFFFF
+
+    private fun dawgNodeTermTier(nodeId: Int): Int =
+        buf.getInt(dawgNodesHiPos + nodeId * 4) and 0x7
+
+    private fun dawgNodeMaxSubTier(nodeId: Int): Int =
+        (buf.getInt(dawgNodesHiPos + nodeId * 4) ushr 3) and 0x7
+
+    private fun dawgNodeMinRemLen(nodeId: Int): Int =
+        (buf.getInt(dawgNodesHiPos + nodeId * 4) ushr 6) and 0xFF
+
+    private fun findDawgChild(nodeId: Int, sym: Int): Int {
+        if (!hasMorphDawg || nodeId !in 0 until dawgNodeCount || sym < 0) return -1
+        val start = dawgNodeEdgeStart(nodeId)
+        val count = dawgNodeEdgeCount(nodeId)
+        var lo = 0
+        var hi = count - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val packed = buf.getInt(dawgEdgesPos + (start + mid) * 4)
+            val midSym = (packed ushr 24) and 0xFF
+            when {
+                midSym < sym -> lo = mid + 1
+                midSym > sym -> hi = mid - 1
+                else -> return packed and 0x00FFFFFF
+            }
+        }
+        return -1
+    }
+
     /**
-     * Collects up to [maxResults] highest-frequency prefix completions inside [startNode]'s subtree
+     * Checks whether [rawWord] exists verbatim (preserving exact diacritics / `ё`, case-insensitive)
+     * in the Tier-2 Morphological DAWG. Returns its priority tier (`1..4`), or `0` if absent.
+     */
+    fun findExactSurfaceInDawg(rawWord: String): Int {
+        if (!hasMorphDawg || rawWord.length < 2) return 0
+        var bestTier = walkExactDawgPath(dawgRootId, rawWord)
+        if (dawgCapSym >= 0) {
+            val capNode = findDawgChild(dawgRootId, dawgCapSym)
+            if (capNode >= 0) {
+                bestTier = max(bestTier, walkExactDawgPath(capNode, rawWord))
+            }
+        }
+        return bestTier
+    }
+
+    private fun walkExactDawgPath(startNode: Int, rawWord: String): Int {
+        var node = startNode
+        for (i in 0 until rawWord.length) {
+            val s = dawgExactCharSym(rawWord[i])
+            if (s < 0) return 0
+            node = findDawgChild(node, s)
+            if (node < 0) return 0
+        }
+        return dawgNodeTermTier(node)
+    }
+
+    /**
+     * Expands a user-typed character into 1..3 candidate surface DAWG symbols (folding `е -> {е, ё}`
+     * in Russian and `a/o/u/s/z -> diacritics` in Estonian while keeping explicit diacritics strict).
+     */
+    private fun expandFoldedDawgSyms(ch: Char, outSyms: IntArray): Int {
+        val low = if (ch == '’') '\'' else ch.lowercaseChar()
+        val primary = dawgExactCharSym(low)
+        var n = 0
+        if (primary >= 0) outSyms[n++] = primary
+        when (langCode) {
+            LANG_RU -> if (low == 'е') {
+                val yo = dawgExactCharSym('ё')
+                if (yo >= 0) outSyms[n++] = yo
+            }
+            LANG_ET -> when (low) {
+                'a' -> dawgExactCharSym('ä').takeIf { it >= 0 }?.let { outSyms[n++] = it }
+                'o' -> {
+                    dawgExactCharSym('ö').takeIf { it >= 0 }?.let { outSyms[n++] = it }
+                    dawgExactCharSym('õ').takeIf { it >= 0 }?.let { outSyms[n++] = it }
+                }
+                'u' -> dawgExactCharSym('ü').takeIf { it >= 0 }?.let { outSyms[n++] = it }
+                's' -> dawgExactCharSym('š').takeIf { it >= 0 }?.let { outSyms[n++] = it }
+                'z' -> dawgExactCharSym('ž').takeIf { it >= 0 }?.let { outSyms[n++] = it }
+            }
+        }
+        return n
+    }
+
+    /**
+     * Queries Tier-2 Morphological DAWG for exact/folded matches (`tailChars == 0`, e.g. `самолетом -> самолётом`,
+     * `sunnipaevaks -> sünnipäevaks`, `шпилишь -> шпилишь`) and top prefix completions (`tailChars > 0`,
+     * e.g. `гидронас -> гидронасос`, `кукарек -> кукарекать`).
+     */
+    fun queryDawgFoldedAndCompletions(typedWord: String, maxCompletions: Int = 10): List<DawgCandidate> {
+        if (!hasMorphDawg || typedWord.length < 2) return emptyList()
+
+        data class FrontierState(val nodeId: Int, val prefix: String, val isProper: Boolean)
+
+        var frontier = ArrayList<FrontierState>(8)
+        frontier.add(FrontierState(dawgRootId, "", false))
+        if (dawgCapSym >= 0) {
+            val capNode = findDawgChild(dawgRootId, dawgCapSym)
+            if (capNode >= 0) {
+                frontier.add(FrontierState(capNode, "", true))
+            }
+        }
+
+        val symBuf = IntArray(4)
+        for (i in 0 until typedWord.length) {
+            val nSyms = expandFoldedDawgSyms(typedWord[i], symBuf)
+            if (nSyms == 0) return emptyList()
+            val next = ArrayList<FrontierState>(12)
+            for (st in frontier) {
+                for (k in 0 until nSyms) {
+                    val s = symBuf[k]
+                    val child = findDawgChild(st.nodeId, s)
+                    if (child >= 0) {
+                        next.add(FrontierState(child, st.prefix + dawgAlphabet[s], st.isProper))
+                    }
+                }
+            }
+            if (next.isEmpty()) return emptyList()
+            frontier = if (next.size <= 12) {
+                next
+            } else {
+                next.sortByDescending { dawgNodeMaxSubTier(it.nodeId) * 16 - dawgNodeMinRemLen(it.nodeId) }
+                ArrayList(next.subList(0, 12))
+            }
+        }
+
+        val results = ArrayList<DawgCandidate>(maxCompletions + 4)
+        val seen = HashSet<String>(maxCompletions + 8)
+
+        fun formatSurface(raw: String, isProper: Boolean): String =
+            if (isProper && raw.isNotEmpty()) raw[0].uppercaseChar() + raw.substring(1) else raw
+
+        // 1. Exact / folded full-length matches at frontier
+        for (st in frontier) {
+            val tier = dawgNodeTermTier(st.nodeId)
+            if (tier > 0) {
+                val disp = formatSurface(st.prefix, st.isProper)
+                if (seen.add(disp)) {
+                    results.add(DawgCandidate(disp, tier, st.isProper, tailChars = 0))
+                }
+            }
+        }
+
+        if (maxCompletions <= 0) return results
+
+        // 2. Bounded best-first completion search ordered by (maxSubTier, -tailLen)
+        data class SearchItem(
+            val nodeId: Int,
+            val text: String,
+            val isProper: Boolean,
+            val tailLen: Int,
+            val priority: Float,
+        )
+
+        val queue = ArrayList<SearchItem>(48)
+        for (st in frontier) {
+            val eStart = dawgNodeEdgeStart(st.nodeId)
+            val eCount = dawgNodeEdgeCount(st.nodeId)
+            for (e in 0 until eCount) {
+                val packed = buf.getInt(dawgEdgesPos + (eStart + e) * 4)
+                val sym = (packed ushr 24) and 0xFF
+                val child = packed and 0x00FFFFFF
+                if (sym == dawgCapSym || sym >= dawgAlphaLen) continue
+                val maxT = dawgNodeMaxSubTier(child)
+                val minRem = dawgNodeMinRemLen(child)
+                val prio = maxT * 2.15f - (1 + minRem) * 0.34f
+                queue.add(SearchItem(child, st.prefix + dawgAlphabet[sym], st.isProper, 1, prio))
+            }
+        }
+
+        val completions = ArrayList<DawgCandidate>(maxCompletions * 2)
+        var expansions = 0
+        while (queue.isNotEmpty() && expansions < 84) {
+            var bestIdx = 0
+            var bestPrio = queue[0].priority
+            for (i in 1 until queue.size) {
+                if (queue[i].priority > bestPrio) {
+                    bestPrio = queue[i].priority
+                    bestIdx = i
+                }
+            }
+            val item = queue.removeAt(bestIdx)
+            expansions++
+
+            val tTier = dawgNodeTermTier(item.nodeId)
+            if (tTier > 0) {
+                val disp = formatSurface(item.text, item.isProper)
+                if (seen.add(disp)) {
+                    completions.add(DawgCandidate(disp, tTier, item.isProper, item.tailLen))
+                    if (completions.size >= maxCompletions * 2) break
+                }
+            }
+
+            if (item.tailLen >= 16) continue
+            val eStart = dawgNodeEdgeStart(item.nodeId)
+            val eCount = dawgNodeEdgeCount(item.nodeId)
+            for (e in 0 until eCount) {
+                val packed = buf.getInt(dawgEdgesPos + (eStart + e) * 4)
+                val sym = (packed ushr 24) and 0xFF
+                val child = packed and 0x00FFFFFF
+                if (sym == dawgCapSym || sym >= dawgAlphaLen) continue
+                val nextTail = item.tailLen + 1
+                val maxT = dawgNodeMaxSubTier(child)
+                val minRem = dawgNodeMinRemLen(child)
+                val prio = maxT * 2.15f - (nextTail + minRem) * 0.34f
+                if (queue.size < 96) {
+                    queue.add(SearchItem(child, item.text + dawgAlphabet[sym], item.isProper, nextTail, prio))
+                }
+            }
+        }
+
+        completions.sortByDescending { it.tier * 2.15f - it.tailChars * 0.34f }
+        for (i in 0 until min(maxCompletions, completions.size)) {
+            results.add(completions[i])
+        }
+        return results
+    }
+
+    /**
+     * Evaluates character 4-gram conditional log-probabilities across `[^, ^, w_0..w_{L-1}, $]`
+     * so natural unknown words are distinguished from implausible typo clusters.
+     */
+    fun evaluatePhonotactics(typedWord: String): PhonotacticScore {
+        if (!hasPhonotactics || phonCount == 0) {
+            return PhonotacticScore(avgLogProb = -5.0f, minLogProb = -8.8f, transitionCount = 0)
+        }
+        val syms = normalizeToSymbols(typedWord)
+        if (syms.size < 3) {
+            return PhonotacticScore(avgLogProb = -5.0f, minLogProb = -8.8f, transitionCount = 0)
+        }
+        val bnd = alphabetLen
+        val seqLen = syms.size + 3
+        val seq = IntArray(seqLen)
+        seq[0] = bnd
+        seq[1] = bnd
+        for (i in syms.indices) seq[i + 2] = syms[i]
+        seq[seqLen - 1] = bnd
+
+        var sum = 0f
+        var minLp = 0f
+        var count = 0
+        for (i in 0..seqLen - 4) {
+            val key24 = (seq[i] shl 18) or (seq[i + 1] shl 12) or (seq[i + 2] shl 6) or (seq[i + 3] and 0x3F)
+            val idx = binarySearchInt(phonKeysPos, phonCount, key24)
+            val lp = if (idx >= 0) {
+                val q = buf.get(phonProbsPos + idx).toInt() and 0xFF
+                (q / 25.5f) - 10.0f
+            } else {
+                MISSING_PHON_4GRAM_LOG_PROB
+            }
+            sum += lp
+            if (count == 0 || lp < minLp) minLp = lp
+            count++
+        }
+        val avg = if (count > 0) sum / count else -8.8f
+        return PhonotacticScore(avgLogProb = avg, minLogProb = minLp, transitionCount = count)
+    }
+
+    /**
+     * Collects up to [maxResults] highest-frequency Tier-1 prefix completions inside [startNode]'s subtree
      * using best-first search ordered by `nodeMaxSubtreeLogProb`.
      */
     fun collectTopCompletions(startNode: Int, maxResults: Int, outWordIds: IntArray): Int {
         if (startNode < 0 || maxResults <= 0) return 0
-        // Tiny bounded max-heap of (nodeId, maxLogProb)
         val heapNodes = IntArray(64)
         val heapScores = FloatArray(64)
         var heapSize = 0
@@ -334,7 +703,6 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
             return top
         }
 
-        // Candidate buffer sorted by logProb
         val candIds = IntArray(maxResults * 3)
         val candScores = FloatArray(maxResults * 3)
         var candCount = 0
@@ -434,7 +802,6 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
         }
 
         val minHits = if (totalTrigrams >= 3) 2 else 1
-        // Rank by (hitCount * 100_000 - wordId) since lower wordId = higher frequency
         val rankedIdx = ArrayList<Int>(uniqueCount)
         for (i in 0 until uniqueCount) {
             if (hitCounts[i] >= minHits) {
@@ -452,9 +819,6 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
         return n
     }
 
-    /**
-     * Looks up conditional bigram log-probability `log P(targetWordId | prevWordId)` or returns [ Float.NaN ] if absent.
-     */
     fun bigramLogProb(prevWordId: Int, targetWordId: Int): Float {
         if (prevWordId < 0 || bigramHeaderCount == 0) return Float.NaN
         val idx = binarySearchInt(bgPrevIdsPos, bigramHeaderCount, prevWordId)
@@ -472,9 +836,6 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
         return Float.NaN
     }
 
-    /**
-     * Populates top bigram continuations after [prevWordId]. Returns number of entries written.
-     */
     fun topBigrams(prevWordId: Int, outWordIds: IntArray, outLogProbs: FloatArray): Int {
         if (prevWordId < 0 || bigramHeaderCount == 0) return 0
         val idx = binarySearchInt(bgPrevIdsPos, bigramHeaderCount, prevWordId)
@@ -491,9 +852,6 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
         return n
     }
 
-    /**
-     * Looks up conditional word-trigram log-probability `log P(targetWordId | prev2WordId, prev1WordId)` or [Float.NaN].
-     */
     fun trigramPhraseLogProb(prev2WordId: Int, prev1WordId: Int, targetWordId: Int): Float {
         if (prev2WordId < 0 || prev1WordId < 0 || trigramPhraseHeaderCount == 0) return Float.NaN
         val key = (prev2WordId.toLong() shl 32) or (prev1WordId.toLong() and 0xFFFFFFFFL)
@@ -512,9 +870,6 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
         return Float.NaN
     }
 
-    /**
-     * Populates top word-trigram continuations after `(prev2WordId, prev1WordId)`.
-     */
     fun topTrigramPhrases(
         prev2WordId: Int,
         prev1WordId: Int,
@@ -569,6 +924,12 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
 
     companion object {
         const val MAGIC_LEX1: Int = 0x3158454C
+        const val MAGIC_DAWG: Int = 0x47574144
+        const val MAGIC_PHON: Int = 0x4E4F4850
+
+        const val EXT_HAS_DAWG: Int = 0x01
+        const val EXT_HAS_PHON: Int = 0x02
+
         const val LANG_EN: Int = 0
         const val LANG_RU: Int = 1
         const val LANG_ET: Int = 2
@@ -578,11 +939,19 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
         const val FLAG_UNAMBIGUOUS_FOLD: Int = 0x04
 
         private const val WORD_CACHE_SIZE: Int = 2048
+        private const val MISSING_PHON_4GRAM_LOG_PROB: Float = -8.8f
 
         fun align4(size: Int): Int = (size + 3) and 3.inv()
 
         fun dequantizeUnigramLogProb(q: Int): Float =
             (max(1, q) / 3000.0f) - 20.0f
+
+        fun dawgTierToLogProb(tier: Int): Float = when (tier) {
+            4 -> -10.35f
+            3 -> -11.20f
+            2 -> -12.05f
+            else -> -12.85f
+        }
 
         fun foldChar(ch: Char, langCode: Int): Char {
             val low = ch.lowercaseChar()

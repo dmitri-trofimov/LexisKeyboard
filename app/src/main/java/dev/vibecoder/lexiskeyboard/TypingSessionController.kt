@@ -310,6 +310,12 @@ class TypingSessionController(
                 ) {
                     // User hit Backspace to undo autocorrect and immediately confirmed their literal word with Space -> learn it!
                     engine.personalDictionary.learnWord(typed, langCode)
+                } else if (finalWord == typed &&
+                    finalWord.length >= 3 &&
+                    !engine.isKnownDictionaryWord(currentLanguage, finalWord)
+                ) {
+                    // Quiet 2nd-use passive auto-learning for novel OOV words
+                    engine.personalDictionary.observeUnconfirmedOovWord(finalWord, langCode)
                 }
                 if (recentWords.isNotEmpty()) {
                     engine.personalDictionary.recordBigram(recentWords.last(), finalWord, langCode)
@@ -772,8 +778,16 @@ class TypingSessionController(
             editor.commitText(combined)
             editor.endBatchEdit()
 
-            if (isPersonalizedLearningAllowed && engine != null && recentWords.isNotEmpty()) {
-                engine.personalDictionary.recordBigram(recentWords.last(), finalWord, langCode)
+            if (isPersonalizedLearningAllowed && engine != null) {
+                if (finalWord == typed &&
+                    finalWord.length >= 3 &&
+                    !engine.isKnownDictionaryWord(currentLanguage, finalWord)
+                ) {
+                    engine.personalDictionary.observeUnconfirmedOovWord(finalWord, langCode)
+                }
+                if (recentWords.isNotEmpty()) {
+                    engine.personalDictionary.recordBigram(recentWords.last(), finalWord, langCode)
+                }
             }
 
             undoAutocorrect = if (finalWord != typed) {

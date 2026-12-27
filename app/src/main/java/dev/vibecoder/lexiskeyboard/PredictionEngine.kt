@@ -91,26 +91,39 @@ class PredictionEngine(
             val lm = ruMiniLm
             val st = ruLmState
             if (lex != null && lm != null && st != null) {
-                val ids = IntArray(tail.size) { idx -> lex.findWordId(tail[idx]) }
-                lm.setContextWords(st, ids, ids.size, computeTopPredictions = computeNextWordTop)
+                lm.setContextSurfaceWords(st, tail, lex, computeTopPredictions = computeNextWordTop)
             }
         } else {
             val enLex = enLexicon
             val enLm = enMiniLm
             val enSt = enLmState
             if (enLex != null && enLm != null && enSt != null) {
-                val ids = IntArray(tail.size) { idx -> enLex.findWordId(tail[idx]) }
-                enLm.setContextWords(enSt, ids, ids.size, computeTopPredictions = computeNextWordTop)
+                enLm.setContextSurfaceWords(enSt, tail, enLex, computeTopPredictions = computeNextWordTop)
             }
             val etLex = etLexicon
             val etLm = etMiniLm
             val etSt = etLmState
             if (etLex != null && etLm != null && etSt != null) {
-                val ids = IntArray(tail.size) { idx -> etLex.findWordId(tail[idx]) }
-                etLm.setContextWords(etSt, ids, ids.size, computeTopPredictions = computeNextWordTop)
+                etLm.setContextSurfaceWords(etSt, tail, etLex, computeTopPredictions = computeNextWordTop)
             }
         }
         return tail
+    }
+
+    /**
+     * Checks whether [word] is already known across Tier-1 lexicon, Tier-2 Morphological DAWG,
+     * or productive compound morphology for [language].
+     */
+    fun isKnownDictionaryWord(language: Language, word: String): Boolean {
+        if (word.length < 2) return false
+        return if (language == Language.RU) {
+            val lex = ruLexicon ?: return false
+            lex.hasExactSurfaceWord(word) || isValidProductiveRussianCompound(word)
+        } else {
+            val enKnown = enLexicon?.hasExactSurfaceWord(word) == true
+            val etKnown = etLexicon?.hasExactSurfaceWord(word) == true || isValidProductiveEstonianCompound(word)
+            enKnown || etKnown
+        }
     }
 
     /**
@@ -331,6 +344,14 @@ class PredictionEngine(
         val exactEtId = if (language == Language.EN) etLexicon?.findExactSurfaceWordId(typedWord) ?: -1 else -1
         val exactRuId = if (language == Language.RU) ruLexicon?.findExactSurfaceWordId(typedWord) ?: -1 else -1
 
+        val enDawgTier = if (language == Language.EN) enLexicon?.findExactSurfaceInDawg(typedWord) ?: 0 else 0
+        val etDawgTier = if (language == Language.EN) etLexicon?.findExactSurfaceInDawg(typedWord) ?: 0 else 0
+        val ruDawgTier = if (language == Language.RU) ruLexicon?.findExactSurfaceInDawg(typedWord) ?: 0 else 0
+
+        val hasExactEn = exactEnId >= 0 || enDawgTier > 0
+        val hasExactEt = exactEtId >= 0 || etDawgTier > 0 || (language == Language.EN && isValidProductiveEstonianCompound(typedWord))
+        val hasExactRu = exactRuId >= 0 || ruDawgTier > 0 || (language == Language.RU && isValidProductiveRussianCompound(typedWord))
+
         val etContext = if (language == Language.EN) detectEstonianContextScore(recentWords) else 0f
 
         val top = ranked[0]
@@ -355,13 +376,13 @@ class PredictionEngine(
             }
             if (typedWord.length < 2) return@run false
 
-            // 2. Unambiguous diacritic / apostrophe / 'ё' restoration (0 letter edits, e.g. aitah -> aitäh, oismae -> Õismäe, еще -> ещё, dont -> don't)
+            // 2. Unambiguous diacritic / apostrophe / 'ё' restoration (0 letter edits, e.g. aitah -> aitäh, oismae -> Õismäe, еще -> ещё, самолетом -> самолётом, dont -> don't)
             if (top.isExactFoldMatch && top.editOps == 0 && !top.isPrefixCompletion) {
                 if (language == Language.RU) {
                     if (!restoreRussianYoEnabled && top.display.lowercase().replace('ё', 'е') == typedWord.lowercase()) {
                         return@run false
                     }
-                    if (exactRuId >= 0) {
+                    if (hasExactRu) {
                         // Typed form itself exists (e.g. 'все' vs 'всё') -> only auto-switch on overwhelming LM margin
                         val typedCand = ranked.firstOrNull { it.display.equals(typedWord, ignoreCase = true) }
                         return@run typedCand != null && (top.score - typedCand.score) >= 3.4f
@@ -378,19 +399,19 @@ class PredictionEngine(
                         return@run enCand == null || (top.score - enCand.score) >= 1.6f
                     }
                     // Intra-Estonian ambiguity ('oli' vs 'õli')
-                    if (exactEtId >= 0 && top.langCode == BinaryLexicon.LANG_ET && !top.isUnambiguousFold) {
+                    if (hasExactEt && top.langCode == BinaryLexicon.LANG_ET && !top.isUnambiguousFold) {
                         val plainCand = ranked.firstOrNull { it.display.equals(typedWord, ignoreCase = true) }
                         return@run plainCand != null && (top.score - plainCand.score) >= 3.4f
                     }
-                    return@run top.isUnambiguousFold || (exactEnId < 0 && exactEtId < 0)
+                    return@run top.isUnambiguousFold || (!hasExactEn && !hasExactEt)
                 }
             }
 
-        // 3. Typo correction (editOps >= 1): only when typed word is NOT already a valid word or valid common prefix!
+            // 3. Typo correction (editOps >= 1): only when typed word is NOT already a valid word or valid common prefix!
             if (typedWord.length < 3) return@run false
             val typedIsValidWord = when (language) {
-                Language.RU -> exactRuId >= 0
-                Language.EN -> exactEnId >= 0 || (etContext >= 0.5f && exactEtId >= 0)
+                Language.RU -> hasExactRu
+                Language.EN -> hasExactEn || (etContext >= 0.45f && hasExactEt) || exactEtId >= 0 || etDawgTier >= 3
             }
             if (typedIsValidWord) {
                 // Only override a valid word if context + touch margin is overwhelming (e.g. 'вава' -> 'баба' after 'дед да')
@@ -399,7 +420,7 @@ class PredictionEngine(
                 return@run !top.isPrefixCompletion && top.editOps == 1 && margin >= 3.8f
             }
 
-            // Never truncate/corrupt a valid unfinished exact prefix (e.g. "keyb" of "keyboard") into a fuzzy neighbor ("key")!
+            // Never truncate/corrupt a valid unfinished exact prefix (e.g. "keyb" of "keyboard", "гидронас" of "гидронасос") into a fuzzy neighbor!
             val bestExactCompletion = ranked.firstOrNull { it.editOps == 0 && it.isPrefixCompletion }
             if (bestExactCompletion != null) {
                 if (top.display.length <= typedWord.length || (top.score - bestExactCompletion.score) < 2.4f) {
@@ -407,10 +428,15 @@ class PredictionEngine(
                 }
             }
 
-            // Do not auto-expand a short valid prefix into a much longer word on Space ('клав' + Space should stay 'клав' unless it's a typo of a same-length word!)
+            // Do not auto-expand a short valid prefix into a much longer word on Space ('клав' + Space should stay 'клав')
             if (top.isPrefixCompletion && top.editOps == 0) return@run false
             val lenDiff = abs(top.display.length - typedWord.length)
             if (lenDiff > 2) return@run false
+
+            // Spatial + Phonotactic OOV Guard: protect deliberately center-tapped natural unknown words from mangling
+            if (isProtectedByOovGuard(language, typedWord, taps, top)) {
+                return@run false
+            }
 
             val confidenceMargin = top.score - secondScore
             top.editCost <= 3.6f && top.score >= -11.8f && (confidenceMargin >= 0.45f || top.score >= -7.8f)
@@ -585,11 +611,11 @@ class PredictionEngine(
         val prev1Id = recentWords.lastOrNull()?.let { lex.findWordId(it) } ?: -1
         val prev2Id = if (recentWords.size >= 2) lex.findWordId(recentWords[recentWords.size - 2]) else -1
 
-        fun contextScoreFor(wid: Int): Float {
+        fun contextScoreFor(wid: Int, disp: String): Float {
             val unigram = lex.wordLogProb(wid)
             var best = unigram
             if (lm != null && lmState != null && recentWords.isNotEmpty()) {
-                val neural = lm.scoreWord(lmState, wid)
+                val neural = lm.scoreWordOrSubwords(lmState, wid, disp)
                 best = 0.45f * unigram + 0.55f * neural + 0.65f
             }
             if (prev2Id >= 0 && prev1Id >= 0) {
@@ -621,8 +647,6 @@ class PredictionEngine(
             val isCompletion = tailChars > 0
             val isExactFold = editOps == 0 && !isCompletion
 
-            // Strictly monotonic completion tail penalty (tailChars == 0 always beats tailChars > 0),
-            // paired with a zero-edit coherence bonus so exact prefixes ("keyb" -> "keyboard") beat 1-edit truncations ("key")
             val zeroEditBonus = when {
                 editOps != 0 -> 0f
                 L >= 4 -> 2.65f
@@ -637,7 +661,6 @@ class PredictionEngine(
                 0.38f + min(8, tailChars) * 0.22f
             }
 
-            // Slight bonus if user explicitly typed a diacritic / 'ё' / apostrophe that matches `disp`
             var surfaceBonus = 0f
             if (lex.hasFoldedChars(wid)) {
                 if (disp.equals(typedWord, ignoreCase = true)) {
@@ -649,7 +672,7 @@ class PredictionEngine(
                 }
             }
 
-            val totalScore = contextScoreFor(wid) - editCost - tailPenalty + zeroEditBonus + surfaceBonus
+            val totalScore = contextScoreFor(wid, disp) - editCost - tailPenalty + zeroEditBonus + surfaceBonus
             val prev = evaluatedIds[wid]
             if (prev == null || totalScore > prev.score) {
                 evaluatedIds[wid] = ScoredWord(
@@ -750,6 +773,234 @@ class PredictionEngine(
         }
 
         out.addAll(evaluatedIds.values)
+
+        // 4. Tier-2 Minimal Morphological Surface DAWG (millions of inflected, compound, and colloquial forms!)
+        val seenLower = HashSet<String>(evaluatedIds.size + 16)
+        for (sw in evaluatedIds.values) {
+            seenLower.add(sw.display.lowercase())
+        }
+
+        val zeroEditBonus = when {
+            L >= 4 -> 2.65f
+            L == 3 -> 1.15f
+            else -> 0f
+        }
+
+        val tier2BaseFloor = if (lex.wordCount > 0) {
+            min(-13.6f, lex.wordLogProb(lex.wordCount - 1))
+        } else {
+            -14.5f
+        }
+
+        fun dawgUnigramFor(tier: Int): Float = when (tier) {
+            4 -> tier2BaseFloor - 0.15f
+            3 -> tier2BaseFloor - 0.60f
+            2 -> tier2BaseFloor - 1.10f
+            else -> tier2BaseFloor - 1.65f
+        }
+
+        fun scoreExtendedSurface(
+            surface: String,
+            tier: Int,
+            tailChars: Int,
+            isProper: Boolean,
+            isUnambigFold: Boolean,
+            extraBias: Float = 0f,
+        ): ScoredWord {
+            val baseUnigram = dawgUnigramFor(tier)
+            val ctxScore = if (lm != null && lmState != null && recentWords.isNotEmpty()) {
+                val neural = lm.scoreWordOrSubwords(lmState, -1, surface)
+                (0.45f * baseUnigram + 0.55f * neural + 0.65f) + langBias + extraBias
+            } else {
+                baseUnigram + langBias + extraBias
+            }
+            val tailPenalty = if (tailChars == 0) 0f else (0.22f + min(6, tailChars) * 0.12f)
+            val hasFoldDiff = tailChars == 0 && !surface.equals(typedWord, ignoreCase = true)
+            var surfaceBonus = 0f
+            if (surface.equals(typedWord, ignoreCase = true) && surface.any { it.lowercaseChar() in "ёäöõüšž'" }) {
+                surfaceBonus += 0.95f
+            } else if (hasFoldDiff) {
+                if (!restoreFoldEnabled && lex.langCode == BinaryLexicon.LANG_RU && 'ё' in surface) {
+                    surfaceBonus -= 0.15f
+                } else if (isUnambigFold) {
+                    surfaceBonus += 0.35f
+                }
+            }
+            return ScoredWord(
+                display = surface,
+                score = ctxScore - tailPenalty + zeroEditBonus + surfaceBonus,
+                editCost = 0f,
+                editOps = 0,
+                isPrefixCompletion = tailChars > 0,
+                isExactFoldMatch = tailChars == 0,
+                isUnambiguousFold = isUnambigFold,
+                isProperNoun = isProper,
+                langCode = lex.langCode,
+            )
+        }
+
+        if (lex.hasMorphDawg && typedWord.length >= 2) {
+            val dawgCands = lex.queryDawgFoldedAndCompletions(typedWord, maxCompletions = 10)
+            val fullDawgMatches = dawgCands.count { it.tailChars == 0 }
+            val plainExactExists = lex.hasExactSurfaceWord(typedWord)
+            for (dc in dawgCands) {
+                val lowDisp = dc.surface.lowercase()
+                if (!seenLower.add(lowDisp)) continue
+                val hasFoldDiff = dc.tailChars == 0 && !dc.surface.equals(typedWord, ignoreCase = true)
+                val isUnambig = hasFoldDiff && !plainExactExists && fullDawgMatches == 1
+                out.add(
+                    scoreExtendedSurface(
+                        surface = dc.surface,
+                        tier = dc.tier,
+                        tailChars = dc.tailChars,
+                        isProper = dc.isProperNoun,
+                        isUnambigFold = isUnambig,
+                    ),
+                )
+            }
+        }
+
+        // 5. Productive Russian compound completion & 'ё' restoration ('гидро-'/'нейро-'/'крипто-' + known stem)
+        if (lex.langCode == BinaryLexicon.LANG_RU && typedWord.length >= 6) {
+            val lowTyped = typedWord.lowercase()
+            for (pref in RU_PRODUCTIVE_PREFIXES) {
+                if (lowTyped.startsWith(pref) && lowTyped.length - pref.length >= 3) {
+                    val rem = lowTyped.substring(pref.length)
+                    val remPlainExists = lex.hasExactSurfaceWord(rem)
+                    if (lex.hasMorphDawg) {
+                        val remCands = lex.queryDawgFoldedAndCompletions(rem, maxCompletions = 4)
+                        val fullRemCount = remCands.count { it.tailChars == 0 }
+                        for (rc in remCands) {
+                            if (rc.isProperNoun || rc.surface.length < 4 || rc.tier < 2) continue
+                            val compound = pref + rc.surface
+                            if (!seenLower.add(compound.lowercase())) continue
+                            val hasFoldDiff = rc.tailChars == 0 && !compound.equals(typedWord, ignoreCase = true)
+                            val isUnambig = hasFoldDiff && !remPlainExists && fullRemCount == 1
+                            out.add(
+                                scoreExtendedSurface(
+                                    surface = compound,
+                                    tier = min(4, rc.tier),
+                                    tailChars = rc.tailChars,
+                                    isProper = false,
+                                    isUnambigFold = isUnambig,
+                                    extraBias = -0.35f,
+                                ),
+                            )
+                        }
+                    } else {
+                        val remSyms = lex.normalizeToSymbols(rem)
+                        var rNode = 0
+                        for (s in remSyms) {
+                            rNode = lex.findChild(rNode, s)
+                            if (rNode < 0) break
+                        }
+                        if (rNode >= 0) {
+                            val compBuf = IntArray(4)
+                            val nComp = lex.collectTopCompletions(rNode, 4, compBuf)
+                            for (cIdx in 0 until nComp) {
+                                val remWord = lex.word(compBuf[cIdx])
+                                if (remWord.length < 3 || remWord[0].isUpperCase()) continue
+                                val compound = pref + remWord
+                                if (!seenLower.add(compound.lowercase())) continue
+                                val tailLen = (remWord.length - rem.length).coerceAtLeast(0)
+                                val hasFoldDiff = tailLen == 0 && !compound.equals(typedWord, ignoreCase = true)
+                                val isUnambig = hasFoldDiff && !remPlainExists && lex.isUnambiguousFold(compBuf[cIdx])
+                                out.add(
+                                    scoreExtendedSurface(
+                                        surface = compound,
+                                        tier = 3,
+                                        tailChars = tailLen,
+                                        isProper = false,
+                                        isUnambigFold = isUnambig,
+                                        extraBias = -0.35f,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    private fun isValidProductiveRussianCompound(word: String): Boolean {
+        val lex = ruLexicon ?: return false
+        if (word.length < 6) return false
+        val low = word.lowercase()
+        for (pref in RU_PRODUCTIVE_PREFIXES) {
+            if (low.startsWith(pref)) {
+                val rem = low.substring(pref.length)
+                if (rem.length >= 3) {
+                    val t1 = lex.findExactSurfaceWordId(rem)
+                    if (t1 >= 0 && !lex.isProperNoun(t1)) return true
+                    if (lex.findExactSurfaceInDawg(rem) >= 2) return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun isValidProductiveEstonianCompound(word: String): Boolean {
+        val lex = etLexicon ?: return false
+        if (word.length < 8 || word.length > 34) return false
+        val low = word.lowercase()
+        for (split in 4..(low.length - 4)) {
+            val left = low.substring(0, split)
+            val right = low.substring(split)
+            val leftOk = lex.findExactSurfaceWordId(left) >= 0 || lex.findExactSurfaceInDawg(left) >= 2
+            if (!leftOk) continue
+            val rightOk = lex.findExactSurfaceWordId(right) >= 0 || lex.findExactSurfaceInDawg(right) >= 2
+            if (rightOk) return true
+        }
+        return false
+    }
+
+    /**
+     * Spatial + Phonotactic OOV Guard: suppresses forced Space autocorrection when the user
+     * deliberately hit close to every key center and the word obeys the language's character 4-gram
+     * phonotactics (e.g., personal surnames, brands, fresh slang), without blocking genuine neighbor
+     * fat-finger slips or two-thumb adjacent transpositions.
+     */
+    private fun isProtectedByOovGuard(
+        language: Language,
+        typedWord: String,
+        taps: List<SpatialTouchModel.TapSample>,
+        topCandidate: ScoredWord,
+    ): Boolean {
+        if (typedWord.length < 5 || topCandidate.editOps < 1) return false
+        if (topCandidate.editOps == 1 && isSingleAdjacentTransposition(typedWord, topCandidate.display)) {
+            return false
+        }
+
+        val spatial = spatialModelFor(language)
+        var realTaps = 0
+        var distSum = 0f
+        var maxDist = 0f
+        for (tap in taps) {
+            val d = spatial.tapCenterDistance(tap)
+            if (d >= 0f) {
+                realTaps++
+                distSum += d
+                if (d > maxDist) maxDist = d
+            }
+        }
+        val minRequiredCoords = max(4, (typedWord.length * 3) / 4)
+        if (realTaps < minRequiredCoords) return false
+        val avgDist = distSum / realTaps
+        if (avgDist > 0.34f || maxDist > 0.48f) return false
+
+        fun isPhonotacticallyNatural(lex: BinaryLexicon?): Boolean {
+            if (lex == null || !lex.hasPhonotactics) return false
+            val p = lex.evaluatePhonotactics(typedWord)
+            return p.transitionCount >= 4 && p.avgLogProb >= -3.25f && p.minLogProb >= -5.75f
+        }
+
+        return if (language == Language.RU) {
+            isPhonotacticallyNatural(ruLexicon)
+        } else {
+            isPhonotacticallyNatural(enLexicon) || isPhonotacticallyNatural(etLexicon)
+        }
     }
 
     private fun fuzzyWalkTrie(
@@ -978,6 +1229,35 @@ class PredictionEngine(
         private const val DELETION_COST = 1.95f
         private const val TRANSPOSITION_COST = 1.05f
 
+        val RU_PRODUCTIVE_PREFIXES = arrayOf(
+            "гидро", "электро", "авто", "авиа", "нейро", "видео", "аудио",
+            "микро", "макро", "мега", "супер", "гипер", "анти", "псевдо",
+            "полу", "само", "мульти", "кибер", "крипто", "био", "гео",
+            "термо", "фото", "радио", "теле", "мото", "вело", "аэро",
+            "агро", "эко", "нано", "техно", "инфо", "стерео", "моно",
+            "поли", "ультра", "экстра", "интер", "транс", "контр", "сверх",
+            "внутри", "много", "мало", "высоко", "низко", "обще", "взаимо",
+        )
+
+        private fun isSingleAdjacentTransposition(a: String, b: String): Boolean {
+            if (a.length != b.length || a.length < 2) return false
+            val la = a.lowercase()
+            val lb = b.lowercase()
+            var diffIdx = -1
+            var i = 0
+            while (i < la.length) {
+                if (la[i] != lb[i]) {
+                    if (diffIdx >= 0 || i + 1 >= la.length) return false
+                    if (la[i] != lb[i + 1] || la[i + 1] != lb[i]) return false
+                    diffIdx = i
+                    i += 2
+                } else {
+                    i++
+                }
+            }
+            return diffIdx >= 0
+        }
+
         /**
          * Orders 1–3 candidates in Yandex Keyboard's center-out layout:
          * - 1 candidate:  `[ 1st ]`, `centerIndex = 0`
@@ -1036,6 +1316,9 @@ class PredictionEngine(
             if (s.isEmpty() || s[0].isUpperCase()) return s
             return s[0].uppercaseChar() + s.substring(1)
         }
+
+        private fun BinaryLexicon.hasExactSurfaceWord(surface: String): Boolean =
+            findExactSurfaceWordId(surface) >= 0 || findExactSurfaceInDawg(surface) > 0
 
         private fun BinaryLexicon.findExactSurfaceWordId(surface: String): Int {
             val syms = normalizeToSymbols(surface)

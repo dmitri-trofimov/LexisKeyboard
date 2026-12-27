@@ -279,4 +279,159 @@ class PredictionEngineTest {
             vse.slots.any { it.text == "всё" },
         )
     }
+
+    @Test
+    fun extendedMorphologyColloquialSlangAndTechnicalWordsCompleteAndNeverCorrupt() {
+        val engine = newEngine()
+
+        // Prefix completions for previously missing words ('гидронасос', 'кукарекать', 'шпилить')
+        val prefixExpectations = listOf(
+            "гидронас" to "гидронасос",
+            "кукарек" to "кукарекать",
+            "шпили" to "шпилить",
+        )
+        for ((prefix, expected) in prefixExpectations) {
+            val eval = engine.evaluateComposing(
+                language = Language.RU,
+                typedWord = prefix,
+                taps = tapsFor(engine, Language.RU, prefix),
+                recentWords = emptyList(),
+                autoCorrectEnabled = true,
+                restoreRussianYoEnabled = true,
+            )
+            val slotTexts = eval.slots.map { it.text }
+            assertNull("Valid prefix '$prefix' must not force Space replacement", eval.autoCommitCandidate)
+            assertTrue(
+                "Expected '$expected' among completions for '$prefix', got $slotTexts",
+                slotTexts.any { it.equals(expected, ignoreCase = true) },
+            )
+        }
+
+        // Full words & inflected forms across Zaliznyak + Wiktionary/colloquial must be recognized and untouched
+        val validForms = listOf(
+            "гидронасос",
+            "гидронасосом",
+            "гидронасосами",
+            "кукарекать",
+            "кукарекаешь",
+            "кукарекали",
+            "шпилить",
+            "шпилишь",
+            "шпилят",
+            "нейросеть",
+            "электросамокат",
+            "душнить",
+            "кринж",
+        )
+        for (word in validForms) {
+            assertTrue("Expected '$word' to be known in RU dictionary", engine.isKnownDictionaryWord(Language.RU, word))
+            val eval = engine.evaluateComposing(
+                language = Language.RU,
+                typedWord = word,
+                taps = tapsFor(engine, Language.RU, word),
+                recentWords = emptyList(),
+                autoCorrectEnabled = true,
+                restoreRussianYoEnabled = true,
+            )
+            assertNull(
+                "Valid word '$word' must never be overwritten on Space (got ${eval.autoCommitCandidate})",
+                eval.autoCommitCandidate,
+            )
+        }
+    }
+
+    @Test
+    fun productiveCompoundsAndSubwordContextualInflectionRankingWork() {
+        val engine = newEngine()
+
+        // Novel productive Russian compound ('нейро-' + 'клавиатура') completes & validates on the fly
+        val novelPrefix = "нейроклавиату"
+        val compEval = engine.evaluateComposing(
+            language = Language.RU,
+            typedWord = novelPrefix,
+            taps = tapsFor(engine, Language.RU, novelPrefix),
+            recentWords = emptyList(),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+        )
+        assertTrue(
+            "Expected synthesized compound 'нейроклавиатура' for '$novelPrefix', got ${compEval.slots.map { it.text }}",
+            compEval.slots.any { it.text.equals("нейроклавиатура", ignoreCase = true) },
+        )
+        assertTrue(engine.isKnownDictionaryWord(Language.RU, "нейроклавиатура"))
+
+        // Subword INT8 Mini-LM ranks instrumental '-ом' after 'нужно управлять' and 2nd-person '-ишь' after 'ты во что'
+        val instrEval = engine.evaluateComposing(
+            language = Language.RU,
+            typedWord = "гидронасос",
+            taps = tapsFor(engine, Language.RU, "гидронасос"),
+            recentWords = listOf("нужно", "управлять"),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+        )
+        assertTrue(
+            "Expected instrumental 'гидронасосом' offered after 'нужно управлять гидронасос', got ${instrEval.slots.map { it.text }}",
+            instrEval.slots.any { it.text == "гидронасосом" },
+        )
+
+        val secondPersonEval = engine.evaluateComposing(
+            language = Language.RU,
+            typedWord = "шпил",
+            taps = tapsFor(engine, Language.RU, "шпил"),
+            recentWords = listOf("ты", "во", "что"),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+        )
+        assertTrue(
+            "Expected 2nd-person 'шпилишь' offered after 'ты во что шпил', got ${secondPersonEval.slots.map { it.text }}",
+            secondPersonEval.slots.any { it.text == "шпилишь" },
+        )
+
+        // Productive 2-stem Estonian compound ('sünnipäeva' + 'tort') is recognized as valid
+        assertTrue(engine.isKnownDictionaryWord(Language.EN, "sünnipäevatort"))
+    }
+
+    @Test
+    fun spatialPhonotacticOovGuardProtectsCenterTappedNeologismsWhileAllowingTranspositions() {
+        val engine = newEngine()
+        val rows = Layouts.buildRows(Language.RU, KeyboardPage.LETTERS, ShiftState.LOWER)
+        val placed = LayoutEngine.computeKeys(rows, SpatialTouchModel.REF_WIDTH, density = 1f)
+            .filter { it.spec.style == KeyStyle.CHARACTER && it.spec.label.length == 1 }
+            .associateBy { it.spec.label[0].lowercaseChar() }
+
+        fun exactCenterTaps(word: String): List<SpatialTouchModel.TapSample> =
+            word.map { ch ->
+                val pk = placed.getValue(ch.lowercaseChar())
+                SpatialTouchModel.TapSample(ch, ch.isUpperCase(), pk.drawRect.centerX, pk.drawRect.centerY)
+            }
+
+        // Deliberate center-tapped natural Russian-sounding neologism/surname 1 edit away from a real word
+        // ('трафимов' / 'варенков' / 'солитон' — use coined 'молитон' near 'полигон'/'молитва' or 'крамиров')
+        val coinedOov = "крамиров"
+        if (!engine.isKnownDictionaryWord(Language.RU, coinedOov)) {
+            val guardedEval = engine.evaluateComposing(
+                language = Language.RU,
+                typedWord = coinedOov,
+                taps = exactCenterTaps(coinedOov),
+                recentWords = emptyList(),
+                autoCorrectEnabled = true,
+                restoreRussianYoEnabled = true,
+            )
+            assertNull(
+                "Deliberately center-tapped phonotactically valid OOV '$coinedOov' must not force Space replacement",
+                guardedEval.autoCommitCandidate,
+            )
+        }
+
+        // Fast two-thumb adjacent transposition ('привте' -> 'привет') must STILL auto-correct even with center taps
+        val transEval = engine.evaluateComposing(
+            language = Language.RU,
+            typedWord = "привте",
+            taps = exactCenterTaps("привте"),
+            recentWords = emptyList(),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+        )
+        assertEquals("привет", transEval.autoCommitCandidate?.text)
+    }
 }

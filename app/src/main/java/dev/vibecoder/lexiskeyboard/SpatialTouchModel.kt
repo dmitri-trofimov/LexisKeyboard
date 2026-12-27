@@ -124,6 +124,20 @@ class SpatialTouchModel(
         return costs
     }
 
+    /**
+     * Returns distance from actual touch `(normX, normY)` to the tapped key's own center in
+     * key-width units (`0f` = exact center, `~0.5f` = key border), or `-1f` when touch coordinates
+     * were not provided.
+     */
+    fun tapCenterDistance(tap: TapSample): Float {
+        if (tap.normX < 0f || tap.normY < 0f) return -1f
+        val base = tap.typedChar.lowercaseChar()
+        val kc = byChar[base] ?: byChar[if (base == 'ё') 'е' else base] ?: return -1f
+        val dx = (tap.normX - kc.centerX) / avgKeyWidth
+        val dy = (tap.normY - kc.centerY) / (kc.height * 0.92f)
+        return hypot(dx, dy)
+    }
+
     companion object {
         const val REF_WIDTH: Float = 411.4f
         const val MAX_SUBSTITUTION_COST: Float = 3.9f
