@@ -5,12 +5,14 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.text.TextPaint
-import android.text.TextUtils
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -63,7 +65,6 @@ class KeyboardView(
         SUGGESTION_2,
         QUICK_PASTE,
         CLIPBOARD_HISTORY,
-        MIC,
     }
 
     private enum class VoiceTarget {
@@ -109,14 +110,24 @@ class KeyboardView(
 
     private var inTopBarGesture: Boolean = false
     private var activeTopBarTarget: TopBarTarget? = null
-    private val topBarSettingsRect = RectF()
+    private val topBarLeftActionRect = RectF()
     private val topBarPasteRect = RectF()
+    private val topBarPasteHitRect = RectF()
     private val topBarClipboardRect = RectF()
-    private val topBarMicRect = RectF()
-    private val topBarSuggestionRects = Array(3) { RectF() }
     private var topBarSuggestionCount: Int = 0
     private var topBarPasteVisible: Boolean = false
     private var topBarPasteIconOnly: Boolean = false
+    private var currentTopBarLayout: LayoutEngine.TopBarLayoutResult? = null
+    private var currentGlobeActions: List<GlobeAction> = listOf(GlobeAction.SETTINGS)
+    private var aiLatchedHiddenForWord: Boolean = false
+    private var historyLatchedHiddenForWord: Boolean = false
+    private var suggestionScrollX: Float = 0f
+    private var isScrollingSuggestions: Boolean = false
+    private var canScrollSuggestionGesture: Boolean = false
+    private var suggestionTouchDownX: Float = 0f
+    private var suggestionLastMoveX: Float = 0f
+    private var lastSuggestionKey: String = ""
+    private var lastStripWidthForScrollPx: Int = 0
     private var aiPulseRadians: Float = 0f
 
     private var inClipboardPanelGesture: Boolean = false
@@ -180,6 +191,20 @@ class KeyboardView(
     }
     private val drawRectF = RectF()
     private val iconPath = Path()
+    private val edgeFadeMatrix = Matrix()
+    private val edgeFadeShader = LinearGradient(
+        0f,
+        0f,
+        1f,
+        0f,
+        Theme.BG_COLOR,
+        Theme.BG_COLOR and 0x00FFFFFF,
+        Shader.TileMode.CLAMP,
+    )
+    private val edgeFadePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        shader = edgeFadeShader
+    }
 
     private val pulseAnimator = ValueAnimator.ofFloat(0f, (Math.PI * 2.0).toFloat()).apply {
         duration = 1_800L
@@ -216,13 +241,18 @@ class KeyboardView(
         listener.onStartVoiceInput()
     }
 
-    private val globeSettingsLongPressRunnable = Runnable {
+    private val globePopupLongPressRunnable = Runnable {
         val key = activeKey ?: return@Runnable
         if (key.spec.action != KeyAction.ToggleLanguage) return@Runnable
-        activeActionConsumedOnDown = true
+        val actions = currentGlobeActions.ifEmpty { listOf(GlobeAction.SETTINGS) }
+        val popup = PopupSpec.ofAlternates(actions.map { it.popupToken })
+        inLongPressPicker = true
+        pickerOriginX = lastTouchX
+        pickerOriginY = lastTouchY
+        pickerUnlockedMove = false
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        resetTouchState()
-        listener.onOpenSettings()
+        popupOverlay.showPicker(this, key.drawRect, popup)
+        invalidate()
     }
 
     private val aiPulseAnimator = ValueAnimator.ofFloat(0f, (Math.PI * 2.0).toFloat()).apply {
@@ -300,6 +330,8 @@ class KeyboardView(
         activeVoiceTarget = null
         inTopBarGesture = false
         activeTopBarTarget = null
+        isScrollingSuggestions = false
+        canScrollSuggestionGesture = false
         inClipboardPanelGesture = false
         activeClipboardTarget = null
         activeClipboardCardIndex = -1
@@ -450,69 +482,126 @@ class KeyboardView(
         val slotW = Theme.TOP_BAR_SLOT_WIDTH_DP * d
         val sidePad = 2f * d
 
-        topBarSettingsRect.set(0f, 0f, sidePad + slotW, barH)
-
-        if (state.isVoiceInputAvailable) {
-            topBarMicRect.set(w - sidePad - slotW, 0f, w, barH)
-            topBarClipboardRect.set(topBarMicRect.left - slotW, 0f, topBarMicRect.left, barH)
-        } else {
-            topBarMicRect.setEmpty()
-            topBarClipboardRect.set(w - sidePad - slotW, 0f, w, barH)
+        if (!state.hasActiveComposingWord) {
+            aiLatchedHiddenForWord = false
+            historyLatchedHiddenForWord = false
         }
-
-        val centerStrip = LayoutEngine.computeTopBarCenterStrip(w, d, state.isVoiceInputAvailable)
-        val stripLeft = centerStrip.left
-        val stripRight = centerStrip.right
-        val availW = centerStrip.width.coerceAtLeast(0f)
 
         val showWordSuggestions = state.isShowingWordSuggestions(inlineAutofillController.hasSuggestions)
-        if (showWordSuggestions && availW > 12f * d) {
-            topBarPasteVisible = false
-            topBarPasteRect.setEmpty()
-            topBarPasteIconOnly = false
+        val eval = state.suggestionEvaluation
+        val slotCount = if (showWordSuggestions) eval.slots.size.coerceIn(0, 3) else 0
 
-            val count = state.suggestionEvaluation.slots.size.coerceIn(0, 3)
-            topBarSuggestionCount = count
-            for (r in topBarSuggestionRects) r.setEmpty()
-            when (count) {
-                1 -> {
-                    topBarSuggestionRects[0].set(stripLeft, 0f, stripRight, barH)
+        val widthsMax: FloatArray
+        val widthsMin: FloatArray
+        if (slotCount > 0) {
+            widthsMax = FloatArray(slotCount)
+            widthsMin = FloatArray(slotCount)
+            for (i in 0 until slotCount) {
+                val cand = eval.slots[i]
+                val isPrimary = i == eval.centerIndex && !cand.isLiteralKeep
+                suggestionTextPaint.typeface = if (cand.isAutoCorrect || isPrimary) {
+                    typefaceMedium
+                } else {
+                    Typeface.SANS_SERIF
                 }
-                2 -> {
-                    val split = if (state.suggestionEvaluation.centerIndex == 1) 0.46f else 0.50f
-                    val mid = stripLeft + availW * split
-                    topBarSuggestionRects[0].set(stripLeft, 0f, mid, barH)
-                    topBarSuggestionRects[1].set(mid, 0f, stripRight, barH)
-                }
-                3 -> {
-                    val w0 = availW * 0.32f
-                    val w1 = availW * 0.36f
-                    val x1 = stripLeft + w0
-                    val x2 = x1 + w1
-                    topBarSuggestionRects[0].set(stripLeft, 0f, x1, barH)
-                    topBarSuggestionRects[1].set(x1, 0f, x2, barH)
-                    topBarSuggestionRects[2].set(x2, 0f, stripRight, barH)
+                suggestionTextPaint.textSize = Theme.TEXT_SUGGESTION_DP * d
+                widthsMax[i] = suggestionTextPaint.measureText(cand.text)
+                suggestionTextPaint.textSize = Theme.TEXT_SUGGESTION_MIN_DP * d
+                widthsMin[i] = suggestionTextPaint.measureText(cand.text)
+            }
+        } else {
+            widthsMax = EMPTY_FLOAT_ARRAY
+            widthsMin = EMPTY_FLOAT_ARRAY
+        }
+
+        val inlineVisible = inlineAutofillController.isStripVisible(
+            voicePanelVisible = state.voiceUiState.visible,
+            clipboardPanelVisible = state.clipboardPanelVisible,
+            wordSuggestionsVisible = slotCount > 0,
+        )
+        val quickPasteAvail = !state.clipboardPanelVisible && clipboardController.isQuickPasteVisible()
+
+        val resolved = LayoutEngine.resolveTopBarLayout(
+            totalWidthPx = w,
+            density = d,
+            wordSuggestionsVisible = slotCount > 0,
+            inlineAutofillVisible = inlineVisible,
+            clipboardPanelVisible = state.clipboardPanelVisible,
+            quickPasteAvailable = quickPasteAvail,
+            aiState = state.aiProofreadUiState,
+            centerIndex = eval.centerIndex,
+            textWidthsAtMaxPx = widthsMax,
+            textWidthsAtMinPx = widthsMin,
+            aiLatchedHidden = state.hasActiveComposingWord && aiLatchedHiddenForWord,
+            historyLatchedHidden = state.hasActiveComposingWord && historyLatchedHiddenForWord,
+        )
+
+        if (state.hasActiveComposingWord && slotCount > 0) {
+            if (state.aiProofreadUiState == AiProofreadUiState.READY && !resolved.showLeftAi) {
+                aiLatchedHiddenForWord = true
+            }
+            if (!resolved.showRightHistory) {
+                historyLatchedHiddenForWord = true
+            }
+        }
+
+        currentTopBarLayout = resolved
+        currentGlobeActions = resolved.globeActions
+        topBarSuggestionCount = slotCount
+
+        if (resolved.showLeftAi) {
+            topBarLeftActionRect.set(0f, 0f, sidePad + slotW, barH)
+        } else {
+            topBarLeftActionRect.setEmpty()
+        }
+
+        if (resolved.showRightHistory) {
+            topBarClipboardRect.set(w - sidePad - slotW, 0f, w, barH)
+        } else {
+            topBarClipboardRect.setEmpty()
+        }
+
+        val sig = if (slotCount > 0) {
+            buildString(48) {
+                append(eval.centerIndex)
+                for (i in 0 until slotCount) {
+                    append('|').append(eval.slots[i].text)
                 }
             }
+        } else {
+            ""
+        }
+        val stripWInt = resolved.stripRect.width.roundToInt()
+        if (sig != lastSuggestionKey || stripWInt != lastStripWidthForScrollPx) {
+            lastSuggestionKey = sig
+            lastStripWidthForScrollPx = stripWInt
+            suggestionScrollX = resolved.defaultScrollXPx
+            isScrollingSuggestions = false
+        } else {
+            suggestionScrollX = suggestionScrollX.coerceIn(0f, resolved.maxScrollXPx)
+        }
+
+        if (resolved.showCompactPaste) {
+            val box = LayoutEngine.computeCompactPasteRect(w, d, resolved.showRightHistory)
+            topBarPasteRect.set(box.left, box.top, box.right, box.bottom)
+            val hitRight = if (resolved.showRightHistory) topBarClipboardRect.left else w
+            topBarPasteHitRect.set((box.left - 3f * d).coerceAtLeast(resolved.stripRect.right), 0f, hitRight, barH)
+            topBarPasteVisible = true
+            topBarPasteIconOnly = true
             return
         }
 
-        topBarSuggestionCount = 0
-        for (r in topBarSuggestionRects) r.setEmpty()
-
-        val showPaste = !state.clipboardPanelVisible &&
-            !inlineAutofillController.isStripVisible(
-                voicePanelVisible = state.voiceUiState.visible,
-                clipboardPanelVisible = state.clipboardPanelVisible,
-                wordSuggestionsVisible = false,
-            ) &&
-            clipboardController.isQuickPasteVisible()
-        topBarPasteVisible = showPaste
-        if (!showPaste) {
+        if (!resolved.showCenteredPaste) {
+            topBarPasteVisible = false
             topBarPasteRect.setEmpty()
+            topBarPasteHitRect.setEmpty()
             topBarPasteIconOnly = false
             return
         }
+
+        val stripLeft = resolved.stripRect.left
+        val stripRight = resolved.stripRect.right
+        val availW = resolved.stripRect.width.coerceAtLeast(0f)
 
         val label = state.language.pasteLabel
         leftTextPaint.textSize = Theme.TEXT_TOP_BAR_CHIP_DP * d
@@ -523,13 +612,20 @@ class KeyboardView(
         val fullPillW = hPad * 2f + iconSpan + iconGap + textW
 
         val iconOnly = fullPillW > availW
-        val pillW = if (iconOnly) (38f * d).coerceAtMost(availW) else fullPillW
+        val pillW = if (iconOnly) (36f * d).coerceAtMost(availW) else fullPillW
         val pillH = Theme.TOP_BAR_PILL_HEIGHT_DP * d
         val maxLeft = (stripRight - pillW).coerceAtLeast(stripLeft)
         val pillLeft = (w * 0.5f - pillW * 0.5f).coerceIn(stripLeft, maxLeft)
         val pillTop = (barH - pillH) * 0.5f
 
         topBarPasteRect.set(pillLeft, pillTop, pillLeft + pillW, pillTop + pillH)
+        topBarPasteHitRect.set(
+            (pillLeft - 6f * d).coerceAtLeast(stripLeft),
+            0f,
+            (pillLeft + pillW + 6f * d).coerceAtMost(stripRight),
+            barH,
+        )
+        topBarPasteVisible = true
         topBarPasteIconOnly = iconOnly
     }
 
@@ -539,49 +635,48 @@ class KeyboardView(
         val cy = barH * 0.52f
         val hitHighlightR = 17f * d
 
-        // Left: Settings gear icon or contextual ✨ AI Proofread / Undo button
-        val settingsCx = topBarSettingsRect.centerX()
-        val leftPressed = activeTopBarTarget == TopBarTarget.LEFT_ACTION
-        when (state.aiProofreadUiState) {
-            AiProofreadUiState.HIDDEN -> {
-                if (leftPressed) {
-                    keyPaint.color = Theme.KEY_MOD_BG
-                    canvas.drawCircle(settingsCx, cy, hitHighlightR, keyPaint)
+        // Left: Contextual ✨ AI Proofread / Undo button (Settings lives permanently on Globe)
+        if (!topBarLeftActionRect.isEmpty) {
+            val leftCx = topBarLeftActionRect.centerX()
+            val leftPressed = activeTopBarTarget == TopBarTarget.LEFT_ACTION
+            when (state.aiProofreadUiState) {
+                AiProofreadUiState.HIDDEN -> Unit
+                AiProofreadUiState.READY -> {
+                    if (leftPressed) {
+                        keyPaint.color = Theme.KEY_SPACE_PRESSED_BG
+                        canvas.drawCircle(leftCx, cy, hitHighlightR, keyPaint)
+                    }
+                    drawAiSparklesIcon(canvas, leftCx, cy, scale = 1.0f, color = Theme.TEXT_SPACE)
                 }
-                drawSettingsGearIcon(canvas, settingsCx, cy, Theme.TEXT_MOD)
-            }
-            AiProofreadUiState.READY -> {
-                if (leftPressed) {
-                    keyPaint.color = Theme.KEY_SPACE_PRESSED_BG
-                    canvas.drawCircle(settingsCx, cy, hitHighlightR, keyPaint)
+                AiProofreadUiState.LOADING -> {
+                    val pulse = 0.5f + 0.5f * sin(aiPulseRadians)
+                    keyPaint.color = Theme.VOICE_HALO_INNER
+                    canvas.drawCircle(leftCx, cy, (13.5f + 4.0f * pulse) * d, keyPaint)
+                    drawAiSparklesIcon(
+                        canvas = canvas,
+                        cx = leftCx,
+                        cy = cy,
+                        scale = 0.92f + 0.12f * pulse,
+                        color = Theme.TEXT_PRIMARY,
+                    )
                 }
-                drawAiSparklesIcon(canvas, settingsCx, cy, scale = 1.0f, color = Theme.TEXT_SPACE)
-            }
-            AiProofreadUiState.LOADING -> {
-                val pulse = 0.5f + 0.5f * sin(aiPulseRadians)
-                keyPaint.color = Theme.VOICE_HALO_INNER
-                canvas.drawCircle(settingsCx, cy, (13.5f + 4.0f * pulse) * d, keyPaint)
-                drawAiSparklesIcon(
-                    canvas = canvas,
-                    cx = settingsCx,
-                    cy = cy,
-                    scale = 0.92f + 0.12f * pulse,
-                    color = Theme.TEXT_PRIMARY,
-                )
-            }
-            AiProofreadUiState.UNDO_AVAILABLE -> {
-                keyPaint.color = if (leftPressed) Theme.KEY_SPACE_PRESSED_BG else Theme.KEY_SPACE_BG
-                canvas.drawCircle(settingsCx, cy, 15.5f * d, keyPaint)
-                pillBorderPaint.strokeWidth = 1f * d
-                canvas.drawCircle(settingsCx, cy, 15.5f * d, pillBorderPaint)
-                drawUndoArrowIcon(canvas, settingsCx, cy, Theme.TEXT_SPACE)
+                AiProofreadUiState.UNDO_AVAILABLE -> {
+                    keyPaint.color = if (leftPressed) Theme.KEY_SPACE_PRESSED_BG else Theme.KEY_SPACE_BG
+                    canvas.drawCircle(leftCx, cy, 15.5f * d, keyPaint)
+                    pillBorderPaint.strokeWidth = 1f * d
+                    canvas.drawCircle(leftCx, cy, 15.5f * d, pillBorderPaint)
+                    drawUndoArrowIcon(canvas, leftCx, cy, Theme.TEXT_SPACE)
+                }
             }
         }
 
-        // Center: Yandex-style 1..3 Word Suggestion Strip OR Dynamic Quick-Paste pill
+        // Center: Scrollable elastic 1..3 Word Suggestion Strip
         if (topBarSuggestionCount > 0) {
             drawSuggestionStrip(canvas, barH)
-        } else if (topBarPasteVisible && !topBarPasteRect.isEmpty) {
+        }
+
+        // Dynamic Quick-Paste Sapphire pill (centered capsule when idle, or compact 36x30 dp icon pill next to suggestions)
+        if (topBarPasteVisible && !topBarPasteRect.isEmpty) {
             val pillRadius = topBarPasteRect.height() * 0.5f
             val pastePressed = activeTopBarTarget == TopBarTarget.QUICK_PASTE
             keyPaint.color = if (pastePressed) Theme.KEY_SPACE_PRESSED_BG else Theme.KEY_SPACE_BG
@@ -592,11 +687,11 @@ class KeyboardView(
 
             val pillCy = topBarPasteRect.centerY()
             if (topBarPasteIconOnly) {
-                drawClipboardIcon(
+                drawPasteIcon(
                     canvas = canvas,
                     cx = topBarPasteRect.centerX(),
                     cy = pillCy,
-                    scale = 0.86f,
+                    scale = 0.88f,
                     color = Theme.TEXT_SPACE,
                 )
             } else {
@@ -604,7 +699,7 @@ class KeyboardView(
                 leftTextPaint.color = Theme.TEXT_SPACE
                 leftTextPaint.textSize = Theme.TEXT_TOP_BAR_CHIP_DP * d
                 val iconCx = topBarPasteRect.left + 12.5f * d + 6.5f * d
-                drawClipboardIcon(
+                drawPasteIcon(
                     canvas = canvas,
                     cx = iconCx,
                     cy = pillCy,
@@ -618,34 +713,20 @@ class KeyboardView(
             }
         }
 
-        // Right 1: Clipboard History toggle icon
-        val clipCx = topBarClipboardRect.centerX()
-        val clipPressed = activeTopBarTarget == TopBarTarget.CLIPBOARD_HISTORY
-        if (state.clipboardPanelVisible || clipPressed) {
-            keyPaint.color = if (state.clipboardPanelVisible) {
-                if (clipPressed) Theme.KEY_SPACE_PRESSED_BG else Theme.KEY_SPACE_BG
-            } else {
-                Theme.KEY_MOD_BG
+        // Right: Clipboard History toggle icon (when not hidden into Globe popup)
+        if (!topBarClipboardRect.isEmpty) {
+            val clipCx = topBarClipboardRect.centerX()
+            val clipPressed = activeTopBarTarget == TopBarTarget.CLIPBOARD_HISTORY
+            if (state.clipboardPanelVisible || clipPressed) {
+                keyPaint.color = if (state.clipboardPanelVisible) {
+                    if (clipPressed) Theme.KEY_SPACE_PRESSED_BG else Theme.KEY_SPACE_BG
+                } else {
+                    Theme.KEY_MOD_BG
+                }
+                canvas.drawCircle(clipCx, cy, hitHighlightR, keyPaint)
             }
-            canvas.drawCircle(clipCx, cy, hitHighlightR, keyPaint)
-        }
-        val clipIconColor = if (state.clipboardPanelVisible) Theme.TEXT_SPACE else Theme.TEXT_MOD
-        drawClipboardIcon(canvas, clipCx, cy, scale = 0.96f, color = clipIconColor)
-
-        // Right 2: Microphone icon (when voice input is available)
-        if (!topBarMicRect.isEmpty) {
-            val micCx = topBarMicRect.centerX()
-            if (activeTopBarTarget == TopBarTarget.MIC) {
-                keyPaint.color = Theme.KEY_MOD_BG
-                canvas.drawCircle(micCx, cy, hitHighlightR, keyPaint)
-            }
-            drawMicrophoneIcon(
-                canvas = canvas,
-                cx = micCx,
-                cy = cy,
-                scale = 1.12f,
-                color = Theme.TEXT_MOD,
-            )
+            val clipIconColor = if (state.clipboardPanelVisible) Theme.TEXT_SPACE else Theme.TEXT_MOD
+            drawClipboardIcon(canvas, clipCx, cy, scale = 0.96f, color = clipIconColor)
         }
     }
 
@@ -916,10 +997,13 @@ class KeyboardView(
 
             MotionEvent.ACTION_POINTER_DOWN -> {
                 // Multi-touch fast typing: commit current held key immediately before activating new key
+                // (never fire a Globe navigation/panel action if a second typing finger goes down)
                 val idx = event.actionIndex
                 val newY = event.getY(idx)
-                finishActivePointer(commit = true)
-                if (newY >= topBarBottomPx) {
+                val wasGlobeActionPicker = inLongPressPicker &&
+                    GlobeAction.fromToken(popupOverlay.selectedText()) != null
+                finishActivePointer(commit = !wasGlobeActionPicker)
+                if (newY >= topBarBottomPx && !state.clipboardPanelVisible && !state.voiceUiState.visible) {
                     val pointerId = event.getPointerId(idx)
                     startPointerOnKey(pointerId, event.getX(idx), newY)
                 }
@@ -982,9 +1066,17 @@ class KeyboardView(
                 cancelTimers()
                 popupOverlay.dismiss()
                 inTopBarGesture = true
+                isScrollingSuggestions = false
                 activePointerId = event.getPointerId(0)
                 val target = findTopBarTargetAt(event.x, event.y)
                 activeTopBarTarget = target
+                val isSuggestionHit = target == TopBarTarget.SUGGESTION_0 ||
+                    target == TopBarTarget.SUGGESTION_1 ||
+                    target == TopBarTarget.SUGGESTION_2
+                canScrollSuggestionGesture = isSuggestionHit &&
+                    (currentTopBarLayout?.maxScrollXPx ?: 0f) > 0.5f
+                suggestionTouchDownX = event.x
+                suggestionLastMoveX = event.x
                 if (target != null) {
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 }
@@ -994,8 +1086,26 @@ class KeyboardView(
 
             MotionEvent.ACTION_MOVE -> {
                 val idx = event.findPointerIndex(activePointerId)
-                if (idx >= 0 && activeTopBarTarget != null) {
-                    val current = findTopBarTargetAt(event.getX(idx), event.getY(idx))
+                if (idx < 0) return true
+                val x = event.getX(idx)
+                val y = event.getY(idx)
+                if (canScrollSuggestionGesture) {
+                    if (!isScrollingSuggestions && abs(x - suggestionTouchDownX) > touchSlopPx * 0.7f) {
+                        isScrollingSuggestions = true
+                        activeTopBarTarget = null
+                        suggestionLastMoveX = x
+                    }
+                    if (isScrollingSuggestions) {
+                        val maxScroll = currentTopBarLayout?.maxScrollXPx ?: 0f
+                        val dx = x - suggestionLastMoveX
+                        suggestionLastMoveX = x
+                        suggestionScrollX = (suggestionScrollX - dx).coerceIn(0f, maxScroll)
+                        invalidate()
+                        return true
+                    }
+                }
+                if (activeTopBarTarget != null) {
+                    val current = findTopBarTargetAt(x, y)
                     if (current != activeTopBarTarget) {
                         activeTopBarTarget = null
                         invalidate()
@@ -1010,8 +1120,10 @@ class KeyboardView(
                 ) {
                     return true
                 }
-                val target = activeTopBarTarget
+                val target = if (isScrollingSuggestions) null else activeTopBarTarget
                 inTopBarGesture = false
+                isScrollingSuggestions = false
+                canScrollSuggestionGesture = false
                 activeTopBarTarget = null
                 activePointerId = MotionEvent.INVALID_POINTER_ID
                 invalidate()
@@ -1022,7 +1134,6 @@ class KeyboardView(
                     TopBarTarget.SUGGESTION_2 -> listener.onSuggestionTapped(2)
                     TopBarTarget.QUICK_PASTE -> listener.onQuickPasteTapped()
                     TopBarTarget.CLIPBOARD_HISTORY -> listener.onToggleClipboardPanel()
-                    TopBarTarget.MIC -> listener.onStartVoiceInput()
                     null -> Unit
                 }
                 return true
@@ -1030,6 +1141,8 @@ class KeyboardView(
 
             MotionEvent.ACTION_CANCEL -> {
                 inTopBarGesture = false
+                isScrollingSuggestions = false
+                canScrollSuggestionGesture = false
                 activeTopBarTarget = null
                 activePointerId = MotionEvent.INVALID_POINTER_ID
                 invalidate()
@@ -1044,26 +1157,30 @@ class KeyboardView(
         val barH = Theme.TOP_BAR_HEIGHT_DP * d
         if (y < 0f || y > barH + 4f * d) return null
         val clampedY = y.coerceIn(0f, barH - 0.1f)
-        if (topBarSettingsRect.contains(x, clampedY)) {
+        if (!topBarLeftActionRect.isEmpty && topBarLeftActionRect.contains(x, clampedY)) {
             return TopBarTarget.LEFT_ACTION
         }
-        if (!topBarMicRect.isEmpty && topBarMicRect.contains(x, clampedY)) {
-            return TopBarTarget.MIC
-        }
-        if (topBarClipboardRect.contains(x, clampedY)) {
+        if (!topBarClipboardRect.isEmpty && topBarClipboardRect.contains(x, clampedY)) {
             return TopBarTarget.CLIPBOARD_HISTORY
         }
-        for (i in 0 until topBarSuggestionCount) {
-            if (topBarSuggestionRects[i].contains(x, clampedY)) {
-                return suggestionTargetFor(i)
-            }
-        }
         if (topBarPasteVisible &&
-            !topBarPasteRect.isEmpty &&
-            x >= topBarPasteRect.left - 6f * d &&
-            x <= topBarPasteRect.right + 6f * d
+            !topBarPasteHitRect.isEmpty &&
+            topBarPasteHitRect.contains(x, clampedY)
         ) {
             return TopBarTarget.QUICK_PASTE
+        }
+        val layout = currentTopBarLayout
+        if (topBarSuggestionCount > 0 &&
+            layout != null &&
+            x >= layout.stripRect.left &&
+            x <= layout.stripRect.right
+        ) {
+            val contentX = x - layout.stripRect.left + suggestionScrollX
+            for (i in 0 until topBarSuggestionCount) {
+                if (contentX >= layout.slotLeftsPx[i] && contentX <= layout.slotRightsPx[i]) {
+                    return suggestionTargetFor(i)
+                }
+            }
         }
         return null
     }
@@ -1076,85 +1193,100 @@ class KeyboardView(
 
     private fun drawSuggestionStrip(canvas: Canvas, barH: Float) {
         val d = density
+        val layout = currentTopBarLayout ?: return
         val eval = state.suggestionEvaluation
-        val count = topBarSuggestionCount.coerceAtMost(eval.slots.size)
+        val count = topBarSuggestionCount
+            .coerceAtMost(eval.slots.size)
+            .coerceAtMost(layout.slotLeftsPx.size)
         if (count <= 0) return
+
+        val stripLeft = layout.stripRect.left
+        val stripRight = layout.stripRect.right
+        if (stripRight <= stripLeft) return
 
         val pillH = Theme.TOP_BAR_PILL_HEIGHT_DP * d
         val pillTop = (barH - pillH) * 0.5f
         val pillBottom = pillTop + pillH
         val pillRadius = 9.5f * d
         val pillInsetX = 2.5f * d
+        val textSizePx = layout.resolvedTextSizeDp * d
 
-        for (i in 0 until count) {
-            val cand = eval.slots[i]
-            val slotRect = topBarSuggestionRects[i]
-            if (slotRect.isEmpty) continue
+        canvas.withClip(stripLeft, 0f, stripRight, barH) {
+            for (i in 0 until count) {
+                val cand = eval.slots[i]
+                val slotLeft = stripLeft + layout.slotLeftsPx[i] - suggestionScrollX
+                val slotRight = stripLeft + layout.slotRightsPx[i] - suggestionScrollX
+                if (slotRight < stripLeft || slotLeft > stripRight) continue
 
-            val pressed = activeTopBarTarget == suggestionTargetFor(i)
-            if (cand.isAutoCorrect) {
-                drawRectF.set(
-                    slotRect.left + pillInsetX,
-                    pillTop,
-                    slotRect.right - pillInsetX,
-                    pillBottom,
-                )
-                keyPaint.color = if (pressed) Theme.KEY_SPACE_PRESSED_BG else Theme.KEY_SPACE_BG
-                canvas.drawRoundRect(drawRectF, pillRadius, pillRadius, keyPaint)
-                pillBorderPaint.strokeWidth = 1f * d
-                canvas.drawRoundRect(drawRectF, pillRadius, pillRadius, pillBorderPaint)
-            } else if (pressed) {
-                drawRectF.set(
-                    slotRect.left + pillInsetX,
-                    pillTop,
-                    slotRect.right - pillInsetX,
-                    pillBottom,
-                )
-                keyPaint.color = Theme.KEY_MOD_BG
-                canvas.drawRoundRect(drawRectF, pillRadius, pillRadius, keyPaint)
+                val pressed = !isScrollingSuggestions && activeTopBarTarget == suggestionTargetFor(i)
+                if (cand.isAutoCorrect) {
+                    drawRectF.set(
+                        slotLeft + pillInsetX,
+                        pillTop,
+                        slotRight - pillInsetX,
+                        pillBottom,
+                    )
+                    keyPaint.color = if (pressed) Theme.KEY_SPACE_PRESSED_BG else Theme.KEY_SPACE_BG
+                    drawRoundRect(drawRectF, pillRadius, pillRadius, keyPaint)
+                    pillBorderPaint.strokeWidth = 1f * d
+                    drawRoundRect(drawRectF, pillRadius, pillRadius, pillBorderPaint)
+                } else if (pressed) {
+                    drawRectF.set(
+                        slotLeft + pillInsetX,
+                        pillTop,
+                        slotRight - pillInsetX,
+                        pillBottom,
+                    )
+                    keyPaint.color = Theme.KEY_MOD_BG
+                    drawRoundRect(drawRectF, pillRadius, pillRadius, keyPaint)
+                }
+
+                val isPrimary = i == eval.centerIndex && !cand.isLiteralKeep
+                suggestionTextPaint.typeface = if (cand.isAutoCorrect || isPrimary) {
+                    typefaceMedium
+                } else {
+                    Typeface.SANS_SERIF
+                }
+                suggestionTextPaint.color = when {
+                    cand.isAutoCorrect -> Theme.TEXT_PRIMARY
+                    cand.isLiteralKeep -> Theme.TEXT_MOD
+                    isPrimary -> Theme.TEXT_PRIMARY
+                    else -> Theme.TEXT_PUNCT
+                }
+                suggestionTextPaint.textSize = textSizePx
+
+                val fm = suggestionTextPaint.fontMetrics
+                val baseline = barH * 0.5f - (fm.ascent + fm.descent) * 0.5f
+                drawText(cand.text, (slotLeft + slotRight) * 0.5f, baseline, suggestionTextPaint)
+
+                if (i < count - 1) {
+                    val nextCand = eval.slots[i + 1]
+                    if (!cand.isAutoCorrect && !nextCand.isAutoCorrect) {
+                        val divH = 15f * d
+                        val divTop = (barH - divH) * 0.5f
+                        iconStrokePaint.color = Theme.SUGGESTION_DIVIDER
+                        iconStrokePaint.strokeWidth = 1f * d
+                        drawLine(slotRight, divTop, slotRight, divTop + divH, iconStrokePaint)
+                    }
+                }
             }
 
-            val isPrimary = i == eval.centerIndex && !cand.isLiteralKeep
-            suggestionTextPaint.typeface = if (cand.isAutoCorrect || isPrimary) {
-                typefaceMedium
-            } else {
-                Typeface.SANS_SERIF
-            }
-            suggestionTextPaint.color = when {
-                cand.isAutoCorrect -> Theme.TEXT_PRIMARY
-                cand.isLiteralKeep -> Theme.TEXT_MOD
-                isPrimary -> Theme.TEXT_PRIMARY
-                else -> Theme.TEXT_PUNCT
-            }
-
-            val maxTextW = (slotRect.width() - 12f * d).coerceAtLeast(16f * d)
-            var sizePx = Theme.TEXT_SUGGESTION_DP * d
-            val minSizePx = 11.8f * d
-            suggestionTextPaint.textSize = sizePx
-            var measured = suggestionTextPaint.measureText(cand.text)
-            while (measured > maxTextW && sizePx > minSizePx) {
-                sizePx = (sizePx - 0.6f * d).coerceAtLeast(minSizePx)
-                suggestionTextPaint.textSize = sizePx
-                measured = suggestionTextPaint.measureText(cand.text)
-            }
-            val displayLabel = if (measured > maxTextW) {
-                TextUtils.ellipsize(cand.text, suggestionTextPaint, maxTextW, TextUtils.TruncateAt.END).toString()
-            } else {
-                cand.text
-            }
-
-            val fm = suggestionTextPaint.fontMetrics
-            val baseline = barH * 0.5f - (fm.ascent + fm.descent) * 0.5f
-            canvas.drawText(displayLabel, slotRect.centerX(), baseline, suggestionTextPaint)
-
-            if (i < count - 1) {
-                val nextCand = eval.slots[i + 1]
-                if (!cand.isAutoCorrect && !nextCand.isAutoCorrect) {
-                    val divH = 15f * d
-                    val divTop = (barH - divH) * 0.5f
-                    iconStrokePaint.color = Theme.SUGGESTION_DIVIDER
-                    iconStrokePaint.strokeWidth = 1f * d
-                    canvas.drawLine(slotRect.right, divTop, slotRect.right, divTop + divH, iconStrokePaint)
+            val fadeW = (Theme.SUGGESTION_EDGE_FADE_DP * d)
+                .coerceAtMost((stripRight - stripLeft) * 0.3f)
+            if (fadeW > 1f) {
+                if (suggestionScrollX > 0.5f) {
+                    edgeFadeMatrix.reset()
+                    edgeFadeMatrix.setScale(fadeW, 1f)
+                    edgeFadeMatrix.postTranslate(stripLeft, 0f)
+                    edgeFadeShader.setLocalMatrix(edgeFadeMatrix)
+                    drawRect(stripLeft, 0f, stripLeft + fadeW, barH, edgeFadePaint)
+                }
+                if (suggestionScrollX < layout.maxScrollXPx - 0.5f) {
+                    edgeFadeMatrix.reset()
+                    edgeFadeMatrix.setScale(-fadeW, 1f)
+                    edgeFadeMatrix.postTranslate(stripRight, 0f)
+                    edgeFadeShader.setLocalMatrix(edgeFadeMatrix)
+                    drawRect(stripRight - fadeW, 0f, stripRight, barH, edgeFadePaint)
                 }
             }
         }
@@ -1371,7 +1503,7 @@ class KeyboardView(
         ) {
             postDelayed(spaceVoiceLongPressRunnable, Theme.SPACE_VOICE_LONG_PRESS_DELAY_MS)
         } else if (key.spec.action == KeyAction.ToggleLanguage) {
-            postDelayed(globeSettingsLongPressRunnable, Theme.LONG_PRESS_DELAY_MS)
+            postDelayed(globePopupLongPressRunnable, Theme.LONG_PRESS_DELAY_MS)
         }
     }
 
@@ -1392,7 +1524,14 @@ class KeyboardView(
         pickerUnlockedMove = false
 
         if (commit) {
-            if (pickedText != null) {
+            val globeAction = GlobeAction.fromToken(pickedText)
+            if (globeAction != null) {
+                when (globeAction) {
+                    GlobeAction.SETTINGS -> listener.onOpenSettings()
+                    GlobeAction.CLIPBOARD_HISTORY -> listener.onToggleClipboardPanel()
+                    GlobeAction.AI_PROOFREAD -> listener.onTopBarLeftActionTapped()
+                }
+            } else if (pickedText != null) {
                 listener.onCommitText(pickedText)
             } else if (key != null && !wasConsumed) {
                 listener.onKeyAction(
@@ -1671,7 +1810,7 @@ class KeyboardView(
     private fun cancelTimers() {
         removeCallbacks(longPressRunnable)
         removeCallbacks(spaceVoiceLongPressRunnable)
-        removeCallbacks(globeSettingsLongPressRunnable)
+        removeCallbacks(globePopupLongPressRunnable)
         removeCallbacks(backspaceRepeatRunnable)
     }
 
@@ -1699,52 +1838,26 @@ class KeyboardView(
         when (icon) {
             KeyIcon.SHIFT -> drawShiftIcon(canvas, cx, cy, state.shiftState)
             KeyIcon.BACKSPACE -> drawBackspaceIcon(canvas, cx, cy)
-            KeyIcon.GLOBE -> drawGlobeIcon(canvas, cx, cy)
+            KeyIcon.GLOBE -> {
+                drawGlobeIcon(canvas, cx, cy)
+                drawSettingsGearGlyph(
+                    canvas = canvas,
+                    cx = rect.right - 6.8f * density,
+                    cy = rect.top + 7.2f * density,
+                    density = density,
+                    scale = 0.41f,
+                    color = Theme.TEXT_HINT,
+                    alpha = 255,
+                    strokePaint = iconStrokePaint,
+                    path = iconPath,
+                )
+                iconStrokePaint.color = resolveKeyContentColor(KeyStyle.MODIFIER)
+            }
             KeyIcon.ENTER -> drawEnterIcon(canvas, cx, cy, state.enterAction)
             KeyIcon.SPACE_SYMBOL -> drawSpaceSymbolIcon(canvas, cx, cy)
             KeyIcon.NUMPAD_1234 -> drawNumpad1234Icon(canvas, cx, cy)
             KeyIcon.NONE -> Unit
         }
-    }
-
-    private fun drawSettingsGearIcon(
-        canvas: Canvas,
-        cx: Float,
-        cy: Float,
-        color: Int,
-    ) {
-        val s = density
-        iconStrokePaint.color = color
-        iconStrokePaint.strokeWidth = 1.65f * s
-
-        val teeth = 8
-        val step = (Math.PI * 2.0 / teeth).toFloat()
-        val rInner = 7.0f * s
-        val rOuter = 9.4f * s
-
-        iconPath.reset()
-        for (i in 0 until teeth) {
-            val base = i * step
-            val a0 = base
-            val a1 = base + step * 0.17f
-            val a2 = base + step * 0.50f
-            val a3 = base + step * 0.67f
-
-            val x0 = cx + rInner * cos(a0)
-            val y0 = cy + rInner * sin(a0)
-            if (i == 0) {
-                iconPath.moveTo(x0, y0)
-            } else {
-                iconPath.lineTo(x0, y0)
-            }
-            iconPath.lineTo(cx + rOuter * cos(a1), cy + rOuter * sin(a1))
-            iconPath.lineTo(cx + rOuter * cos(a2), cy + rOuter * sin(a2))
-            iconPath.lineTo(cx + rInner * cos(a3), cy + rInner * sin(a3))
-        }
-        iconPath.close()
-        canvas.drawPath(iconPath, iconStrokePaint)
-
-        canvas.drawCircle(cx, cy, 3.1f * s, iconStrokePaint)
     }
 
     private fun drawAiSparklesIcon(
@@ -1754,32 +1867,17 @@ class KeyboardView(
         scale: Float,
         color: Int,
     ) {
-        val s = density * scale
-        iconFillPaint.color = color
-
-        // Primary 4-point sparkle star
-        drawFourPointStar(canvas, cx - 2.0f * s, cy + 1.2f * s, outerR = 7.4f * s, innerR = 2.0f * s)
-        // Companion upper-right mini sparkle
-        drawFourPointStar(canvas, cx + 6.0f * s, cy - 5.6f * s, outerR = 3.5f * s, innerR = 0.95f * s)
-        // Tiny lower-right accent dot
-        canvas.drawCircle(cx + 5.6f * s, cy + 5.6f * s, 1.05f * s, iconFillPaint)
-    }
-
-    private fun drawFourPointStar(
-        canvas: Canvas,
-        cx: Float,
-        cy: Float,
-        outerR: Float,
-        innerR: Float,
-    ) {
-        iconPath.reset()
-        iconPath.moveTo(cx, cy - outerR)
-        iconPath.quadTo(cx + innerR * 0.45f, cy - innerR * 0.45f, cx + outerR, cy)
-        iconPath.quadTo(cx + innerR * 0.45f, cy + innerR * 0.45f, cx, cy + outerR)
-        iconPath.quadTo(cx - innerR * 0.45f, cy + innerR * 0.45f, cx - outerR, cy)
-        iconPath.quadTo(cx - innerR * 0.45f, cy - innerR * 0.45f, cx, cy - outerR)
-        iconPath.close()
-        canvas.drawPath(iconPath, iconFillPaint)
+        drawAiSparklesGlyph(
+            canvas = canvas,
+            cx = cx,
+            cy = cy,
+            density = density,
+            scale = scale,
+            color = color,
+            alpha = 255,
+            fillPaint = iconFillPaint,
+            path = iconPath,
+        )
     }
 
     private fun drawUndoArrowIcon(
@@ -1810,6 +1908,26 @@ class KeyboardView(
         color: Int,
     ) {
         drawClipboardGlyph(
+            canvas = canvas,
+            cx = cx,
+            cy = cy,
+            density = density,
+            scale = scale,
+            color = color,
+            strokePaint = iconStrokePaint,
+            path = iconPath,
+            rectF = drawRectF,
+        )
+    }
+
+    private fun drawPasteIcon(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        scale: Float,
+        color: Int,
+    ) {
+        drawPasteGlyph(
             canvas = canvas,
             cx = cx,
             cy = cy,
@@ -2022,6 +2140,91 @@ class KeyboardView(
     companion object {
         private const val CLIPBOARD_CARD_HEIGHT_DP: Float = 48.0f
         private const val CLIPBOARD_CARD_GAP_DP: Float = 6.0f
+        private val EMPTY_FLOAT_ARRAY = FloatArray(0)
+
+        internal fun drawSettingsGearGlyph(
+            canvas: Canvas,
+            cx: Float,
+            cy: Float,
+            density: Float,
+            scale: Float,
+            color: Int,
+            alpha: Int = 255,
+            strokePaint: Paint,
+            path: Path,
+        ) {
+            val s = density * scale
+            strokePaint.color = color
+            if (alpha < 255) strokePaint.alpha = alpha
+            strokePaint.strokeWidth = (1.65f * s).coerceAtLeast(1.05f * density)
+
+            val teeth = 8
+            val step = (Math.PI * 2.0 / teeth).toFloat()
+            val rInner = 7.0f * s
+            val rOuter = 9.4f * s
+
+            path.reset()
+            for (i in 0 until teeth) {
+                val base = i * step
+                val a0 = base
+                val a1 = base + step * 0.17f
+                val a2 = base + step * 0.50f
+                val a3 = base + step * 0.67f
+
+                val x0 = cx + rInner * cos(a0)
+                val y0 = cy + rInner * sin(a0)
+                if (i == 0) {
+                    path.moveTo(x0, y0)
+                } else {
+                    path.lineTo(x0, y0)
+                }
+                path.lineTo(cx + rOuter * cos(a1), cy + rOuter * sin(a1))
+                path.lineTo(cx + rOuter * cos(a2), cy + rOuter * sin(a2))
+                path.lineTo(cx + rInner * cos(a3), cy + rInner * sin(a3))
+            }
+            path.close()
+            canvas.drawPath(path, strokePaint)
+            canvas.drawCircle(cx, cy, 3.1f * s, strokePaint)
+        }
+
+        internal fun drawAiSparklesGlyph(
+            canvas: Canvas,
+            cx: Float,
+            cy: Float,
+            density: Float,
+            scale: Float,
+            color: Int,
+            alpha: Int = 255,
+            fillPaint: Paint,
+            path: Path,
+        ) {
+            val s = density * scale
+            fillPaint.color = color
+            if (alpha < 255) fillPaint.alpha = alpha
+
+            drawFourPointStarPath(canvas, cx - 2.0f * s, cy + 1.2f * s, 7.4f * s, 2.0f * s, fillPaint, path)
+            drawFourPointStarPath(canvas, cx + 6.0f * s, cy - 5.6f * s, 3.5f * s, 0.95f * s, fillPaint, path)
+            canvas.drawCircle(cx + 5.6f * s, cy + 5.6f * s, 1.05f * s, fillPaint)
+        }
+
+        private fun drawFourPointStarPath(
+            canvas: Canvas,
+            cx: Float,
+            cy: Float,
+            outerR: Float,
+            innerR: Float,
+            fillPaint: Paint,
+            path: Path,
+        ) {
+            path.reset()
+            path.moveTo(cx, cy - outerR)
+            path.quadTo(cx + innerR * 0.45f, cy - innerR * 0.45f, cx + outerR, cy)
+            path.quadTo(cx + innerR * 0.45f, cy + innerR * 0.45f, cx, cy + outerR)
+            path.quadTo(cx - innerR * 0.45f, cy + innerR * 0.45f, cx - outerR, cy)
+            path.quadTo(cx - innerR * 0.45f, cy - innerR * 0.45f, cx, cy - outerR)
+            path.close()
+            canvas.drawPath(path, fillPaint)
+        }
 
         internal fun drawClipboardGlyph(
             canvas: Canvas,
@@ -2030,12 +2233,55 @@ class KeyboardView(
             density: Float,
             scale: Float,
             color: Int,
+            alpha: Int = 255,
+            strokePaint: Paint,
+            path: Path,
+            rectF: RectF,
+        ) {
+            drawClipboardBoardOutline(canvas, cx, cy, density, scale, color, alpha, strokePaint, path, rectF)
+            val s = density * scale
+            canvas.drawLine(cx - 3.3f * s, cy - 0.3f * s, cx + 3.3f * s, cy - 0.3f * s, strokePaint)
+            canvas.drawLine(cx - 3.3f * s, cy + 3.6f * s, cx + 1.8f * s, cy + 3.6f * s, strokePaint)
+        }
+
+        internal fun drawPasteGlyph(
+            canvas: Canvas,
+            cx: Float,
+            cy: Float,
+            density: Float,
+            scale: Float,
+            color: Int,
+            alpha: Int = 255,
+            strokePaint: Paint,
+            path: Path,
+            rectF: RectF,
+        ) {
+            drawClipboardBoardOutline(canvas, cx, cy, density, scale, color, alpha, strokePaint, path, rectF)
+            val s = density * scale
+            // Crisp downward paste arrow inside the clipboard board
+            canvas.drawLine(cx, cy - 2.3f * s, cx, cy + 4.8f * s, strokePaint)
+            path.reset()
+            path.moveTo(cx - 2.9f * s, cy + 2.0f * s)
+            path.lineTo(cx, cy + 5.1f * s)
+            path.lineTo(cx + 2.9f * s, cy + 2.0f * s)
+            canvas.drawPath(path, strokePaint)
+        }
+
+        private fun drawClipboardBoardOutline(
+            canvas: Canvas,
+            cx: Float,
+            cy: Float,
+            density: Float,
+            scale: Float,
+            color: Int,
+            alpha: Int,
             strokePaint: Paint,
             path: Path,
             rectF: RectF,
         ) {
             val s = density * scale
             strokePaint.color = color
+            if (alpha < 255) strokePaint.alpha = alpha
             strokePaint.strokeWidth = 1.7f * s
 
             val left = cx - 6.4f * s
@@ -2060,9 +2306,6 @@ class KeyboardView(
 
             rectF.set(cx - tabHalf, cy - 8.3f * s, cx + tabHalf, cy - 4.7f * s)
             canvas.drawRoundRect(rectF, 1.3f * s, 1.3f * s, strokePaint)
-
-            canvas.drawLine(cx - 3.3f * s, cy - 0.3f * s, cx + 3.3f * s, cy - 0.3f * s, strokePaint)
-            canvas.drawLine(cx - 3.3f * s, cy + 3.6f * s, cx + 1.8f * s, cy + 3.6f * s, strokePaint)
         }
     }
 }

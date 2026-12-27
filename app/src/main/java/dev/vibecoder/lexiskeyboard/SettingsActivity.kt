@@ -1,8 +1,10 @@
 package dev.vibecoder.lexiskeyboard
 
 import android.Manifest
+import android.app.ActivityManager
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
@@ -119,6 +121,7 @@ class SettingsActivity : ComponentActivity() {
         reloadState()
         val isLauncherRoot = intent?.action == Intent.ACTION_MAIN &&
             intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true
+        refreshTaskDescription(isLauncherRoot)
         val focusApiKeyOnOpen = savedInstanceState == null &&
             intent?.getBooleanExtra(EXTRA_FOCUS_API_KEY, false) == true
 
@@ -250,6 +253,18 @@ class SettingsActivity : ComponentActivity() {
         transcriptionMode = KeyboardSettings.getVoiceTranscriptionMode(this)
         geminiApiKey = KeyboardSettings.getGeminiApiKey(this)
         hasMicPermission = KeyboardSettings.hasMicPermission(this)
+    }
+
+    private fun refreshTaskDescription(isLauncherRoot: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val labelRes = if (isLauncherRoot) R.string.app_name else R.string.settings_title
+            setTaskDescription(
+                ActivityManager.TaskDescription.Builder()
+                    .setLabel(getString(labelRes))
+                    .setIcon(R.mipmap.ic_launcher)
+                    .build(),
+            )
+        }
     }
 
     private fun refreshImeStatus() {

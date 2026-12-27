@@ -394,6 +394,187 @@ class KeyboardCoreTest {
         assertEquals("@", aResolved.charAt(1, 0))
         assertEquals("ä", aResolved.charAt(1, 1))
     }
+
+    @Test
+    fun topBarOverflowLadderMirrorsHiddenToolsToGlobeKeepsCompactPasteAndCentersScroll() {
+        val d = 2.625f
+        val w = 1080f // ~411.4 dp
+
+        // 1. Short suggestions + fresh clip + AI ready: everything fits in top bar, Globe has only Settings
+        val shortMax = floatArrayOf(48f * d, 58f * d, 52f * d)
+        val shortMin = floatArrayOf(44f * d, 53f * d, 48f * d)
+        val fitAll = LayoutEngine.resolveTopBarLayout(
+            totalWidthPx = w,
+            density = d,
+            wordSuggestionsVisible = true,
+            inlineAutofillVisible = false,
+            clipboardPanelVisible = false,
+            quickPasteAvailable = true,
+            aiState = AiProofreadUiState.READY,
+            centerIndex = 1,
+            textWidthsAtMaxPx = shortMax,
+            textWidthsAtMinPx = shortMin,
+        )
+        assertTrue(fitAll.showLeftAi)
+        assertTrue(fitAll.showRightHistory)
+        assertTrue(fitAll.showCompactPaste)
+        assertFalse(fitAll.showCenteredPaste)
+        assertEquals(Theme.TEXT_SUGGESTION_DP, fitAll.resolvedTextSizeDp, 0.001f)
+        assertEquals(0f, fitAll.maxScrollXPx, 0.01f)
+        assertEquals(listOf(GlobeAction.SETTINGS), fitAll.globeActions)
+
+        // 2. Medium-long suggestions (~295 dp total with slot padding) with fresh clip:
+        //    strip with AI + History + CompactPaste is ~272 dp, without AI is ~316 dp -> hides AI first!
+        val medMax = floatArrayOf(75f * d, 85f * d, 75f * d) // + 3*20dp pad = 295 dp
+        val medMin = floatArrayOf(69f * d, 78f * d, 69f * d)
+        val hideAiFirst = LayoutEngine.resolveTopBarLayout(
+            totalWidthPx = w,
+            density = d,
+            wordSuggestionsVisible = true,
+            inlineAutofillVisible = false,
+            clipboardPanelVisible = false,
+            quickPasteAvailable = true,
+            aiState = AiProofreadUiState.READY,
+            centerIndex = 1,
+            textWidthsAtMaxPx = medMax,
+            textWidthsAtMinPx = medMin,
+        )
+        assertFalse(hideAiFirst.showLeftAi)
+        assertTrue(hideAiFirst.showRightHistory)
+        assertTrue(hideAiFirst.showCompactPaste)
+        assertEquals(Theme.TEXT_SUGGESTION_DP, hideAiFirst.resolvedTextSizeDp, 0.001f)
+        assertEquals(0f, hideAiFirst.maxScrollXPx, 0.01f)
+        assertEquals(listOf(GlobeAction.SETTINGS, GlobeAction.AI_PROOFREAD), hideAiFirst.globeActions)
+
+        // 3. Longer suggestions (~345 dp total with padding) with fresh clip:
+        //    hides both AI and Clipboard History (mirroring both onto Globe), while keeping Priority-1 Compact Paste!
+        val longMax = floatArrayOf(92f * d, 101f * d, 92f * d) // + 60dp pad = 345 dp (fits ~358 dp strip)
+        val longMin = floatArrayOf(84f * d, 93f * d, 84f * d)
+        val hideBothKeepPaste = LayoutEngine.resolveTopBarLayout(
+            totalWidthPx = w,
+            density = d,
+            wordSuggestionsVisible = true,
+            inlineAutofillVisible = false,
+            clipboardPanelVisible = false,
+            quickPasteAvailable = true,
+            aiState = AiProofreadUiState.READY,
+            centerIndex = 1,
+            textWidthsAtMaxPx = longMax,
+            textWidthsAtMinPx = longMin,
+        )
+        assertFalse(hideBothKeepPaste.showLeftAi)
+        assertFalse(hideBothKeepPaste.showRightHistory)
+        assertTrue(hideBothKeepPaste.showCompactPaste)
+        assertEquals(Theme.TEXT_SUGGESTION_DP, hideBothKeepPaste.resolvedTextSizeDp, 0.001f)
+        assertEquals(0f, hideBothKeepPaste.maxScrollXPx, 0.01f)
+        assertEquals(
+            listOf(GlobeAction.SETTINGS, GlobeAction.CLIPBOARD_HISTORY, GlobeAction.AI_PROOFREAD),
+            hideBothKeepPaste.globeActions,
+        )
+
+        // 4. Anti-flicker latch keeps hidden buttons suppressed mid-word even when candidates momentarily narrow
+        val latched = LayoutEngine.resolveTopBarLayout(
+            totalWidthPx = w,
+            density = d,
+            wordSuggestionsVisible = true,
+            inlineAutofillVisible = false,
+            clipboardPanelVisible = false,
+            quickPasteAvailable = false,
+            aiState = AiProofreadUiState.READY,
+            centerIndex = 0,
+            textWidthsAtMaxPx = floatArrayOf(70f * d),
+            textWidthsAtMinPx = floatArrayOf(64f * d),
+            aiLatchedHidden = true,
+            historyLatchedHidden = true,
+        )
+        assertFalse(latched.showLeftAi)
+        assertFalse(latched.showRightHistory)
+        assertEquals(
+            listOf(GlobeAction.SETTINGS, GlobeAction.CLIPBOARD_HISTORY, GlobeAction.AI_PROOFREAD),
+            latched.globeActions,
+        )
+
+        // 5. UNDO_AVAILABLE stays pinned on the left even under long suggestions
+        val pinnedUndo = LayoutEngine.resolveTopBarLayout(
+            totalWidthPx = w,
+            density = d,
+            wordSuggestionsVisible = true,
+            inlineAutofillVisible = false,
+            clipboardPanelVisible = false,
+            quickPasteAvailable = false,
+            aiState = AiProofreadUiState.UNDO_AVAILABLE,
+            centerIndex = 1,
+            textWidthsAtMaxPx = longMax,
+            textWidthsAtMinPx = longMin,
+        )
+        assertTrue(pinnedUndo.showLeftAi)
+        assertFalse(pinnedUndo.showRightHistory)
+        assertEquals(listOf(GlobeAction.SETTINGS, GlobeAction.CLIPBOARD_HISTORY), pinnedUndo.globeActions)
+
+        // 6. Asymmetric candidates share elastic width without scrolling or truncating
+        val asymMax = floatArrayOf(36f * d, 110f * d, 150f * d) // 56 + 130 + 170 = 356 dp <= 399 dp
+        val asymMin = floatArrayOf(33f * d, 101f * d, 138f * d)
+        val asym = LayoutEngine.resolveTopBarLayout(
+            totalWidthPx = w,
+            density = d,
+            wordSuggestionsVisible = true,
+            inlineAutofillVisible = false,
+            clipboardPanelVisible = false,
+            quickPasteAvailable = false,
+            aiState = AiProofreadUiState.HIDDEN,
+            centerIndex = 1,
+            textWidthsAtMaxPx = asymMax,
+            textWidthsAtMinPx = asymMin,
+        )
+        assertEquals(0f, asym.maxScrollXPx, 0.01f)
+        assertTrue((asym.slotRightsPx[2] - asym.slotLeftsPx[2]) >= 170f * d - 0.5f)
+
+        // 7. Three ultra-long words never shrink below 14.0 dp, activate horizontal scroll,
+        //    and center the primary middle candidate in view by default
+        val hugeMax = floatArrayOf(180f * d, 175f * d, 185f * d)
+        val hugeMin = floatArrayOf(165f * d, 160f * d, 170f * d) // 185 + 180 + 190 = 555 dp > 399 dp
+        val huge = LayoutEngine.resolveTopBarLayout(
+            totalWidthPx = w,
+            density = d,
+            wordSuggestionsVisible = true,
+            inlineAutofillVisible = false,
+            clipboardPanelVisible = false,
+            quickPasteAvailable = false,
+            aiState = AiProofreadUiState.READY,
+            centerIndex = 1,
+            textWidthsAtMaxPx = hugeMax,
+            textWidthsAtMinPx = hugeMin,
+        )
+        assertEquals(Theme.TEXT_SUGGESTION_MIN_DP, huge.resolvedTextSizeDp, 0.001f)
+        assertTrue(huge.maxScrollXPx > 100f * d)
+        assertTrue(huge.defaultScrollXPx > 10f * d)
+        assertTrue(huge.defaultScrollXPx < huge.maxScrollXPx - 10f * d)
+        val visStart = huge.defaultScrollXPx
+        val visEnd = visStart + huge.stripRect.width
+        assertTrue("Primary word left must be fully visible", huge.slotLeftsPx[1] >= visStart)
+        assertTrue("Primary word right must be fully visible", huge.slotRightsPx[1] <= visEnd)
+
+        // 8. Globe popup places SETTINGS directly over Globe (col 0) and fans overflow tools to the right
+        val enKeys = LayoutEngine.computeKeys(
+            rows = Layouts.buildRows(Language.EN, KeyboardPage.LETTERS, ShiftState.LOWER),
+            totalWidthPx = w,
+            density = d,
+        )
+        val globePlaced = enKeys.first { it.spec.action == KeyAction.ToggleLanguage }
+        val globePopup = PopupSpec.ofAlternates(huge.globeActions.map { it.popupToken })
+        val globeLayout = globePopup.resolveForKey(
+            keyCenterX = globePlaced.drawRect.centerX,
+            containerWidth = w,
+            cellWidthPx = 46f * d,
+            padPx = 5f * d,
+            marginPx = 4f * d,
+        )
+        assertEquals(1, globeLayout.rows.size)
+        assertEquals(0, globeLayout.defaultCol)
+        assertEquals(GlobeAction.SETTINGS, GlobeAction.fromToken(globeLayout.charAt(0, 0)))
+        assertEquals(GlobeAction.CLIPBOARD_HISTORY, GlobeAction.fromToken(globeLayout.charAt(0, 1)))
+        assertEquals(GlobeAction.AI_PROOFREAD, GlobeAction.fromToken(globeLayout.charAt(0, 2)))
+    }
 }
 
 private val KeyboardState.Companion.IME_ACTION_NONE_FALLBACK: Int

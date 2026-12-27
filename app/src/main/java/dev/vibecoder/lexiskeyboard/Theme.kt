@@ -35,6 +35,10 @@ object Theme {
     const val TOP_BAR_HEIGHT_DP: Float = 43.43f
     const val TOP_BAR_PILL_HEIGHT_DP: Float = 30.0f
     const val TOP_BAR_SLOT_WIDTH_DP: Float = 44.0f
+    const val TOP_BAR_COMPACT_PASTE_WIDTH_DP: Float = 36.0f
+    const val SUGGESTION_EDGE_FADE_DP: Float = 14.0f
+    const val SUGGESTION_SLOT_H_PAD_DP: Float = 20.0f
+    const val SUGGESTION_MIN_SLOT_WIDTH_DP: Float = 56.0f
     const val PADDING_TOP_DP: Float = 4.57f
     const val PADDING_BOTTOM_DP: Float = 4.57f
     const val ROW_HEIGHT_DP: Float = 47.24f
@@ -64,6 +68,7 @@ object Theme {
     const val TEXT_MOD_DP: Float = 18.5f
     const val TEXT_SPACE_DP: Float = 15.5f
     const val TEXT_SUGGESTION_DP: Float = 15.2f
+    const val TEXT_SUGGESTION_MIN_DP: Float = 14.0f
     const val TEXT_TOP_BAR_CHIP_DP: Float = 13.8f
     const val TEXT_CLIPBOARD_ITEM_DP: Float = 14.2f
     const val TEXT_HINT_DP: Float = 13.8f

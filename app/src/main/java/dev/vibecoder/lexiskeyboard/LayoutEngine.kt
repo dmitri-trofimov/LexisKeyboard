@@ -118,18 +118,290 @@ object LayoutEngine {
     fun computeTopBarCenterStrip(
         totalWidthPx: Float,
         density: Float,
-        voiceAvailable: Boolean,
+        hasLeftAction: Boolean = false,
+        hasRightHistory: Boolean = true,
+        hasCompactPaste: Boolean = false,
     ): RectBox {
         val barH = Theme.TOP_BAR_HEIGHT_DP * density
         val slotW = Theme.TOP_BAR_SLOT_WIDTH_DP * density
         val sidePad = 2f * density
-        val settingsRight = sidePad + slotW
-        val rightSlotsWidth = if (voiceAvailable) 2f * slotW else slotW
-        val clipboardLeft = totalWidthPx - sidePad - rightSlotsWidth
-        val stripLeft = settingsRight + 4f * density
-        val stripRight = (clipboardLeft - 4f * density).coerceAtLeast(stripLeft)
+        val outerEdgePad = 6f * density
+
+        val stripLeft = if (hasLeftAction) {
+            sidePad + slotW + 4f * density
+        } else {
+            outerEdgePad
+        }
+
+        val rawRight = when {
+            hasRightHistory && hasCompactPaste -> {
+                val pasteBox = computeCompactPasteRect(totalWidthPx, density, hasRightHistory = true)
+                pasteBox.left - 5f * density
+            }
+            hasRightHistory -> {
+                val clipboardLeft = totalWidthPx - sidePad - slotW
+                clipboardLeft - 4f * density
+            }
+            hasCompactPaste -> {
+                val pasteBox = computeCompactPasteRect(totalWidthPx, density, hasRightHistory = false)
+                pasteBox.left - 5f * density
+            }
+            else -> totalWidthPx - outerEdgePad
+        }
+
+        val stripRight = rawRight.coerceAtLeast(stripLeft)
         return RectBox(stripLeft, 0f, stripRight, barH)
     }
+
+    fun computeCompactPasteRect(
+        totalWidthPx: Float,
+        density: Float,
+        hasRightHistory: Boolean,
+    ): RectBox {
+        val barH = Theme.TOP_BAR_HEIGHT_DP * density
+        val pillH = Theme.TOP_BAR_PILL_HEIGHT_DP * density
+        val pillW = Theme.TOP_BAR_COMPACT_PASTE_WIDTH_DP * density
+        val pillTop = (barH - pillH) * 0.5f
+        val rightEdge = if (hasRightHistory) {
+            val clipboardLeft = totalWidthPx - 2f * density - Theme.TOP_BAR_SLOT_WIDTH_DP * density
+            clipboardLeft - 2f * density
+        } else {
+            totalWidthPx - 6f * density
+        }
+        val leftEdge = (rightEdge - pillW).coerceAtLeast(0f)
+        return RectBox(leftEdge, pillTop, rightEdge, pillTop + pillH)
+    }
+
+    data class TopBarLayoutResult(
+        val showLeftAi: Boolean,
+        val showRightHistory: Boolean,
+        val showCompactPaste: Boolean,
+        val showCenteredPaste: Boolean,
+        val stripRect: RectBox,
+        val resolvedTextSizeDp: Float,
+        val slotLeftsPx: FloatArray,
+        val slotRightsPx: FloatArray,
+        val contentWidthPx: Float,
+        val defaultScrollXPx: Float,
+        val maxScrollXPx: Float,
+        val globeActions: List<GlobeAction>,
+    )
+
+    fun resolveTopBarLayout(
+        totalWidthPx: Float,
+        density: Float,
+        wordSuggestionsVisible: Boolean,
+        inlineAutofillVisible: Boolean,
+        clipboardPanelVisible: Boolean,
+        quickPasteAvailable: Boolean,
+        aiState: AiProofreadUiState,
+        centerIndex: Int,
+        textWidthsAtMaxPx: FloatArray,
+        textWidthsAtMinPx: FloatArray,
+        aiLatchedHidden: Boolean = false,
+        historyLatchedHidden: Boolean = false,
+    ): TopBarLayoutResult {
+        if (clipboardPanelVisible) {
+            val strip = computeTopBarCenterStrip(
+                totalWidthPx = totalWidthPx,
+                density = density,
+                hasLeftAction = false,
+                hasRightHistory = true,
+                hasCompactPaste = false,
+            )
+            return TopBarLayoutResult(
+                showLeftAi = false,
+                showRightHistory = true,
+                showCompactPaste = false,
+                showCenteredPaste = false,
+                stripRect = strip,
+                resolvedTextSizeDp = Theme.TEXT_SUGGESTION_DP,
+                slotLeftsPx = EMPTY_FLOATS,
+                slotRightsPx = EMPTY_FLOATS,
+                contentWidthPx = 0f,
+                defaultScrollXPx = 0f,
+                maxScrollXPx = 0f,
+                globeActions = listOf(GlobeAction.SETTINGS),
+            )
+        }
+
+        val count = textWidthsAtMaxPx.size.coerceAtMost(textWidthsAtMinPx.size)
+        if (!wordSuggestionsVisible || count <= 0) {
+            val showLeftAi = aiState != AiProofreadUiState.HIDDEN
+            val showRightHistory = true
+            val strip = computeTopBarCenterStrip(
+                totalWidthPx = totalWidthPx,
+                density = density,
+                hasLeftAction = showLeftAi,
+                hasRightHistory = showRightHistory,
+                hasCompactPaste = false,
+            )
+            return TopBarLayoutResult(
+                showLeftAi = showLeftAi,
+                showRightHistory = showRightHistory,
+                showCompactPaste = false,
+                showCenteredPaste = !inlineAutofillVisible && quickPasteAvailable,
+                stripRect = strip,
+                resolvedTextSizeDp = Theme.TEXT_SUGGESTION_DP,
+                slotLeftsPx = EMPTY_FLOATS,
+                slotRightsPx = EMPTY_FLOATS,
+                contentWidthPx = 0f,
+                defaultScrollXPx = 0f,
+                maxScrollXPx = 0f,
+                globeActions = buildGlobeActions(aiState, showLeftAi, showRightHistory),
+            )
+        }
+
+        // Priority 1: compact Quick-Paste pill stays visible alongside word suggestions when fresh clip exists
+        val showCompactPaste = quickPasteAvailable
+        val aiPinned = aiState == AiProofreadUiState.LOADING || aiState == AiProofreadUiState.UNDO_AVAILABLE
+        var showLeftAi = aiPinned || (aiState == AiProofreadUiState.READY && !aiLatchedHidden)
+        var showRightHistory = !historyLatchedHidden
+
+        val padPx = Theme.SUGGESTION_SLOT_H_PAD_DP * density
+        val minSlotPx = Theme.SUGGESTION_MIN_SLOT_WIDTH_DP * density
+        val natMax = FloatArray(count) { i -> (textWidthsAtMaxPx[i] + padPx).coerceAtLeast(minSlotPx) }
+        val natMin = FloatArray(count) { i -> (textWidthsAtMinPx[i] + padPx).coerceAtLeast(minSlotPx) }
+        val sumMax = natMax.sum()
+        val sumMin = natMin.sum()
+
+        var strip = computeTopBarCenterStrip(totalWidthPx, density, showLeftAi, showRightHistory, showCompactPaste)
+        if (sumMax > strip.width) {
+            // Priority 3 hides first: ✨ AI Proofread (unless pinned in LOADING / UNDO_AVAILABLE)
+            if (showLeftAi && !aiPinned) {
+                showLeftAi = false
+                strip = computeTopBarCenterStrip(totalWidthPx, density, false, showRightHistory, showCompactPaste)
+            }
+            // Priority 2 hides next: Clipboard History
+            if (sumMax > strip.width && showRightHistory) {
+                showRightHistory = false
+                strip = computeTopBarCenterStrip(totalWidthPx, density, showLeftAi, false, showCompactPaste)
+            }
+        }
+
+        val availW = strip.width.coerceAtLeast(1f)
+        val slotWidths = FloatArray(count)
+        val resolvedTextSizeDp: Float
+
+        if (sumMax <= availW) {
+            resolvedTextSizeDp = Theme.TEXT_SUGGESTION_DP
+            distributeFittingWidths(natMax, sumMax, availW, centerIndex, slotWidths)
+        } else if (sumMin <= availW) {
+            val denom = (sumMax - sumMin).coerceAtLeast(0.01f)
+            val t = ((availW - sumMin) / denom).coerceIn(0f, 1f)
+            resolvedTextSizeDp = Theme.TEXT_SUGGESTION_MIN_DP +
+                t * (Theme.TEXT_SUGGESTION_DP - Theme.TEXT_SUGGESTION_MIN_DP)
+            val interp = FloatArray(count) { i -> natMin[i] + t * (natMax[i] - natMin[i]) }
+            val interpSum = interp.sum()
+            distributeFittingWidths(interp, interpSum, availW, centerIndex, slotWidths)
+        } else {
+            resolvedTextSizeDp = Theme.TEXT_SUGGESTION_MIN_DP
+            for (i in 0 until count) {
+                slotWidths[i] = natMin[i]
+            }
+        }
+
+        val slotLefts = FloatArray(count)
+        val slotRights = FloatArray(count)
+        var cursor = 0f
+        for (i in 0 until count) {
+            slotLefts[i] = cursor
+            cursor += slotWidths[i]
+            slotRights[i] = cursor
+        }
+        val contentW = cursor
+        val maxScrollX = (contentW - availW).coerceAtLeast(0f)
+        val defaultScrollX = if (maxScrollX <= 0f) {
+            0f
+        } else {
+            val safeCenter = centerIndex.coerceIn(0, count - 1)
+            val pLeft = slotLefts[safeCenter]
+            val pRight = slotRights[safeCenter]
+            val pWidth = pRight - pLeft
+            val rawIdeal = if (pWidth > availW) {
+                pLeft
+            } else {
+                (pLeft + pRight) * 0.5f - availW * 0.5f
+            }
+            rawIdeal.coerceIn(0f, maxScrollX)
+        }
+
+        return TopBarLayoutResult(
+            showLeftAi = showLeftAi,
+            showRightHistory = showRightHistory,
+            showCompactPaste = showCompactPaste,
+            showCenteredPaste = false,
+            stripRect = strip,
+            resolvedTextSizeDp = resolvedTextSizeDp,
+            slotLeftsPx = slotLefts,
+            slotRightsPx = slotRights,
+            contentWidthPx = contentW,
+            defaultScrollXPx = defaultScrollX,
+            maxScrollXPx = maxScrollX,
+            globeActions = buildGlobeActions(aiState, showLeftAi, showRightHistory),
+        )
+    }
+
+    private fun buildGlobeActions(
+        aiState: AiProofreadUiState,
+        showLeftAi: Boolean,
+        showRightHistory: Boolean,
+    ): List<GlobeAction> = buildList(3) {
+        add(GlobeAction.SETTINGS)
+        if (!showRightHistory) {
+            add(GlobeAction.CLIPBOARD_HISTORY)
+        }
+        if (aiState == AiProofreadUiState.READY && !showLeftAi) {
+            add(GlobeAction.AI_PROOFREAD)
+        }
+    }
+
+    private fun distributeFittingWidths(
+        natural: FloatArray,
+        naturalSum: Float,
+        availW: Float,
+        centerIndex: Int,
+        outWidths: FloatArray,
+    ) {
+        val count = natural.size
+        when (count) {
+            1 -> outWidths[0] = availW
+            2 -> {
+                val w0Weight = if (centerIndex == 1) 0.46f else 0.50f
+                val w1Weight = 1f - w0Weight
+                val base0 = availW * w0Weight
+                val base1 = availW * w1Weight
+                if (natural[0] <= base0 && natural[1] <= base1) {
+                    outWidths[0] = base0
+                    outWidths[1] = base1
+                } else {
+                    val slack = (availW - naturalSum).coerceAtLeast(0f)
+                    outWidths[0] = natural[0] + slack * w0Weight
+                    outWidths[1] = (availW - outWidths[0]).coerceAtLeast(natural[1])
+                }
+            }
+            else -> {
+                val weights = floatArrayOf(0.32f, 0.36f, 0.32f)
+                val fitsBaseline = (0 until count).all { i -> natural[i] <= availW * weights[i] }
+                if (fitsBaseline) {
+                    outWidths[0] = availW * weights[0]
+                    outWidths[1] = availW * weights[1]
+                    outWidths[2] = availW - outWidths[0] - outWidths[1]
+                } else {
+                    val slack = (availW - naturalSum).coerceAtLeast(0f)
+                    var used = 0f
+                    for (i in 0 until count - 1) {
+                        val w = natural[i] + slack * weights[i]
+                        outWidths[i] = w
+                        used += w
+                    }
+                    outWidths[count - 1] = (availW - used).coerceAtLeast(natural[count - 1])
+                }
+            }
+        }
+    }
+
+    private val EMPTY_FLOATS = FloatArray(0)
 
     fun findKeyAt(keys: List<PlacedKey>, x: Float, y: Float): PlacedKey? {
         for (key in keys) {

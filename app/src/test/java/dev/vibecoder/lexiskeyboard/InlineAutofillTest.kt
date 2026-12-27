@@ -28,34 +28,41 @@ class InlineAutofillTest {
     }
 
     @Test
-    fun computesTopBarCenterStripAndChipBoundsAcrossNormalAndPasswordFields() {
+    fun computesTopBarCenterStripAndChipBoundsWithAdaptiveToolbarSlots() {
         val density = 2.625f
         val widthPx = 1080f
 
-        val normalStrip = LayoutEngine.computeTopBarCenterStrip(
+        val withLeftAiStrip = LayoutEngine.computeTopBarCenterStrip(
             totalWidthPx = widthPx,
             density = density,
-            voiceAvailable = true,
+            hasLeftAction = true,
+            hasRightHistory = true,
         )
-        val passwordStrip = LayoutEngine.computeTopBarCenterStrip(
+        val noLeftAiStrip = LayoutEngine.computeTopBarCenterStrip(
             totalWidthPx = widthPx,
             density = density,
-            voiceAvailable = false,
+            hasLeftAction = false,
+            hasRightHistory = true,
+        )
+        val fullWidthStrip = LayoutEngine.computeTopBarCenterStrip(
+            totalWidthPx = widthPx,
+            density = density,
+            hasLeftAction = false,
+            hasRightHistory = false,
         )
 
-        // Password / Numpad fields hide the top-bar Mic slot, widening the center strip by 44 dp
-        assertEquals(normalStrip.left, passwordStrip.left, 0.01f)
-        assertEquals(
-            Theme.TOP_BAR_SLOT_WIDTH_DP * density,
-            passwordStrip.width - normalStrip.width,
-            0.01f,
-        )
+        // Removing permanent Settings/Mic frees left 44 dp whenever AI proofread is hidden,
+        // and hiding Clipboard History expands strip across nearly the entire keyboard width.
+        assertEquals(noLeftAiStrip.right, withLeftAiStrip.right, 0.01f)
+        assertTrue(noLeftAiStrip.width > withLeftAiStrip.width + 40f * density)
+        assertTrue(fullWidthStrip.width > noLeftAiStrip.width + 40f * density)
+        assertEquals(widthPx - 12f * density, fullWidthStrip.width, 0.01f)
 
-        val bounds = InlineAutofillController.computeChipBounds(normalStrip.width, density)
+        val bounds = InlineAutofillController.computeChipBounds(noLeftAiStrip.width, density)
         val expectedPillH = (Theme.TOP_BAR_PILL_HEIGHT_DP * density).roundToInt()
         assertEquals(expectedPillH, bounds.heightPx)
         assertEquals(expectedPillH, bounds.minWidthPx)
-        assertEquals((normalStrip.width - 8f * density).roundToInt(), bounds.maxWidthPx)
+        assertEquals((noLeftAiStrip.width - 8f * density).roundToInt(), bounds.maxWidthPx)
         assertTrue(bounds.maxWidthPx > bounds.minWidthPx)
 
         // Very narrow container still guarantees valid min <= max bounds

@@ -61,6 +61,17 @@ enum class KeyIcon {
     NUMPAD_1234,
 }
 
+enum class GlobeAction(val popupToken: String) {
+    SETTINGS("\uE001"),
+    CLIPBOARD_HISTORY("\uE002"),
+    AI_PROOFREAD("\uE003");
+
+    companion object {
+        fun fromToken(token: String?): GlobeAction? =
+            entries.firstOrNull { it.popupToken == token }
+    }
+}
+
 sealed class KeyAction {
     data class CommitText(val text: String) : KeyAction()
     data object Shift : KeyAction()

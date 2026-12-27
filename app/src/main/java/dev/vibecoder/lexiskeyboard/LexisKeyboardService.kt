@@ -407,20 +407,14 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     @RequiresApi(Build.VERSION_CODES.R)
     override fun onCreateInlineSuggestionsRequest(uiExtras: Bundle): InlineSuggestionsRequest? {
-        val inputType = currentInputEditorInfo?.inputType ?: state.inputType
-        val inputClass = inputType and KeyboardState.TYPE_MASK_CLASS
-        val isNumpad = inputClass == KeyboardState.TYPE_CLASS_NUMBER ||
-            inputClass == KeyboardState.TYPE_CLASS_PHONE
-        val voiceAvailable = KeyboardSettings.isVoiceInputEnabled(this) &&
-            !KeyboardState.isPasswordInputType(inputType) &&
-            !isNumpad
         val totalWidthPx = (imeRootView?.width?.takeIf { it > 0 }
             ?: resources.displayMetrics.widthPixels).toFloat()
         val density = resources.displayMetrics.density
         val strip = LayoutEngine.computeTopBarCenterStrip(
             totalWidthPx = totalWidthPx,
             density = density,
-            voiceAvailable = voiceAvailable,
+            hasLeftAction = state.aiProofreadUiState != AiProofreadUiState.HIDDEN,
+            hasRightHistory = true,
         )
         return InlineAutofillController.buildInlineSuggestionsRequest(
             context = this,
@@ -492,9 +486,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     override fun onTopBarLeftActionTapped() {
         val handledByAi = typingController.onTopLeftAiOrSettingsTapped(typingEditorAccessor)
-        if (!handledByAi) {
-            onOpenSettings()
-        } else {
+        if (handledByAi) {
             syncTypingAndTopBarUi()
             syncAutoCapsFromConnection(forceRefresh = true)
         }
@@ -969,12 +961,17 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     private fun syncTypingAndTopBarUi() {
+        val prevHasLeftAi = state.aiProofreadUiState != AiProofreadUiState.HIDDEN
         state.updateTypingUi(
             evaluation = typingController.currentEvaluation,
             hasComposing = typingController.hasActiveComposing,
             proofreadState = typingController.aiProofreadUiState,
         )
+        val nextHasLeftAi = state.aiProofreadUiState != AiProofreadUiState.HIDDEN
         syncInlineStripState()
+        if (prevHasLeftAi != nextHasLeftAi && inlineBarView?.visibility == View.VISIBLE) {
+            imeRootView?.requestLayout()
+        }
         keyboardView?.onTypingUiChanged()
     }
 

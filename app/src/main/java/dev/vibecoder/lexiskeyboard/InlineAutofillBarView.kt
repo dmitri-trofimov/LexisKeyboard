@@ -62,7 +62,8 @@ class ImeRootView(
             val strip = LayoutEngine.computeTopBarCenterStrip(
                 totalWidthPx = desiredWidth.toFloat(),
                 density = density,
-                voiceAvailable = state.isVoiceInputAvailable,
+                hasLeftAction = state.aiProofreadUiState != AiProofreadUiState.HIDDEN,
+                hasRightHistory = true,
             )
             val stripW = (strip.right.roundToInt() - strip.left.roundToInt()).coerceAtLeast(0)
             val stripH = strip.bottom.roundToInt().coerceAtLeast(0)
@@ -86,7 +87,8 @@ class ImeRootView(
             val strip = LayoutEngine.computeTopBarCenterStrip(
                 totalWidthPx = w.toFloat(),
                 density = density,
-                voiceAvailable = state.isVoiceInputAvailable,
+                hasLeftAction = state.aiProofreadUiState != AiProofreadUiState.HIDDEN,
+                hasRightHistory = true,
             )
             bar.layout(
                 strip.left.roundToInt(),
@@ -447,7 +449,7 @@ class InlineAutofillBarView(
 
             val cy = h * 0.5f
             val iconCx = 12.5f * d + 6.5f * d
-            KeyboardView.drawClipboardGlyph(
+            KeyboardView.drawPasteGlyph(
                 canvas = canvas,
                 cx = iconCx,
                 cy = cy,
