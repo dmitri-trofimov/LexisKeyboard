@@ -20,7 +20,7 @@ The keyboard always renders in its fixed dark theme regardless of Android system
 | `Enter` action key & active voice microphone button | `#4169E1` | `#3154C2` | `#FFFFFF` |
 | Voice microphone amplitude pulse halos (outer / inner) | `#264169E1` / `#4D4169E1` | — | — |
 | Voice error status caption | — | — | `#FF8A80` |
-| Secondary corner hint & voice secondary caption | — | — | `#7C818C` |
+| Secondary corner hint & voice secondary caption | — | — | `#959CAB` |
 | Tap preview bubble & long-press popup background / border | `#323439` / `#1D2026` | — | `#F0F2F6` |
 | Long-press popup active/selected cell | `#2A3F6B` | — | `#F0F2F6` |
 
@@ -33,7 +33,7 @@ The keyboard always renders in its fixed dark theme regardless of Android system
 - Horizontal side margin: `2.3 dp` (except English row 3 `a–l`, which is inset `22.5 dp` on both sides).
 - Horizontal gap between keys: `3.8 dp`–`4.6 dp` (wider `8.0 dp` flanking gap next to Shift/Backspace on English row 4).
 - Touch hit-testing strictly isolates the `43.4 dp` top toolbar from row 1 digits below, while partitioning the full width and height of all 5 key rows between neighboring keys so the keypad contains zero dead zones.
-- Typography scale (density-based `dp`, calibrated to match Yandex Keyboard at `110%` font scale for both English and Russian): lowercase letters `27.5 dp`, uppercase letters `26.0 dp`, digits `25.3 dp`, numpad digits `30.0 dp`, modifier text (`#1?`, `ABC`, `=\<`) `18.5 dp`, space bar label `15.5 dp`, clipboard history item `14.2 dp`, quick-paste capsule label `13.8 dp`, corner hints `12.5 dp`.
+- Typography scale (density-based `dp`, calibrated to match Yandex Keyboard at `110%` font scale for both English and Russian): lowercase letters `27.5 dp`, uppercase letters `26.0 dp`, digits `25.3 dp`, numpad digits `30.0 dp`, modifier text (`#1?`, `ABC`, `=\<`) `18.5 dp`, space bar label `15.5 dp`, clipboard history item `14.2 dp`, quick-paste capsule label `13.8 dp`, medium-weight corner hints `13.8 dp` (`15.6 dp` for compact punctuation hints such as `:`, `;`, quotes, and dashes).
 - Display density is read dynamically and geometry is recalculated on configuration changes so switching displays (e.g., connecting/disconnecting Android Auto) cannot freeze stale metrics.
 
 ## 3. Layouts & Symbols
@@ -114,7 +114,7 @@ Long-pressing `.` opens a `2×8` popup grid directly above the key:
 - **Multi-touch:** Pressing a second key with another finger while a first character or space key is still held down immediately commits the first key (cancelling any pending long-press timer) and activates the second key.
 - **Popups:**
   - Pressing a character/digit key displays a floating preview bubble above the key.
-  - Holding a key with alternate characters for `280 ms` transitions the popup into an interactive character picker; sliding the finger selects the highlighted cell and lifting commits it.
+  - Holding a key with alternate characters for `250 ms` transitions the popup into an interactive character picker; sliding the finger selects the highlighted cell and lifting commits it.
 - **Backspace repeat:** Holding `Backspace` deletes immediately on press, waits `400 ms`, then repeats every `50 ms`, deleting whole Unicode grapheme/surrogate pairs cleanly (including emojis).
 - **Contextual Enter:** Inspects `EditorInfo.imeOptions` and renders the appropriate icon (`Enter ↵`, `Search 🔍`, `Go/Next →`, `Send ➤`, `Done ✓`), invoking the editor action or inserting `\n` when multiline / `IME_FLAG_NO_ENTER_ACTION` is set.
 - **Haptic feedback:** Triggers system keyboard tap vibration on key press (`ACTION_DOWN`) and long-press vibration on popup/voice activation. Sound is off.

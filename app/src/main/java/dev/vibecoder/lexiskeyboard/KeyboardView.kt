@@ -140,7 +140,7 @@ class KeyboardView(
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Theme.TEXT_HINT
         textAlign = Paint.Align.RIGHT
-        typeface = Typeface.SANS_SERIF
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
     private val iconStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Theme.TEXT_PRIMARY
@@ -312,7 +312,6 @@ class KeyboardView(
     private fun drawKeypad(canvas: Canvas) {
         val d = density
         val radius = cornerRadiusPx
-        hintPaint.textSize = Theme.TEXT_HINT_DP * d
         val showSpaceMic = state.isVoiceInputAvailable
 
         val pressedId = activeKey?.id ?: -1
@@ -337,7 +336,14 @@ class KeyboardView(
                 labelPaint.color = contentColor
                 labelPaint.textSize = (key.spec.textSizeDp ?: Theme.TEXT_LETTER_LOWER_DP) * d
                 val fm = labelPaint.fontMetrics
-                val baseline = key.drawRect.centerY - (fm.ascent + fm.descent) * 0.5f
+                val labelVerticalOffset = if (
+                    key.spec.style == KeyStyle.CHARACTER && state.page != KeyboardPage.NUMPAD
+                ) {
+                    2.2f * d
+                } else {
+                    0f
+                }
+                val baseline = key.drawRect.centerY + labelVerticalOffset - (fm.ascent + fm.descent) * 0.5f
                 canvas.drawText(key.spec.label, key.drawRect.centerX, baseline, labelPaint)
             }
 
@@ -357,11 +363,24 @@ class KeyboardView(
 
             val hint = key.spec.hint
             if (hint != null) {
-                val hintX = key.drawRect.right - 3.6f * d
-                val hintY = key.drawRect.top + 13.0f * d
+                hintPaint.textSize = resolveHintTextSizeDp(hint) * d
+                val hintX = key.drawRect.right - 4.4f * d
+                val hintY = key.drawRect.top + resolveHintBaselineOffsetDp(hint) * d
                 canvas.drawText(hint, hintX, hintY, hintPaint)
             }
         }
+    }
+
+    private fun resolveHintTextSizeDp(hint: String): Float = when (hint) {
+        ":", ";", "'", "\"", "“", "’", "*", "-", "_", "~", "…", "‹", "›", "«", "»" ->
+            Theme.TEXT_HINT_PUNCT_DP
+        else -> Theme.TEXT_HINT_DP
+    }
+
+    private fun resolveHintBaselineOffsetDp(hint: String): Float = when (hint) {
+        "'", "\"", "“", "’" -> 15.5f
+        "_" -> 12.8f
+        else -> 14.3f
     }
 
     private fun computeTopBarBounds(w: Float) {
@@ -1107,7 +1126,7 @@ class KeyboardView(
             key.spec.style == KeyStyle.SPACE &&
             state.isVoiceInputAvailable
         ) {
-            postDelayed(spaceVoiceLongPressRunnable, Theme.LONG_PRESS_DELAY_MS)
+            postDelayed(spaceVoiceLongPressRunnable, Theme.SPACE_VOICE_LONG_PRESS_DELAY_MS)
         }
     }
 

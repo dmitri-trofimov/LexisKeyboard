@@ -21,7 +21,7 @@ object Theme {
     const val TEXT_SPACE: Int = 0xFFB0C7F5.toInt()
     const val TEXT_MOD: Int = 0xFF9EB2D6.toInt()
     const val TEXT_ENTER: Int = 0xFFFFFFFF.toInt()
-    const val TEXT_HINT: Int = 0xFF7C818C.toInt()
+    const val TEXT_HINT: Int = 0xFF959CAB.toInt()
     const val POPUP_BG: Int = 0xFF323439.toInt()
     const val POPUP_SELECTED_BG: Int = 0xFF2A3F6B.toInt()
     const val POPUP_BORDER: Int = 0xFF1D2026.toInt()
@@ -64,12 +64,14 @@ object Theme {
     const val TEXT_SPACE_DP: Float = 15.5f
     const val TEXT_TOP_BAR_CHIP_DP: Float = 13.8f
     const val TEXT_CLIPBOARD_ITEM_DP: Float = 14.2f
-    const val TEXT_HINT_DP: Float = 12.5f
+    const val TEXT_HINT_DP: Float = 13.8f
+    const val TEXT_HINT_PUNCT_DP: Float = 15.6f
     const val TEXT_POPUP_DP: Float = 30.0f
 
     // Interaction timings
     const val DOUBLE_TAP_SHIFT_MS: Long = 300L
-    const val LONG_PRESS_DELAY_MS: Long = 280L
+    const val LONG_PRESS_DELAY_MS: Long = 250L
+    const val SPACE_VOICE_LONG_PRESS_DELAY_MS: Long = 280L
     const val BACKSPACE_INITIAL_DELAY_MS: Long = 400L
     const val BACKSPACE_REPEAT_INTERVAL_MS: Long = 50L
     const val QUICK_PASTE_TTL_MS: Long = 180_000L
