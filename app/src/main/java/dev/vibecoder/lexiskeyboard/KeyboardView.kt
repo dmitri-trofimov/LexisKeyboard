@@ -43,6 +43,8 @@ class KeyboardView(
             touchYPx: Float = -1f,
             viewWidthPx: Float = 0f,
             density: Float = 1f,
+            viewHeightPx: Float = 0f,
+            topBarHeightPx: Float = 0f,
         )
         fun onCommitText(text: String)
         fun onSuggestionTapped(index: Int)
@@ -91,8 +93,10 @@ class KeyboardView(
 
     private val density: Float
         get() = resources.displayMetrics.density
+    private fun currentMetrics(): KeyboardMetrics =
+        Theme.resolveMetrics(context, state.heightPreset)
     private val cornerRadiusPx: Float
-        get() = Theme.KEY_CORNER_RADIUS_DP * density
+        get() = currentMetrics().keyCornerRadiusDp * density
     private val touchSlopPx: Float = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val popupOverlay = KeyPopupOverlay(context)
 
@@ -319,7 +323,14 @@ class KeyboardView(
         val h = height.toFloat()
         topBarBoundsDirty = true
         if (w > 0f) {
-            placedKeys = LayoutEngine.computeKeys(state.currentRows(), w, density)
+            val d = density
+            val m = currentMetrics()
+            placedKeys = LayoutEngine.computeKeys(
+                rows = state.currentRows(m, w / d),
+                totalWidthPx = w,
+                density = d,
+                metrics = m,
+            )
             computeTopBarBounds(w)
             computeClipboardPanelBounds(w, h)
             computeVoicePanelBounds(w, h)
@@ -383,7 +394,7 @@ class KeyboardView(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val desiredWidth = MeasureSpec.getSize(widthMeasureSpec)
-        val desiredHeight = (Theme.TOTAL_HEIGHT_DP * density).roundToInt()
+        val desiredHeight = (currentMetrics().totalHeightDp * density).roundToInt()
         setMeasuredDimension(desiredWidth, resolveSize(desiredHeight, heightMeasureSpec))
     }
 
@@ -392,7 +403,14 @@ class KeyboardView(
         if (w > 0) {
             val wf = w.toFloat()
             val hf = h.toFloat()
-            placedKeys = LayoutEngine.computeKeys(state.currentRows(), wf, density)
+            val d = density
+            val m = currentMetrics()
+            placedKeys = LayoutEngine.computeKeys(
+                rows = state.currentRows(m, wf / d),
+                totalWidthPx = wf,
+                density = d,
+                metrics = m,
+            )
             computeTopBarBounds(wf)
             computeClipboardPanelBounds(wf, hf)
             computeVoicePanelBounds(wf, hf)
@@ -443,7 +461,8 @@ class KeyboardView(
 
     private fun drawKeypad(canvas: Canvas) {
         val d = density
-        val radius = cornerRadiusPx
+        val m = currentMetrics()
+        val radius = m.keyCornerRadiusDp * d
 
         val pressedId = activeKey?.id ?: -1
         for (key in placedKeys) {
@@ -462,15 +481,17 @@ class KeyboardView(
                 iconStrokePaint.color = contentColor
                 iconFillPaint.color = contentColor
                 labelPaint.color = contentColor
-                drawKeyIcon(canvas, key.spec.icon, key.drawRect)
+                drawKeyIcon(canvas, key.spec.icon, key.drawRect, m.iconScale)
             } else if (key.spec.label.isNotEmpty()) {
                 labelPaint.color = contentColor
-                labelPaint.textSize = (key.spec.textSizeDp ?: Theme.TEXT_LETTER_LOWER_DP) * d
+                labelPaint.textSize = (key.spec.textSizeDp ?: m.textLetterLowerDp) * d
                 val fm = labelPaint.fontMetrics
                 val labelVerticalOffset = if (
-                    key.spec.style == KeyStyle.CHARACTER && state.page != KeyboardPage.NUMPAD
+                    key.spec.style == KeyStyle.CHARACTER &&
+                    state.page == KeyboardPage.LETTERS &&
+                    state.shiftState == ShiftState.LOWER
                 ) {
-                    2.2f * d
+                    -Theme.LOWERCASE_OPTICAL_UPWARD_OFFSET_DP * d
                 } else {
                     0f
                 }
@@ -480,30 +501,31 @@ class KeyboardView(
 
             val hint = key.spec.hint
             if (hint != null) {
-                hintPaint.textSize = resolveHintTextSizeDp(hint) * d
-                val hintX = key.drawRect.right - 4.4f * d
-                val hintY = key.drawRect.top + resolveHintBaselineOffsetDp(hint) * d
+                hintPaint.textSize = resolveHintTextSizeDp(hint, m) * d
+                val hintX = key.drawRect.right - m.hintRightInsetDp * d
+                val hintY = key.drawRect.top + resolveHintBaselineOffsetDp(hint, m) * d
                 canvas.drawText(hint, hintX, hintY, hintPaint)
             }
         }
     }
 
-    private fun resolveHintTextSizeDp(hint: String): Float = when (hint) {
+    private fun resolveHintTextSizeDp(hint: String, metrics: KeyboardMetrics): Float = when (hint) {
         ":", ";", "'", "\"", "“", "’", "*", "-", "_", "~", "…", "‹", "›", "«", "»" ->
-            Theme.TEXT_HINT_PUNCT_DP
-        else -> Theme.TEXT_HINT_DP
+            metrics.textHintPunctDp
+        else -> metrics.textHintDp
     }
 
-    private fun resolveHintBaselineOffsetDp(hint: String): Float = when (hint) {
-        "'", "\"", "“", "’" -> 15.5f
-        "_" -> 12.8f
-        else -> 14.3f
+    private fun resolveHintBaselineOffsetDp(hint: String, metrics: KeyboardMetrics): Float = when (hint) {
+        "'", "\"", "“", "’" -> metrics.hintBaselineQuotesDp
+        "_" -> metrics.hintBaselineUnderscoreDp
+        else -> metrics.hintBaselineDefaultDp
     }
 
     private fun computeTopBarBounds(w: Float) {
         topBarBoundsDirty = false
         val d = density
-        val barH = Theme.TOP_BAR_HEIGHT_DP * d
+        val m = currentMetrics()
+        val barH = m.topBarHeightDp * d
 
         val showWordSuggestions = state.isShowingWordSuggestions(inlineAutofillController.hasSuggestions)
         val eval = state.suggestionEvaluation
@@ -522,9 +544,9 @@ class KeyboardView(
                 } else {
                     Typeface.SANS_SERIF
                 }
-                suggestionTextPaint.textSize = Theme.TEXT_SUGGESTION_DP * d
+                suggestionTextPaint.textSize = m.textSuggestionDp * d
                 widthsMax[i] = suggestionTextPaint.measureText(cand.text)
-                suggestionTextPaint.textSize = Theme.TEXT_SUGGESTION_MIN_DP * d
+                suggestionTextPaint.textSize = m.textSuggestionMinDp * d
                 widthsMin[i] = suggestionTextPaint.measureText(cand.text)
             }
         } else {
@@ -550,6 +572,7 @@ class KeyboardView(
             centerIndex = eval.centerIndex,
             textWidthsAtMaxPx = widthsMax,
             textWidthsAtMinPx = widthsMin,
+            metrics = m,
         )
 
         currentTopBarLayout = resolved
@@ -577,8 +600,8 @@ class KeyboardView(
 
         if (resolved.showCompactPaste) {
             val leftEdge = resolved.pinnedLeftAiRect?.let { it.right + 2f * d }
-                ?: (Theme.TOP_BAR_EDGE_MARGIN_DP * d)
-            val box = LayoutEngine.computeCompactPasteRect(d, leftEdgePx = leftEdge)
+                ?: (m.topBarEdgeMarginDp * d)
+            val box = LayoutEngine.computeCompactPasteRect(d, m, leftEdgePx = leftEdge)
             topBarPasteRect.set(box.left, box.top, box.right, box.bottom)
             topBarPasteHitRect.set(
                 (box.left - 4f * d).coerceAtLeast(0f),
@@ -604,7 +627,7 @@ class KeyboardView(
         val availW = resolved.stripRect.width.coerceAtLeast(0f)
 
         val label = state.language.pasteLabel
-        leftTextPaint.textSize = Theme.TEXT_TOP_BAR_CHIP_DP * d
+        leftTextPaint.textSize = m.textTopBarChipDp * d
         val textW = leftTextPaint.measureText(label)
         val iconSpan = 13.5f * d
         val iconGap = 5.5f * d
@@ -612,10 +635,10 @@ class KeyboardView(
         val fullPillW = hPad * 2f + iconSpan + iconGap + textW
 
         val iconOnly = fullPillW > availW
-        val pillW = if (iconOnly) (Theme.TOP_BAR_COMPACT_PASTE_WIDTH_DP * d).coerceAtMost(availW) else fullPillW
-        val pillH = Theme.TOP_BAR_PILL_HEIGHT_DP * d
+        val pillW = if (iconOnly) (m.topBarCompactPasteWidthDp * d).coerceAtMost(availW) else fullPillW
+        val pillH = m.topBarPillHeightDp * d
         val pillLeft = stripLeft
-        val pillTop = Theme.TOP_BAR_VISUAL_TOP_DP * d
+        val pillTop = m.topBarVisualTopDp * d
 
         topBarPasteRect.set(pillLeft, pillTop, pillLeft + pillW, pillTop + pillH)
         topBarPasteHitRect.set(
@@ -630,8 +653,9 @@ class KeyboardView(
 
     private fun drawTopBar(canvas: Canvas) {
         val d = density
-        val barH = Theme.TOP_BAR_HEIGHT_DP * d
-        val cy = Theme.TOP_BAR_VISUAL_CENTER_Y_DP * d
+        val m = currentMetrics()
+        val barH = m.topBarHeightDp * d
+        val cy = m.topBarVisualCenterYDp * d
         val layout = currentTopBarLayout ?: return
 
         // Layer 1: Optional far-left pinned AI LOADING / UNDO_AVAILABLE during active suggestions
@@ -672,7 +696,7 @@ class KeyboardView(
                 val label = state.language.pasteLabel
                 leftTextPaint.color = Theme.TEXT_SPACE
                 leftTextPaint.alpha = 255
-                leftTextPaint.textSize = Theme.TEXT_TOP_BAR_CHIP_DP * d
+                leftTextPaint.textSize = m.textTopBarChipDp * d
                 val iconCx = topBarPasteRect.left + 12.5f * d + 6.5f * d
                 drawPasteIcon(
                     canvas = canvas,
@@ -945,19 +969,20 @@ class KeyboardView(
 
     private fun computeClipboardPanelBounds(w: Float, h: Float) {
         val d = density
+        val m = currentMetrics()
         val side = 8f * d
-        val bottomY = h - Theme.PADDING_BOTTOM_DP * d
+        val bottomY = h - m.paddingBottomDp * d
         val barH = 44f * d
         val barTopY = bottomY - barH
 
         clipboardCloseRect.set(side, barTopY, side + 68f * d, bottomY)
 
-        labelPaint.textSize = 14.2f * d
+        labelPaint.textSize = m.textClipboardItemDp * d
         val clearTextW = labelPaint.measureText(state.language.clearLabel)
         val clearW = (clearTextW + 30f * d).coerceAtLeast(88f * d)
         clipboardClearRect.set(w - side - clearW, barTopY, w - side, bottomY)
 
-        clipboardListTop = Theme.TOP_BAR_HEIGHT_DP * d + 4f * d
+        clipboardListTop = m.topBarHeightDp * d + 4f * d
         clipboardListBottom = (barTopY - 8f * d).coerceAtLeast(clipboardListTop + 1f)
     }
 
@@ -1110,9 +1135,10 @@ class KeyboardView(
         maxWidth: Float,
     ) {
         val d = density
+        val m = currentMetrics()
         val snippet = formatClipboardPreview(rawText)
         leftTextPaint.color = Theme.TEXT_PRIMARY
-        leftTextPaint.textSize = Theme.TEXT_CLIPBOARD_ITEM_DP * d
+        leftTextPaint.textSize = m.textClipboardItemDp * d
         val fm = leftTextPaint.fontMetrics
         val textCenterOffset = -(fm.ascent + fm.descent) * 0.5f
 
@@ -1192,7 +1218,7 @@ class KeyboardView(
             return handleVoicePanelTouch(event)
         }
 
-        val topBarBottomPx = Theme.TOP_BAR_HEIGHT_DP * density
+        val topBarBottomPx = currentMetrics().topBarHeightDp * density
         if (inTopBarGesture || (event.actionMasked == MotionEvent.ACTION_DOWN && event.y < topBarBottomPx)) {
             return handleTopBarTouch(event)
         }
@@ -1368,11 +1394,12 @@ class KeyboardView(
 
     private fun findTopBarTargetAt(x: Float, y: Float): TopBarTarget? {
         val d = density
-        val barH = Theme.TOP_BAR_HEIGHT_DP * d
+        val m = currentMetrics()
+        val barH = m.topBarHeightDp * d
         if (y < 0f || y > barH + 4f * d) return null
         val clampedY = y.coerceIn(0f, barH - 0.1f)
         val layout = currentTopBarLayout ?: return null
-        val edge = Theme.TOP_BAR_EDGE_MARGIN_DP * d
+        val edge = m.topBarEdgeMarginDp * d
         val rightEdgeClampedX = x.coerceAtMost((width - edge).coerceAtLeast(0f))
 
         // Right-edge toggle button (‹ / ›) when collapsible
@@ -1445,6 +1472,7 @@ class KeyboardView(
         dimAlpha: Float = 1f,
     ) {
         val d = density
+        val m = currentMetrics()
         val layout = currentTopBarLayout ?: return
         val eval = state.suggestionEvaluation
         val count = topBarSuggestionCount
@@ -1456,10 +1484,10 @@ class KeyboardView(
         val stripRight = layout.stripRect.right
         if (stripRight <= stripLeft) return
 
-        val pillH = Theme.TOP_BAR_PILL_HEIGHT_DP * d
-        val pillTop = Theme.TOP_BAR_VISUAL_TOP_DP * d
+        val pillH = m.topBarPillHeightDp * d
+        val pillTop = m.topBarVisualTopDp * d
         val pillBottom = pillTop + pillH
-        val visualCy = Theme.TOP_BAR_VISUAL_CENTER_Y_DP * d
+        val visualCy = m.topBarVisualCenterYDp * d
         val pillRadius = 10.5f * d
         val pillInsetX = 2.5f * d
         val textSizePx = layout.resolvedTextSizeDp * d
@@ -1787,12 +1815,16 @@ class KeyboardView(
             if (pickedText != null) {
                 listener.onCommitText(pickedText)
             } else if (key != null && !wasConsumed) {
+                val m = currentMetrics()
+                val d = density
                 listener.onKeyAction(
                     action = key.spec.action,
                     touchXPx = commitX,
                     touchYPx = commitY,
                     viewWidthPx = width.toFloat(),
-                    density = density,
+                    density = d,
+                    viewHeightPx = height.toFloat(),
+                    topBarHeightPx = m.topBarHeightDp * d,
                 )
             }
         }
@@ -1866,10 +1898,11 @@ class KeyboardView(
 
     private fun computeVoicePanelBounds(w: Float, h: Float) {
         val d = density
-        val side = Theme.SIDE_MARGIN_DP * d
-        val gap = Theme.KEY_GAP_TIGHT_DP * d
-        val bottomY = h - Theme.PADDING_BOTTOM_DP * d
-        val topY = bottomY - Theme.BOTTOM_ROW_HEIGHT_DP * d
+        val m = currentMetrics()
+        val side = m.sideMarginDp * d
+        val gap = m.keyGapTightDp * d
+        val bottomY = h - m.paddingBottomDp * d
+        val topY = bottomY - m.bottomRowHeightDp * d
 
         val closeWidth = 74f * d
         val enterWidth = 74f * d
@@ -1920,7 +1953,7 @@ class KeyboardView(
         return null
     }
 
-    private fun gapHalf(d: Float): Float = (Theme.KEY_GAP_TIGHT_DP * 0.5f) * d
+    private fun gapHalf(d: Float): Float = (currentMetrics().keyGapTightDp * 0.5f) * d
 
     private fun drawVoicePanel(canvas: Canvas) {
         val d = density
@@ -2003,7 +2036,8 @@ class KeyboardView(
         canvas.drawRoundRect(voiceBackspaceRect, radius, radius, keyPaint)
         iconStrokePaint.color = Theme.TEXT_MOD
         iconFillPaint.color = Theme.TEXT_MOD
-        drawBackspaceIcon(canvas, voiceBackspaceRect.centerX(), voiceBackspaceRect.centerY())
+        val iconSc = currentMetrics().iconScale
+        drawBackspaceIcon(canvas, voiceBackspaceRect.centerX(), voiceBackspaceRect.centerY(), iconSc)
 
         keyPaint.color = resolveKeyBackground(
             KeyStyle.ENTER,
@@ -2012,7 +2046,7 @@ class KeyboardView(
         canvas.drawRoundRect(voiceEnterRect, radius, radius, keyPaint)
         iconStrokePaint.color = Theme.TEXT_ENTER
         iconFillPaint.color = Theme.TEXT_ENTER
-        drawEnterIcon(canvas, voiceEnterRect.centerX(), voiceEnterRect.centerY(), state.enterAction)
+        drawEnterIcon(canvas, voiceEnterRect.centerX(), voiceEnterRect.centerY(), state.enterAction, iconSc)
     }
 
     private fun resolveVoiceStatusText(ui: VoiceUiState): String = when (ui.phase) {
@@ -2150,16 +2184,16 @@ class KeyboardView(
         KeyStyle.ENTER -> Theme.TEXT_ENTER
     }
 
-    private fun drawKeyIcon(canvas: Canvas, icon: KeyIcon, rect: RectBox) {
+    private fun drawKeyIcon(canvas: Canvas, icon: KeyIcon, rect: RectBox, scale: Float) {
         val cx = rect.centerX
         val cy = rect.centerY
         when (icon) {
-            KeyIcon.SHIFT -> drawShiftIcon(canvas, cx, cy, state.shiftState)
-            KeyIcon.BACKSPACE -> drawBackspaceIcon(canvas, cx, cy)
-            KeyIcon.GLOBE -> drawGlobeIcon(canvas, cx, cy)
-            KeyIcon.ENTER -> drawEnterIcon(canvas, cx, cy, state.enterAction)
-            KeyIcon.SPACE_SYMBOL -> drawSpaceSymbolIcon(canvas, cx, cy)
-            KeyIcon.NUMPAD_1234 -> drawNumpad1234Icon(canvas, cx, cy)
+            KeyIcon.SHIFT -> drawShiftIcon(canvas, cx, cy, state.shiftState, scale)
+            KeyIcon.BACKSPACE -> drawBackspaceIcon(canvas, cx, cy, scale)
+            KeyIcon.GLOBE -> drawGlobeIcon(canvas, cx, cy, scale)
+            KeyIcon.ENTER -> drawEnterIcon(canvas, cx, cy, state.enterAction, scale)
+            KeyIcon.SPACE_SYMBOL -> drawSpaceSymbolIcon(canvas, cx, cy, scale)
+            KeyIcon.NUMPAD_1234 -> drawNumpad1234Icon(canvas, cx, cy, scale)
             KeyIcon.NONE -> Unit
         }
     }
@@ -2329,8 +2363,8 @@ class KeyboardView(
         canvas.drawLine(cx - 5.2f * s, cy + 3.9f * s, cx + 5.2f * s, cy + 3.9f * s, iconStrokePaint)
     }
 
-    private fun drawShiftIcon(canvas: Canvas, cx: Float, cy: Float, shift: ShiftState) {
-        val s = density
+    private fun drawShiftIcon(canvas: Canvas, cx: Float, cy: Float, shift: ShiftState, scale: Float = 1f) {
+        val s = density * scale
         val yOffset = if (shift == ShiftState.CAPS_LOCK) -1.6f * s else 0f
         iconPath.reset()
         iconPath.moveTo(cx, cy - 9.8f * s + yOffset)
@@ -2360,8 +2394,8 @@ class KeyboardView(
         }
     }
 
-    private fun drawBackspaceIcon(canvas: Canvas, cx: Float, cy: Float) {
-        val s = density
+    private fun drawBackspaceIcon(canvas: Canvas, cx: Float, cy: Float, scale: Float = 1f) {
+        val s = density * scale
         iconStrokePaint.strokeWidth = 2.1f * s
         iconPath.reset()
         iconPath.moveTo(cx - 12.0f * s, cy)
@@ -2379,8 +2413,8 @@ class KeyboardView(
         canvas.drawLine(xCx + r, cy - r, xCx - r, cy + r, iconStrokePaint)
     }
 
-    private fun drawGlobeIcon(canvas: Canvas, cx: Float, cy: Float) {
-        val s = density
+    private fun drawGlobeIcon(canvas: Canvas, cx: Float, cy: Float, scale: Float = 1f) {
+        val s = density * scale
         val r = 12.0f * s
         iconStrokePaint.strokeWidth = 1.9f * s
         canvas.drawCircle(cx, cy, r, iconStrokePaint)
@@ -2394,8 +2428,8 @@ class KeyboardView(
         canvas.drawLine(cx - latHalfW, cy + latY, cx + latHalfW, cy + latY, iconStrokePaint)
     }
 
-    private fun drawEnterIcon(canvas: Canvas, cx: Float, cy: Float, action: EnterAction) {
-        val s = density
+    private fun drawEnterIcon(canvas: Canvas, cx: Float, cy: Float, action: EnterAction, scale: Float = 1f) {
+        val s = density * scale
         iconStrokePaint.strokeWidth = 2.3f * s
         when (action) {
             EnterAction.NEWLINE -> {
@@ -2452,8 +2486,8 @@ class KeyboardView(
         }
     }
 
-    private fun drawSpaceSymbolIcon(canvas: Canvas, cx: Float, cy: Float) {
-        val s = density
+    private fun drawSpaceSymbolIcon(canvas: Canvas, cx: Float, cy: Float, scale: Float = 1f) {
+        val s = density * scale
         iconStrokePaint.strokeWidth = 2.2f * s
         iconPath.reset()
         iconPath.moveTo(cx - 9.0f * s, cy - 1.8f * s)
@@ -2463,8 +2497,8 @@ class KeyboardView(
         canvas.drawPath(iconPath, iconStrokePaint)
     }
 
-    private fun drawNumpad1234Icon(canvas: Canvas, cx: Float, cy: Float) {
-        val s = density
+    private fun drawNumpad1234Icon(canvas: Canvas, cx: Float, cy: Float, scale: Float = 1f) {
+        val s = density * scale
         labelPaint.textSize = 15.0f * s
         val fm = labelPaint.fontMetrics
         val baselineShift = -(fm.ascent + fm.descent) * 0.5f

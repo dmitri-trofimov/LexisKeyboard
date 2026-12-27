@@ -26,6 +26,9 @@ class KeyboardState(
     var voiceInputEnabled: Boolean = voiceInputEnabled
         private set
 
+    var heightPreset: KeyboardHeightPreset = KeyboardSettings.DEFAULT_KEYBOARD_HEIGHT_PRESET
+        private set
+
     var voiceUiState: VoiceUiState = VoiceUiState()
         private set
 
@@ -88,7 +91,14 @@ class KeyboardState(
     private var autoCapsSuppressedForCursor: Boolean = false
     private var lastShiftTapMs: Long = Long.MIN_VALUE
 
-    fun currentRows(): List<RowSpec> = Layouts.buildRows(language, page, shiftState)
+    fun currentRows(
+        metrics: KeyboardMetrics = Theme.PHONE_NORMAL_METRICS,
+        totalWidthDp: Float = SpatialTouchModel.REF_WIDTH,
+    ): List<RowSpec> = Layouts.buildRows(language, page, shiftState, metrics, totalWidthDp)
+
+    fun setHeightPreset(preset: KeyboardHeightPreset) {
+        heightPreset = preset
+    }
 
     fun setAutoCapitalizationEnabled(enabled: Boolean) {
         autoCapitalizationEnabled = enabled

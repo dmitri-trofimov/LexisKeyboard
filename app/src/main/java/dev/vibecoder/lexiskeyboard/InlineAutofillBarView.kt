@@ -26,6 +26,7 @@ import kotlin.math.roundToInt
 @SuppressLint("ViewConstructor")
 class ImeRootView(
     context: Context,
+    private val state: KeyboardState,
     val keyboardView: KeyboardView,
     val inlineBarView: InlineAutofillBarView?,
 ) : FrameLayout(context) {
@@ -46,8 +47,9 @@ class ImeRootView(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val desiredWidth = MeasureSpec.getSize(widthMeasureSpec)
         val density = resources.displayMetrics.density
+        val metrics = Theme.resolveMetrics(context, state.heightPreset)
         val desiredHeight = resolveSize(
-            (Theme.TOTAL_HEIGHT_DP * density).roundToInt(),
+            (metrics.totalHeightDp * density).roundToInt(),
             heightMeasureSpec,
         )
 
@@ -58,7 +60,7 @@ class ImeRootView(
 
         val bar = inlineBarView
         if (bar != null && bar.visibility != View.GONE) {
-            val strip = computeIdleCenterStrip(desiredWidth.toFloat(), density)
+            val strip = computeIdleCenterStrip(desiredWidth.toFloat(), density, metrics)
             val stripW = (strip.right.roundToInt() - strip.left.roundToInt()).coerceAtLeast(0)
             val stripH = (strip.bottom.roundToInt() - strip.top.roundToInt()).coerceAtLeast(0)
             bar.measure(
@@ -78,7 +80,8 @@ class ImeRootView(
         val bar = inlineBarView
         if (bar != null && bar.visibility != View.GONE) {
             val density = resources.displayMetrics.density
-            val strip = computeIdleCenterStrip(w.toFloat(), density)
+            val metrics = Theme.resolveMetrics(context, state.heightPreset)
+            val strip = computeIdleCenterStrip(w.toFloat(), density, metrics)
             bar.layout(
                 strip.left.roundToInt(),
                 strip.top.roundToInt(),
@@ -88,10 +91,15 @@ class ImeRootView(
         }
     }
 
-    private fun computeIdleCenterStrip(widthPx: Float, density: Float): RectBox =
+    private fun computeIdleCenterStrip(
+        widthPx: Float,
+        density: Float,
+        metrics: KeyboardMetrics,
+    ): RectBox =
         LayoutEngine.computeTopBarAutofillStrip(
             totalWidthPx = widthPx,
             density = density,
+            metrics = metrics,
         )
 
     override fun onConfigurationChanged(newConfig: Configuration?) {
@@ -150,6 +158,7 @@ class InlineAutofillBarView(
 
     private val pasteChipView = QuickPasteChipView(
         context = context,
+        state = state,
         labelProvider = { state.language.pasteLabel },
         onTap = onQuickPasteTapped,
     )
@@ -182,7 +191,8 @@ class InlineAutofillBarView(
         }
 
         val d = density
-        val pillHeightPx = (Theme.TOP_BAR_PILL_HEIGHT_DP * d).roundToInt()
+        val metrics = Theme.resolveMetrics(context, state.heightPreset)
+        val pillHeightPx = (metrics.topBarPillHeightDp * d).roundToInt()
         val gapPx = (CHIP_GAP_DP * d).roundToInt()
 
         val unpinned = chips.filterNot { it.isPinned }
@@ -352,6 +362,7 @@ class InlineAutofillBarView(
     @SuppressLint("ViewConstructor")
     private class QuickPasteChipView(
         context: Context,
+        private val state: KeyboardState,
         private val labelProvider: () -> String,
         onTap: () -> Unit,
     ) : View(context) {
@@ -413,15 +424,16 @@ class InlineAutofillBarView(
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val d = density
+            val metrics = Theme.resolveMetrics(context, state.heightPreset)
             val label = labelProvider()
             cachedLabel = label
-            textPaint.textSize = Theme.TEXT_TOP_BAR_CHIP_DP * d
+            textPaint.textSize = metrics.textTopBarChipDp * d
             val textW = textPaint.measureText(label)
             val hPad = 12.5f * d
             val iconSpan = 13.5f * d
             val iconGap = 5.5f * d
             val w = (hPad * 2f + iconSpan + iconGap + textW).roundToInt()
-            val h = (Theme.TOP_BAR_PILL_HEIGHT_DP * d).roundToInt()
+            val h = (metrics.topBarPillHeightDp * d).roundToInt()
             setMeasuredDimension(
                 resolveSize(w, widthMeasureSpec),
                 resolveSize(h, heightMeasureSpec),
@@ -457,7 +469,8 @@ class InlineAutofillBarView(
                 rectF = drawRectF,
             )
 
-            textPaint.textSize = Theme.TEXT_TOP_BAR_CHIP_DP * d
+            val metrics = Theme.resolveMetrics(context, state.heightPreset)
+            textPaint.textSize = metrics.textTopBarChipDp * d
             val fm = textPaint.fontMetrics
             val baseline = cy - (fm.ascent + fm.descent) * 0.5f
             val textX = 12.5f * d + 13.5f * d + 5.5f * d

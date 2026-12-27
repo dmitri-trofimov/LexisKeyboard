@@ -66,6 +66,8 @@ class SpatialTouchModel(
         touchYPx: Float = -1f,
         viewWidthPx: Float = 0f,
         density: Float = 1f,
+        viewHeightPx: Float = 0f,
+        topBarHeightPx: Float = 0f,
     ): TapSample? {
         if (typedText.length != 1) return null
         val rawCh = typedText[0]
@@ -74,7 +76,12 @@ class SpatialTouchModel(
         if (touchXPx >= 0f && touchYPx >= 0f && viewWidthPx > 0f && density > 0f) {
             val scaleX = REF_WIDTH / viewWidthPx
             val normX = touchXPx * scaleX
-            val normY = touchYPx / density
+            val normY = if (viewHeightPx > topBarHeightPx && topBarHeightPx > 0f) {
+                val keypadSpanPx = (viewHeightPx - topBarHeightPx).coerceAtLeast(1f)
+                Theme.TOP_BAR_HEIGHT_DP + ((touchYPx - topBarHeightPx) / keypadSpanPx) * Theme.KEYPAD_HEIGHT_DP
+            } else {
+                touchYPx / density
+            }
             return TapSample(rawCh, isUpper, normX, normY)
         }
         return TapSample(rawCh, isUpper, -1f, -1f)

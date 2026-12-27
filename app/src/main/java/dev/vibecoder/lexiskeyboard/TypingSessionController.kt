@@ -195,6 +195,8 @@ class TypingSessionController(
         touchYPx: Float = -1f,
         viewWidthPx: Float = 0f,
         density: Float = 1f,
+        viewHeightPx: Float = 0f,
+        topBarHeightPx: Float = 0f,
     ): String {
         cancelContinuationsOnly()
         clearProofreadUndoIfAny()
@@ -246,7 +248,7 @@ class TypingSessionController(
                 val prefixBefore = rawBefore.substring(0, rawBefore.length - existingWord.length)
                 cacheComposingPrefix(prefixBefore, after, editor)
                 populateComposingFromExistingWord(existingWord)
-                appendTextToComposing(text, engine, touchXPx, touchYPx, viewWidthPx, density)
+                appendTextToComposing(text, engine, touchXPx, touchYPx, viewWidthPx, density, viewHeightPx, topBarHeightPx)
                 internalMutationGeneration++
                 editor.beginBatchEdit()
                 editor.deleteSurroundingText(existingWord.length, 0)
@@ -254,12 +256,12 @@ class TypingSessionController(
                 editor.endBatchEdit()
             } else {
                 cacheComposingPrefix(rawBefore, after, editor)
-                appendTextToComposing(text, engine, touchXPx, touchYPx, viewWidthPx, density)
+                appendTextToComposing(text, engine, touchXPx, touchYPx, viewWidthPx, density, viewHeightPx, topBarHeightPx)
                 internalMutationGeneration++
                 editor.setComposingText(composingWord.toString())
             }
         } else {
-            appendTextToComposing(text, engine, touchXPx, touchYPx, viewWidthPx, density)
+            appendTextToComposing(text, engine, touchXPx, touchYPx, viewWidthPx, density, viewHeightPx, topBarHeightPx)
             internalMutationGeneration++
             editor.setComposingText(composingWord.toString())
         }
@@ -1079,6 +1081,8 @@ class TypingSessionController(
         touchYPx: Float,
         viewWidthPx: Float,
         density: Float,
+        viewHeightPx: Float = 0f,
+        topBarHeightPx: Float = 0f,
     ) {
         val spatial = engine?.spatialModelFor(currentLanguage)
         for (i in text.indices) {
@@ -1089,6 +1093,8 @@ class TypingSessionController(
                 touchYPx = if (text.length == 1) touchYPx else -1f,
                 viewWidthPx = viewWidthPx,
                 density = density,
+                viewHeightPx = viewHeightPx,
+                topBarHeightPx = topBarHeightPx,
             ) ?: SpatialTouchModel.TapSample(piece[0], piece[0].isUpperCase(), -1f, -1f)
             composingWord.append(piece)
             composingTaps.add(tap)

@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -64,6 +65,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -88,6 +90,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -106,6 +109,7 @@ class SettingsActivity : ComponentActivity() {
     private var restoreRussianYoEnabled by mutableStateOf(KeyboardSettings.DEFAULT_RESTORE_RUSSIAN_YO)
     private var autoCapitalizationEnabled by mutableStateOf(KeyboardSettings.DEFAULT_AUTO_CAPITALIZATION)
     private var doubleSpacePeriodEnabled by mutableStateOf(KeyboardSettings.DEFAULT_DOUBLE_SPACE_PERIOD)
+    private var heightPreset by mutableStateOf(KeyboardSettings.DEFAULT_KEYBOARD_HEIGHT_PRESET)
     private var learnedWordsCount by mutableIntStateOf(0)
     private var cloudSuggestionsEnabled by mutableStateOf(KeyboardSettings.DEFAULT_CLOUD_SUGGESTIONS_ENABLED)
     private var aiProofreadEnabled by mutableStateOf(KeyboardSettings.DEFAULT_AI_PROOFREAD_ENABLED)
@@ -183,6 +187,11 @@ class SettingsActivity : ComponentActivity() {
                         doubleSpacePeriodEnabled = enabled
                         KeyboardSettings.setDoubleSpacePeriodEnabled(this, enabled)
                     },
+                    heightPreset = heightPreset,
+                    onHeightPresetChange = { preset ->
+                        heightPreset = preset
+                        KeyboardSettings.setKeyboardHeightPreset(this, preset)
+                    },
                     learnedWordsCount = learnedWordsCount,
                     onClearPersonalDictionary = {
                         PersonalDictionary.create(this).clearAll()
@@ -246,6 +255,7 @@ class SettingsActivity : ComponentActivity() {
         restoreRussianYoEnabled = KeyboardSettings.isRestoreRussianYoEnabled(this)
         autoCapitalizationEnabled = KeyboardSettings.isAutoCapitalizationEnabled(this)
         doubleSpacePeriodEnabled = KeyboardSettings.isDoubleSpacePeriodEnabled(this)
+        heightPreset = KeyboardSettings.getKeyboardHeightPreset(this)
         learnedWordsCount = PersonalDictionary.create(this).totalLearnedWords()
         cloudSuggestionsEnabled = KeyboardSettings.isCloudSuggestionsEnabled(this)
         aiProofreadEnabled = KeyboardSettings.isAiProofreadEnabled(this)
@@ -297,6 +307,8 @@ private fun SettingsScreen(
     onAutoCapitalizationChange: (Boolean) -> Unit,
     doubleSpacePeriodEnabled: Boolean,
     onDoubleSpacePeriodChange: (Boolean) -> Unit,
+    heightPreset: KeyboardHeightPreset,
+    onHeightPresetChange: (KeyboardHeightPreset) -> Unit,
     learnedWordsCount: Int,
     onClearPersonalDictionary: () -> Unit,
     cloudSuggestionsEnabled: Boolean,
@@ -484,6 +496,11 @@ private fun SettingsScreen(
                 }
 
                 SectionHeader(title = stringResource(R.string.settings_section_typing))
+
+                KeyboardHeightCard(
+                    selectedPreset = heightPreset,
+                    onPresetSelected = onHeightPresetChange,
+                )
 
                 SettingSwitchCard(
                     title = stringResource(R.string.settings_suggestions_title),
@@ -1025,6 +1042,138 @@ private fun SegmentedRadioOptionCard(
                     style = MaterialTheme.typography.bodyMedium,
                     color = summaryColor,
                 )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun KeyboardHeightCard(
+    selectedPreset: KeyboardHeightPreset,
+    onPresetSelected: (KeyboardHeightPreset) -> Unit,
+) {
+    val options = listOf(
+        KeyboardHeightPreset.COMPACT to R.string.settings_height_compact,
+        KeyboardHeightPreset.NORMAL to R.string.settings_height_normal,
+        KeyboardHeightPreset.TALL to R.string.settings_height_tall,
+    )
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = stringResource(R.string.settings_height_title),
+                    style = MaterialTheme.typography.titleMediumEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = stringResource(R.string.settings_height_summary),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            // M3 Expressive ConnectedButtonGroupSmall: 2dp BetweenSpace, 40dp visual container inside
+            // 48dp touch target, CornerFull (20dp) outer ends, 8dp -> 20dp spatial inner corner morph,
+            // bounded to max 420dp width so tablet layouts never over-stretch segments.
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 420.dp)
+                    .fillMaxWidth()
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                options.forEachIndexed { index, (preset, labelRes) ->
+                    val selected = preset == selectedPreset
+                    val isFirst = index == 0
+                    val isLast = index == options.lastIndex
+                    val innerCorner by animateDpAsState(
+                        targetValue = if (selected) 20.dp else 8.dp,
+                        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                        label = "heightGroupInnerCorner",
+                    )
+                    val startRadius = if (isFirst) 20.dp else innerCorner
+                    val endRadius = if (isLast) 20.dp else innerCorner
+                    val segmentShape = RoundedCornerShape(
+                        topStart = startRadius,
+                        bottomStart = startRadius,
+                        topEnd = endRadius,
+                        bottomEnd = endRadius,
+                    )
+                    val containerColor by animateColorAsState(
+                        targetValue = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHighest
+                        },
+                        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+                        label = "heightGroupContainerColor",
+                    )
+                    val contentColor by animateColorAsState(
+                        targetValue = if (selected) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+                        label = "heightGroupContentColor",
+                    )
+
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .height(40.dp)
+                            .clip(segmentShape)
+                            .selectable(
+                                selected = selected,
+                                role = Role.RadioButton,
+                                onClick = { onPresetSelected(preset) },
+                            ),
+                        shape = segmentShape,
+                        color = containerColor,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(
+                                space = 6.dp,
+                                alignment = Alignment.CenterHorizontally,
+                            ),
+                        ) {
+                            if (selected) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_check),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = contentColor,
+                                )
+                            }
+                            Text(
+                                text = stringResource(labelRes),
+                                style = if (selected) {
+                                    MaterialTheme.typography.labelLargeEmphasized
+                                } else {
+                                    MaterialTheme.typography.labelLarge
+                                },
+                                color = contentColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Clip,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

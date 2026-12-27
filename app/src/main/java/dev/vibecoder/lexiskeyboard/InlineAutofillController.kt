@@ -99,8 +99,9 @@ class InlineAutofillController {
         fun computeChipBounds(
             centerStripWidthPx: Float,
             density: Float,
+            pillHeightDp: Float = Theme.TOP_BAR_PILL_HEIGHT_DP,
         ): InlineChipBounds {
-            val pillHeightPx = (Theme.TOP_BAR_PILL_HEIGHT_DP * density).roundToInt().coerceAtLeast(1)
+            val pillHeightPx = (pillHeightDp * density).roundToInt().coerceAtLeast(1)
             val minWidthPx = pillHeightPx
             val maxFromStrip = (centerStripWidthPx - 8f * density).roundToInt()
             val fallbackMax = (220f * density).roundToInt()
@@ -142,13 +143,14 @@ class InlineAutofillController {
             uiExtras: Bundle,
             centerStripWidthPx: Float,
             density: Float,
+            pillHeightDp: Float = Theme.TOP_BAR_PILL_HEIGHT_DP,
         ): InlineSuggestionsRequest? {
             val advertised = uiExtras.getStringArrayList(KEY_INLINE_UI_VERSIONS)
             if (!supportsVersionV1(advertised)) {
                 return null
             }
 
-            val bounds = computeChipBounds(centerStripWidthPx, density)
+            val bounds = computeChipBounds(centerStripWidthPx, density, pillHeightDp)
             val styleBundle = buildV1StylesBundle(context, density)
             val minSize = Size(bounds.minWidthPx, bounds.heightPx)
             val maxSize = Size(bounds.maxWidthPx, bounds.heightPx)

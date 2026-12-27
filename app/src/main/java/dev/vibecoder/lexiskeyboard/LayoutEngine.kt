@@ -29,15 +29,16 @@ object LayoutEngine {
         rows: List<RowSpec>,
         totalWidthPx: Float,
         density: Float,
-        topOffsetDp: Float = Theme.TOP_BAR_HEIGHT_DP,
+        metrics: KeyboardMetrics = Theme.PHONE_NORMAL_METRICS,
+        topOffsetDp: Float = metrics.topBarHeightDp,
     ): List<PlacedKey> {
         if (rows.isEmpty() || totalWidthPx <= 0f || density <= 0f) return emptyList()
 
         val placed = ArrayList<PlacedKey>(50)
         val topOffsetPx = topOffsetDp * density
-        val topPadPx = Theme.PADDING_TOP_DP * density
-        val bottomPadPx = Theme.PADDING_BOTTOM_DP * density
-        val rowGapPx = Theme.ROW_GAP_DP * density
+        val topPadPx = metrics.paddingTopDp * density
+        val bottomPadPx = metrics.paddingBottomDp * density
+        val rowGapPx = metrics.rowGapDp * density
         var y = topOffsetPx + topPadPx
         var nextId = 0
 
@@ -122,11 +123,12 @@ object LayoutEngine {
     fun computeTopBarAutofillStrip(
         totalWidthPx: Float,
         density: Float,
+        metrics: KeyboardMetrics = Theme.PHONE_NORMAL_METRICS,
     ): RectBox {
-        val barTop = Theme.PADDING_TOP_DP * density
-        val barBottom = Theme.TOP_BAR_HEIGHT_DP * density
-        val edge = Theme.TOP_BAR_EDGE_MARGIN_DP * density
-        val toggleW = Theme.TOP_BAR_CAPSULE_TOGGLE_WIDTH_DP * density
+        val barTop = metrics.paddingTopDp * density
+        val barBottom = metrics.topBarHeightDp * density
+        val edge = metrics.topBarEdgeMarginDp * density
+        val toggleW = metrics.topBarCapsuleToggleWidthDp * density
         val stripLeft = edge
         val stripRight = (totalWidthPx - edge - toggleW - 6f * density).coerceAtLeast(stripLeft)
         return RectBox(stripLeft, barTop, stripRight, barBottom)
@@ -134,11 +136,12 @@ object LayoutEngine {
 
     fun computeCompactPasteRect(
         density: Float,
-        leftEdgePx: Float = Theme.TOP_BAR_EDGE_MARGIN_DP * density,
+        metrics: KeyboardMetrics = Theme.PHONE_NORMAL_METRICS,
+        leftEdgePx: Float = metrics.topBarEdgeMarginDp * density,
     ): RectBox {
-        val pillH = Theme.TOP_BAR_PILL_HEIGHT_DP * density
-        val pillW = Theme.TOP_BAR_COMPACT_PASTE_WIDTH_DP * density
-        val pillTop = Theme.TOP_BAR_VISUAL_TOP_DP * density
+        val pillH = metrics.topBarPillHeightDp * density
+        val pillW = metrics.topBarCompactPasteWidthDp * density
+        val pillTop = metrics.topBarVisualTopDp * density
         return RectBox(leftEdgePx, pillTop, leftEdgePx + pillW, pillTop + pillH)
     }
 
@@ -188,14 +191,15 @@ object LayoutEngine {
         centerIndex: Int,
         textWidthsAtMaxPx: FloatArray,
         textWidthsAtMinPx: FloatArray,
+        metrics: KeyboardMetrics = Theme.PHONE_NORMAL_METRICS,
     ): TopBarLayoutResult {
-        val barH = Theme.TOP_BAR_HEIGHT_DP * density
-        val pillH = Theme.TOP_BAR_PILL_HEIGHT_DP * density
-        val pillTop = Theme.TOP_BAR_VISUAL_TOP_DP * density
+        val barH = metrics.topBarHeightDp * density
+        val pillH = metrics.topBarPillHeightDp * density
+        val pillTop = metrics.topBarVisualTopDp * density
         val pillBottom = pillTop + pillH
-        val edge = Theme.TOP_BAR_EDGE_MARGIN_DP * density
-        val toolW = Theme.TOP_BAR_CAPSULE_TOOL_WIDTH_DP * density
-        val toggleW = Theme.TOP_BAR_CAPSULE_TOGGLE_WIDTH_DP * density
+        val edge = metrics.topBarEdgeMarginDp * density
+        val toolW = metrics.topBarCapsuleToolWidthDp * density
+        val toggleW = metrics.topBarCapsuleToggleWidthDp * density
         val hPad = Theme.TOP_BAR_CAPSULE_HPAD_DP * density
         val divGap = Theme.TOP_BAR_CAPSULE_DIVIDER_GAP_DP * density
 
@@ -240,7 +244,7 @@ object LayoutEngine {
                 showCompactPaste = false,
                 showIdlePaste = !clipboardPanelVisible && quickPasteAvailable,
                 stripRect = strip,
-                resolvedTextSizeDp = Theme.TEXT_SUGGESTION_DP,
+                resolvedTextSizeDp = metrics.textSuggestionDp,
                 slotLeftsPx = EMPTY_FLOATS,
                 slotRightsPx = EMPTY_FLOATS,
                 contentWidthPx = 0f,
@@ -264,7 +268,7 @@ object LayoutEngine {
 
         // Mode 2: System Inline Autofill active (no word suggestions)
         if (!hasSuggestions) {
-            val strip = computeTopBarAutofillStrip(totalWidthPx, density)
+            val strip = computeTopBarAutofillStrip(totalWidthPx, density, metrics)
             return TopBarLayoutResult(
                 capsuleCollapsedRect = collapsedRect,
                 capsuleExpandedRect = expandedRect,
@@ -276,7 +280,7 @@ object LayoutEngine {
                 showCompactPaste = false,
                 showIdlePaste = false,
                 stripRect = strip,
-                resolvedTextSizeDp = Theme.TEXT_SUGGESTION_DP,
+                resolvedTextSizeDp = metrics.textSuggestionDp,
                 slotLeftsPx = EMPTY_FLOATS,
                 slotRightsPx = EMPTY_FLOATS,
                 contentWidthPx = 0f,
@@ -295,12 +299,12 @@ object LayoutEngine {
         val showCompactPaste = quickPasteAvailable
         val stripLeft = when {
             pinnedAiRect != null && showCompactPaste -> {
-                val pasteBox = computeCompactPasteRect(density, leftEdgePx = pinnedAiRect.right + 2f * density)
+                val pasteBox = computeCompactPasteRect(density, metrics, leftEdgePx = pinnedAiRect.right + 2f * density)
                 pasteBox.right + 5f * density
             }
             pinnedAiRect != null -> pinnedAiRect.right + 4f * density
             showCompactPaste -> {
-                val pasteBox = computeCompactPasteRect(density, leftEdgePx = edge)
+                val pasteBox = computeCompactPasteRect(density, metrics, leftEdgePx = edge)
                 pasteBox.right + 5f * density
             }
             else -> edge
@@ -320,18 +324,18 @@ object LayoutEngine {
         val resolvedTextSizeDp: Float
 
         if (sumMax <= availW) {
-            resolvedTextSizeDp = Theme.TEXT_SUGGESTION_DP
+            resolvedTextSizeDp = metrics.textSuggestionDp
             distributeFittingWidths(natMax, sumMax, availW, centerIndex, slotWidths)
         } else if (sumMin <= availW) {
             val denom = (sumMax - sumMin).coerceAtLeast(0.01f)
             val t = ((availW - sumMin) / denom).coerceIn(0f, 1f)
-            resolvedTextSizeDp = Theme.TEXT_SUGGESTION_MIN_DP +
-                t * (Theme.TEXT_SUGGESTION_DP - Theme.TEXT_SUGGESTION_MIN_DP)
+            resolvedTextSizeDp = metrics.textSuggestionMinDp +
+                t * (metrics.textSuggestionDp - metrics.textSuggestionMinDp)
             val interp = FloatArray(count) { i -> natMin[i] + t * (natMax[i] - natMin[i]) }
             val interpSum = interp.sum()
             distributeFittingWidths(interp, interpSum, availW, centerIndex, slotWidths)
         } else {
-            resolvedTextSizeDp = Theme.TEXT_SUGGESTION_MIN_DP
+            resolvedTextSizeDp = metrics.textSuggestionMinDp
             for (i in 0 until count) {
                 slotWidths[i] = natMin[i]
             }

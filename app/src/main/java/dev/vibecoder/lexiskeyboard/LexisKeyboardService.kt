@@ -176,6 +176,13 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                 syncInlineStripState()
                 keyboardView?.refreshLayout()
             }
+            KeyboardSettings.KEY_KEYBOARD_HEIGHT_PRESET -> {
+                state.setHeightPreset(KeyboardSettings.getKeyboardHeightPreset(this))
+                imeRootView?.requestLayout()
+                inlineBarView?.requestLayout()
+                keyboardView?.requestLayout()
+                keyboardView?.refreshLayout()
+            }
             KeyboardSettings.KEY_SUGGESTIONS_ENABLED,
             KeyboardSettings.KEY_AUTOCORRECT_ENABLED,
             KeyboardSettings.KEY_RESTORE_RUSSIAN_YO,
@@ -209,6 +216,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
 
         state.setAutoCapitalizationEnabled(KeyboardSettings.isAutoCapitalizationEnabled(this))
         state.setVoiceInputEnabled(userUnlocked && KeyboardSettings.isVoiceInputEnabled(this))
+        state.setHeightPreset(KeyboardSettings.getKeyboardHeightPreset(this))
         preferenceListenerRegistered = KeyboardSettings.registerListener(this, preferenceListener)
         if (!userUnlocked) {
             registerUserUnlockedReceiver()
@@ -338,7 +346,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                 bar.setSuggestions(pending, kv.isPopupShowing)
             }
         }
-        return ImeRootView(this, kv, bar).also { imeRootView = it }
+        return ImeRootView(this, state, kv, bar).also { imeRootView = it }
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
@@ -359,8 +367,15 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
         val inType = editorInfo?.inputType ?: 0
         val imeOpts = editorInfo?.imeOptions ?: 0
+        val prevPreset = state.heightPreset
+        val nextPreset = KeyboardSettings.getKeyboardHeightPreset(this)
+        state.setHeightPreset(nextPreset)
         state.setAutoCapitalizationEnabled(KeyboardSettings.isAutoCapitalizationEnabled(this))
         state.setVoiceInputEnabled(userUnlocked && KeyboardSettings.isVoiceInputEnabled(this))
+        if (prevPreset != nextPreset) {
+            imeRootView?.requestLayout()
+            keyboardView?.requestLayout()
+        }
         typingController.userUnlocked = userUnlocked
         syncTypingSettingsFromPrefs()
         state.onStartInput(
@@ -444,15 +459,18 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         val totalWidthPx = (imeRootView?.width?.takeIf { it > 0 }
             ?: resources.displayMetrics.widthPixels).toFloat()
         val density = resources.displayMetrics.density
+        val metrics = Theme.resolveMetrics(this, state.heightPreset)
         val strip = LayoutEngine.computeTopBarAutofillStrip(
             totalWidthPx = totalWidthPx,
             density = density,
+            metrics = metrics,
         )
         return InlineAutofillController.buildInlineSuggestionsRequest(
             context = this,
             uiExtras = uiExtras,
             centerStripWidthPx = strip.width,
             density = density,
+            pillHeightDp = metrics.topBarPillHeightDp,
         )
     }
 
@@ -728,6 +746,8 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         touchYPx: Float,
         viewWidthPx: Float,
         density: Float,
+        viewHeightPx: Float,
+        topBarHeightPx: Float,
     ) {
         state.collapseToolbar()
         when (action) {
@@ -737,6 +757,8 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                 touchYPx = touchYPx,
                 viewWidthPx = viewWidthPx,
                 density = density,
+                viewHeightPx = viewHeightPx,
+                topBarHeightPx = topBarHeightPx,
             )
             KeyAction.Space -> handleSpaceKey()
             KeyAction.Backspace -> onBackspace()
@@ -806,7 +828,15 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onCommitText(text: String) {
-        handleKeyCommitText(text = text, touchXPx = -1f, touchYPx = -1f, viewWidthPx = 0f, density = 1f)
+        handleKeyCommitText(
+            text = text,
+            touchXPx = -1f,
+            touchYPx = -1f,
+            viewWidthPx = 0f,
+            density = 1f,
+            viewHeightPx = 0f,
+            topBarHeightPx = 0f,
+        )
     }
 
     private fun handleKeyCommitText(
@@ -815,6 +845,8 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         touchYPx: Float,
         viewWidthPx: Float,
         density: Float,
+        viewHeightPx: Float,
+        topBarHeightPx: Float,
     ) {
         val committed = typingController.onTextKeyCommitted(
             text = text,
@@ -823,6 +855,8 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             touchYPx = touchYPx,
             viewWidthPx = viewWidthPx,
             density = density,
+            viewHeightPx = viewHeightPx,
+            topBarHeightPx = topBarHeightPx,
         )
         updateAutoCapsAfterCommittedSuffix(committed)
         syncTypingAndTopBarUi()
@@ -1052,12 +1086,15 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             preferenceListenerRegistered = KeyboardSettings.registerListener(this, preferenceListener)
         }
         typingController.userUnlocked = true
+        state.setHeightPreset(KeyboardSettings.getKeyboardHeightPreset(this))
         state.setAutoCapitalizationEnabled(KeyboardSettings.isAutoCapitalizationEnabled(this))
         state.setVoiceInputEnabled(KeyboardSettings.isVoiceInputEnabled(this))
         syncTypingSettingsFromPrefs()
         typingController.onPreferencesUpdated(typingEditorAccessor)
         syncFromSystemClipboard(isChangeEvent = false)
         syncTypingAndTopBarUi()
+        imeRootView?.requestLayout()
+        keyboardView?.requestLayout()
         keyboardView?.refreshLayout()
     }
 

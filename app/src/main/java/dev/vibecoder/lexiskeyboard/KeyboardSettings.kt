@@ -27,6 +27,23 @@ enum class VoiceTranscriptionMode(val wireValue: String) {
     }
 }
 
+enum class KeyboardHeightPreset(
+    val wireValue: String,
+    val keypadRowScale: Float,
+    val fontScale: Float,
+    val hintOffsetScale: Float,
+) {
+    COMPACT(wireValue = "COMPACT", keypadRowScale = 0.90f, fontScale = 0.96f, hintOffsetScale = 0.93f),
+    NORMAL(wireValue = "NORMAL", keypadRowScale = 1.00f, fontScale = 1.00f, hintOffsetScale = 1.00f),
+    TALL(wireValue = "TALL", keypadRowScale = 1.12f, fontScale = 1.03f, hintOffsetScale = 1.04f),
+    ;
+
+    companion object {
+        fun fromStorage(raw: String?): KeyboardHeightPreset =
+            entries.firstOrNull { it.wireValue.equals(raw, ignoreCase = true) } ?: NORMAL
+    }
+}
+
 object KeyboardSettings {
 
     private const val PREFS_NAME = "lexis_keyboard_prefs"
@@ -64,6 +81,9 @@ object KeyboardSettings {
 
     const val KEY_VOICE_TRANSCRIPTION_MODE = "voice_transcription_mode"
     val DEFAULT_VOICE_TRANSCRIPTION_MODE = VoiceTranscriptionMode.SMART
+
+    const val KEY_KEYBOARD_HEIGHT_PRESET = "keyboard_height_preset"
+    val DEFAULT_KEYBOARD_HEIGHT_PRESET = KeyboardHeightPreset.NORMAL
 
     const val KEY_GEMINI_API_KEY_ENC = "gemini_api_key_enc"
     private const val BOOTSTRAP_KEY_FILENAME = "bootstrap_gemini_key"
@@ -153,6 +173,12 @@ object KeyboardSettings {
                     KEY_VOICE_TRANSCRIPTION_MODE,
                     VoiceTranscriptionMode.fromStorage(
                         ce.getString(KEY_VOICE_TRANSCRIPTION_MODE, null),
+                    ).wireValue,
+                )
+                putString(
+                    KEY_KEYBOARD_HEIGHT_PRESET,
+                    KeyboardHeightPreset.fromStorage(
+                        ce.getString(KEY_KEYBOARD_HEIGHT_PRESET, null),
                     ).wireValue,
                 )
             }
@@ -253,6 +279,15 @@ object KeyboardSettings {
 
     fun setVoiceTranscriptionMode(context: Context, mode: VoiceTranscriptionMode) {
         editNonSensitive(context) { putString(KEY_VOICE_TRANSCRIPTION_MODE, mode.wireValue) }
+    }
+
+    fun getKeyboardHeightPreset(context: Context): KeyboardHeightPreset =
+        KeyboardHeightPreset.fromStorage(
+            readableNonSensitivePrefs(context)?.getString(KEY_KEYBOARD_HEIGHT_PRESET, null),
+        )
+
+    fun setKeyboardHeightPreset(context: Context, preset: KeyboardHeightPreset) {
+        editNonSensitive(context) { putString(KEY_KEYBOARD_HEIGHT_PRESET, preset.wireValue) }
     }
 
     fun getGeminiApiKey(context: Context): String {

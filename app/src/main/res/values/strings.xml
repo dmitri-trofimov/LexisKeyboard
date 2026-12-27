@@ -14,6 +14,11 @@
     <string name="action_clear_test_text">Clear</string>
     <string name="action_close_test_keyboard">Close keyboard test</string>
     <string name="settings_section_typing">Typing &amp; suggestions</string>
+    <string name="settings_height_title">Keyboard height</string>
+    <string name="settings_height_summary">Adaptive baseline for phone and tablet</string>
+    <string name="settings_height_compact">Compact</string>
+    <string name="settings_height_normal">Normal</string>
+    <string name="settings_height_tall">Tall</string>
     <string name="settings_suggestions_title">Word suggestions</string>
     <string name="settings_suggestions_summary">Show completions, next-word predictions, and bilingual English + Estonian suggestions</string>
     <string name="settings_autocorrect_title">Auto-correction</string>

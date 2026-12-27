@@ -681,6 +681,118 @@ class KeyboardCoreTest {
         state.updateTypingUi(SuggestionEvaluation.EMPTY, hasComposing = false, proofreadState = AiProofreadUiState.HIDDEN)
         assertFalse(state.toolbarExpanded)
     }
+
+    @Test
+    fun adaptiveTabletAndHeightPresetsMaintainZeroDeadZonesStaggerAndSpatialMapping() {
+        // 1. Phone Normal preserves exact 328.43 dp baseline; Tablet Portrait (~386.6 dp) and
+        //    Tablet Landscape (356.0 dp) scale monotonically across Compact / Normal / Tall.
+        val phoneCompact = Theme.resolveMetrics(411, 411, 891, KeyboardHeightPreset.COMPACT)
+        val phoneNormal = Theme.resolveMetrics(411, 411, 891, KeyboardHeightPreset.NORMAL)
+        val phoneTall = Theme.resolveMetrics(411, 411, 891, KeyboardHeightPreset.TALL)
+        assertFalse(phoneNormal.isTablet)
+        assertEquals(Theme.TOTAL_HEIGHT_DP, phoneNormal.totalHeightDp, 0.01f)
+        assertTrue(phoneCompact.totalHeightDp < phoneNormal.totalHeightDp)
+        assertTrue(phoneNormal.totalHeightDp < phoneTall.totalHeightDp)
+
+        val tabPortCompact = Theme.resolveMetrics(824, 824, 1318, KeyboardHeightPreset.COMPACT)
+        val tabPortNormal = Theme.resolveMetrics(824, 824, 1318, KeyboardHeightPreset.NORMAL)
+        val tabPortTall = Theme.resolveMetrics(824, 824, 1318, KeyboardHeightPreset.TALL)
+        assertTrue(tabPortNormal.isTablet)
+        assertFalse(tabPortNormal.isLandscape)
+        assertEquals(386.6f, tabPortNormal.totalHeightDp, 0.1f)
+        assertTrue(tabPortCompact.totalHeightDp < tabPortNormal.totalHeightDp)
+        assertTrue(tabPortNormal.totalHeightDp < tabPortTall.totalHeightDp)
+
+        val tabLandNormal = Theme.resolveMetrics(824, 1318, 824, KeyboardHeightPreset.NORMAL)
+        assertTrue(tabLandNormal.isTablet)
+        assertTrue(tabLandNormal.isLandscape)
+        assertEquals(356.0f, tabLandNormal.totalHeightDp, 0.1f)
+        assertTrue(tabLandNormal.totalHeightDp in (phoneNormal.totalHeightDp + 15f)..(tabPortNormal.totalHeightDp - 15f))
+
+        // Equal optical clearance above and below top-bar pills across all form factors
+        for (m in listOf(phoneNormal, tabPortNormal, tabLandNormal, tabPortTall)) {
+            val topGap = m.topBarVisualTopDp
+            val botGap = (m.topBarHeightDp + m.paddingTopDp) - (m.topBarVisualTopDp + m.topBarPillHeightDp)
+            assertEquals("Top-bar optical symmetry broken for $m", topGap, botGap, 0.02f)
+        }
+
+        // 2. Tablet Portrait (1752 px @ 2.125 density = 824.47 dp) staggers EN Row 3 ('a'..'l') cleanly
+        //    by half a key pitch and preserves zero dead zones across all pages and presets.
+        val tabDensity = 2.125f
+        val tabWidthPx = 1752f
+        val tabWidthDp = tabWidthPx / tabDensity
+        val enTabKeys = LayoutEngine.computeKeys(
+            rows = Layouts.buildRows(Language.EN, KeyboardPage.LETTERS, ShiftState.LOWER, tabPortNormal, tabWidthDp),
+            totalWidthPx = tabWidthPx,
+            density = tabDensity,
+            metrics = tabPortNormal,
+        )
+        val qKey = enTabKeys.first { it.spec.label == "q" }
+        val wKey = enTabKeys.first { it.spec.label == "w" }
+        val aKey = enTabKeys.first { it.spec.label == "a" }
+        val oKey = enTabKeys.first { it.spec.label == "o" }
+        val pKey = enTabKeys.first { it.spec.label == "p" }
+        val lKey = enTabKeys.first { it.spec.label == "l" }
+        assertTrue(
+            "Tablet 'a' center (${aKey.drawRect.centerX}) should stagger between 'q' (${qKey.drawRect.centerX}) and 'w' (${wKey.drawRect.centerX})",
+            aKey.drawRect.centerX > qKey.drawRect.centerX + 20f && aKey.drawRect.centerX < wKey.drawRect.centerX - 10f,
+        )
+        assertTrue(
+            "Tablet 'l' center (${lKey.drawRect.centerX}) should stagger between 'o' (${oKey.drawRect.centerX}) and 'p' (${pKey.drawRect.centerX})",
+            lKey.drawRect.centerX > oKey.drawRect.centerX + 10f && lKey.drawRect.centerX < pKey.drawRect.centerX - 20f,
+        )
+
+        for (preset in KeyboardHeightPreset.entries) {
+            val m = Theme.resolveMetrics(824, 824, 1318, preset)
+            val topBarPx = m.topBarHeightDp * tabDensity
+            val heightPx = m.totalHeightDp * tabDensity
+            for (page in listOf(KeyboardPage.LETTERS, KeyboardPage.SYMBOLS_1, KeyboardPage.NUMPAD)) {
+                val keys = LayoutEngine.computeKeys(
+                    rows = Layouts.buildRows(Language.RU, page, ShiftState.CAPS_LOCK, m, tabWidthDp),
+                    totalWidthPx = tabWidthPx,
+                    density = tabDensity,
+                    metrics = m,
+                )
+                var x = 0f
+                while (x <= tabWidthPx) {
+                    assertNull(LayoutEngine.findKeyAt(keys, x, topBarPx * 0.5f))
+                    var y = topBarPx + 1f
+                    while (y <= heightPx - 1f) {
+                        assertNotNull("Dead zone on tablet $preset/$page at ($x, $y)", LayoutEngine.findKeyAt(keys, x, y))
+                        y += 23f
+                    }
+                    x += 37f
+                }
+            }
+        }
+
+        // 3. SpatialTouchModel normalizes Y across taller tablet / Tall heights so key-center taps
+        //    map to near-zero center distance on every row.
+        val spatialEn = SpatialTouchModel(Language.EN)
+        val tabHeightPx = tabPortTall.totalHeightDp * tabDensity
+        val tabTopBarPx = tabPortTall.topBarHeightDp * tabDensity
+        val tallEnKeys = LayoutEngine.computeKeys(
+            rows = Layouts.buildRows(Language.EN, KeyboardPage.LETTERS, ShiftState.LOWER, tabPortTall, tabWidthDp),
+            totalWidthPx = tabWidthPx,
+            density = tabDensity,
+            metrics = tabPortTall,
+        )
+        for (probe in listOf("q", "a", "g", "z", "m")) {
+            val pk = tallEnKeys.first { it.spec.label == probe }
+            val tap = spatialEn.createTap(
+                typedText = probe,
+                touchXPx = pk.drawRect.centerX,
+                touchYPx = pk.drawRect.centerY,
+                viewWidthPx = tabWidthPx,
+                density = tabDensity,
+                viewHeightPx = tabHeightPx,
+                topBarHeightPx = tabTopBarPx,
+            )
+            assertNotNull(tap)
+            val dist = spatialEn.tapCenterDistance(tap!!)
+            assertTrue("Expected near-zero spatial center distance for '$probe' on tablet Tall, got $dist", dist in 0f..0.12f)
+        }
+    }
 }
 
 private val KeyboardState.Companion.IME_ACTION_NONE_FALLBACK: Int

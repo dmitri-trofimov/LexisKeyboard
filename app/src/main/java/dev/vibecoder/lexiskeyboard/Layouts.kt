@@ -4,20 +4,22 @@ import java.util.Locale
 
 object Layouts {
 
-    private val numberRow: RowSpec = RowSpec(
+    private fun buildNumberRow(metrics: KeyboardMetrics): RowSpec = RowSpec(
         keys = listOf(
-            digitKey("1", extras = listOf("¹", "½", "⅓", "¼", "⅛")),
-            digitKey("2", extras = listOf("²", "⅔")),
-            digitKey("3", extras = listOf("³", "¾", "⅜")),
-            digitKey("4", extras = listOf("⁴")),
-            digitKey("5", extras = listOf("⁵", "⅝")),
-            digitKey("6", extras = listOf("⁶")),
-            digitKey("7", extras = listOf("⁷", "⅞")),
-            digitKey("8", extras = listOf("⁸", "∞")),
-            digitKey("9", extras = listOf("⁹")),
-            digitKey("0", extras = listOf("⁰", "ⁿ", "∅", "°")),
+            digitKey("1", metrics, extras = listOf("¹", "½", "⅓", "¼", "⅛")),
+            digitKey("2", metrics, extras = listOf("²", "⅔")),
+            digitKey("3", metrics, extras = listOf("³", "¾", "⅜")),
+            digitKey("4", metrics, extras = listOf("⁴")),
+            digitKey("5", metrics, extras = listOf("⁵", "⅝")),
+            digitKey("6", metrics, extras = listOf("⁶")),
+            digitKey("7", metrics, extras = listOf("⁷", "⅞")),
+            digitKey("8", metrics, extras = listOf("⁸", "∞")),
+            digitKey("9", metrics, extras = listOf("⁹")),
+            digitKey("0", metrics, extras = listOf("⁰", "ⁿ", "∅", "°")),
         ),
-        keyGapDp = 4.57f,
+        sideInsetDp = metrics.sideMarginDp,
+        keyGapDp = metrics.keyGapWideDp,
+        heightDp = metrics.rowHeightDp,
     )
 
     val periodPopup: PopupSpec = PopupSpec(
@@ -33,47 +35,56 @@ object Layouts {
         language: Language,
         page: KeyboardPage,
         shiftState: ShiftState,
+        metrics: KeyboardMetrics = Theme.PHONE_NORMAL_METRICS,
+        totalWidthDp: Float = SpatialTouchModel.REF_WIDTH,
     ): List<RowSpec> = when (page) {
         KeyboardPage.LETTERS -> when (language) {
-            Language.EN -> buildEnglishLetters(shiftState)
-            Language.RU -> buildRussianLetters(shiftState)
+            Language.EN -> buildEnglishLetters(shiftState, metrics, totalWidthDp)
+            Language.RU -> buildRussianLetters(shiftState, metrics)
         }
-        KeyboardPage.SYMBOLS_1 -> buildSymbolsPage1(language)
-        KeyboardPage.SYMBOLS_2 -> buildSymbolsPage2(language)
-        KeyboardPage.NUMPAD -> buildNumpad()
+        KeyboardPage.SYMBOLS_1 -> buildSymbolsPage1(language, metrics)
+        KeyboardPage.SYMBOLS_2 -> buildSymbolsPage2(language, metrics)
+        KeyboardPage.NUMPAD -> buildNumpad(metrics)
     }
 
-    private fun buildEnglishLetters(shiftState: ShiftState): List<RowSpec> {
+    private fun buildEnglishLetters(
+        shiftState: ShiftState,
+        metrics: KeyboardMetrics,
+        totalWidthDp: Float,
+    ): List<RowSpec> {
         val upper = shiftState != ShiftState.LOWER
         val row2 = RowSpec(
             keys = listOf(
-                letterKey("q", upper),
-                letterKey("w", upper, extras = listOf("ŵ")),
-                letterKey("e", upper, extras = listOf("é", "è", "ê", "ë", "ē", "ė", "ę", "ě")),
-                letterKey("r", upper, extras = listOf("ř", "ŕ", "ŗ")),
-                letterKey("t", upper, extras = listOf("ť", "ț", "ţ", "þ", "ŧ")),
-                letterKey("y", upper, extras = listOf("ý", "ÿ", "ŷ")),
-                letterKey("u", upper, extras = listOf("ü", "ú", "ù", "û", "ū", "ů", "ű", "ų")),
-                letterKey("i", upper, extras = listOf("í", "ì", "î", "ï", "ī", "į", "ı")),
-                letterKey("o", upper, extras = listOf("ö", "õ", "ó", "ò", "ô", "œ", "ø", "ō", "ő")),
-                letterKey("p", upper),
+                letterKey("q", upper, metrics),
+                letterKey("w", upper, metrics, extras = listOf("ŵ")),
+                letterKey("e", upper, metrics, extras = listOf("é", "è", "ê", "ë", "ē", "ė", "ę", "ě")),
+                letterKey("r", upper, metrics, extras = listOf("ř", "ŕ", "ŗ")),
+                letterKey("t", upper, metrics, extras = listOf("ť", "ț", "ţ", "þ", "ŧ")),
+                letterKey("y", upper, metrics, extras = listOf("ý", "ÿ", "ŷ")),
+                letterKey("u", upper, metrics, extras = listOf("ü", "ú", "ù", "û", "ū", "ů", "ű", "ų")),
+                letterKey("i", upper, metrics, extras = listOf("í", "ì", "î", "ï", "ī", "į", "ı")),
+                letterKey("o", upper, metrics, extras = listOf("ö", "õ", "ó", "ò", "ô", "œ", "ø", "ō", "ő")),
+                letterKey("p", upper, metrics),
             ),
-            keyGapDp = 4.57f,
+            sideInsetDp = metrics.sideMarginDp,
+            keyGapDp = metrics.keyGapWideDp,
+            heightDp = metrics.rowHeightDp,
         )
         val row3 = RowSpec(
             keys = listOf(
-                letterKey("a", upper, hint = "@", extras = listOf("@", "ä", "á", "à", "â", "ã", "å", "æ", "ā", "ą")),
-                letterKey("s", upper, hint = "#", extras = listOf("#", "š", "ß", "ś", "ş", "ș")),
-                letterKey("d", upper, hint = "$", extras = listOf("$", "€", "₽", "£", "¥", "ď", "đ", "ð")),
-                letterKey("f", upper, hint = "%", extras = listOf("%", "‰")),
-                letterKey("g", upper, hint = "&", extras = listOf("&", "ğ", "ģ", "ġ", "ĝ")),
-                letterKey("h", upper, hint = "-", extras = listOf("-", "—", "–", "_", "ĥ", "ħ")),
-                letterKey("j", upper, hint = "+", extras = listOf("+", "±", "ĵ")),
-                letterKey("k", upper, hint = "(", extras = listOf("(", "[", "{", "<", "ķ")),
-                letterKey("l", upper, hint = ")", extras = listOf(")", "]", "}", ">", "ł", "ļ", "ľ", "ĺ")),
+                letterKey("a", upper, metrics, hint = "@", extras = listOf("@", "ä", "á", "à", "â", "ã", "å", "æ", "ā", "ą")),
+                letterKey("s", upper, metrics, hint = "#", extras = listOf("#", "š", "ß", "ś", "ş", "ș")),
+                letterKey("d", upper, metrics, hint = "$", extras = listOf("$", "€", "₽", "£", "¥", "ď", "đ", "ð")),
+                letterKey("f", upper, metrics, hint = "%", extras = listOf("%", "‰")),
+                letterKey("g", upper, metrics, hint = "&", extras = listOf("&", "ğ", "ģ", "ġ", "ĝ")),
+                letterKey("h", upper, metrics, hint = "-", extras = listOf("-", "—", "–", "_", "ĥ", "ħ")),
+                letterKey("j", upper, metrics, hint = "+", extras = listOf("+", "±", "ĵ")),
+                letterKey("k", upper, metrics, hint = "(", extras = listOf("(", "[", "{", "<", "ķ")),
+                letterKey("l", upper, metrics, hint = ")", extras = listOf(")", "]", "}", ">", "ł", "ļ", "ľ", "ĺ")),
             ),
-            sideInsetDp = Theme.EN_ROW3_INSET_DP,
-            keyGapDp = Theme.KEY_GAP_TIGHT_DP,
+            sideInsetDp = metrics.enRow3InsetDp(totalWidthDp),
+            keyGapDp = metrics.keyGapTightDp,
+            heightDp = metrics.rowHeightDp,
         )
         val row4 = RowSpec(
             keys = buildList {
@@ -85,16 +96,16 @@ object Layouts {
                         weight = 1.44f,
                         icon = KeyIcon.SHIFT,
                         showTapPreview = false,
-                        extraGapRightDp = Theme.EN_ROW4_EXTRA_SIDE_GAP_DP,
+                        extraGapRightDp = metrics.enRow4ExtraSideGapDp,
                     )
                 )
-                add(letterKey("z", upper, hint = "*", extras = listOf("*", "ž", "ź", "ż")))
-                add(letterKey("x", upper, hint = "\"", extras = listOf("\"", "“", "”", "„", "«", "»")))
-                add(letterKey("c", upper, hint = "'", extras = listOf("'", "’", "‘", "`", "ç", "č", "ć")))
-                add(letterKey("v", upper, hint = ":", extras = listOf(":")))
-                add(letterKey("b", upper, hint = ";", extras = listOf(";")))
-                add(letterKey("n", upper, hint = "!", extras = listOf("!", "ñ", "ń", "ň", "ņ", "ŋ", "¡")))
-                add(letterKey("m", upper, hint = "?", extras = listOf("?", "¿")))
+                add(letterKey("z", upper, metrics, hint = "*", extras = listOf("*", "ž", "ź", "ż")))
+                add(letterKey("x", upper, metrics, hint = "\"", extras = listOf("\"", "“", "”", "„", "«", "»")))
+                add(letterKey("c", upper, metrics, hint = "'", extras = listOf("'", "’", "‘", "`", "ç", "č", "ć")))
+                add(letterKey("v", upper, metrics, hint = ":", extras = listOf(":")))
+                add(letterKey("b", upper, metrics, hint = ";", extras = listOf(";")))
+                add(letterKey("n", upper, metrics, hint = "!", extras = listOf("!", "ñ", "ń", "ň", "ņ", "ŋ", "¡")))
+                add(letterKey("m", upper, metrics, hint = "?", extras = listOf("?", "¿")))
                 add(
                     KeySpec(
                         label = "",
@@ -103,48 +114,57 @@ object Layouts {
                         weight = 1.44f,
                         icon = KeyIcon.BACKSPACE,
                         showTapPreview = false,
-                        extraGapLeftDp = Theme.EN_ROW4_EXTRA_SIDE_GAP_DP,
+                        extraGapLeftDp = metrics.enRow4ExtraSideGapDp,
                     )
                 )
             },
-            keyGapDp = Theme.KEY_GAP_TIGHT_DP,
+            sideInsetDp = metrics.sideMarginDp,
+            keyGapDp = metrics.keyGapTightDp,
+            heightDp = metrics.rowHeightDp,
         )
-        return listOf(numberRow, row2, row3, row4, buildBottomRow(Language.EN, isSymbols = false))
+        return listOf(buildNumberRow(metrics), row2, row3, row4, buildBottomRow(Language.EN, isSymbols = false, metrics = metrics))
     }
 
-    private fun buildRussianLetters(shiftState: ShiftState): List<RowSpec> {
+    private fun buildRussianLetters(
+        shiftState: ShiftState,
+        metrics: KeyboardMetrics,
+    ): List<RowSpec> {
         val upper = shiftState != ShiftState.LOWER
         val row2 = RowSpec(
             keys = listOf(
-                letterKey("й", upper),
-                letterKey("ц", upper),
-                letterKey("у", upper, extras = listOf("ў", "ү", "ұ")),
-                letterKey("к", upper, extras = listOf("қ", "ќ")),
-                letterKey("е", upper, hint = "ё", extras = listOf("ё", "є", "ѣ", "é")),
-                letterKey("н", upper, extras = listOf("ң", "њ")),
-                letterKey("г", upper, extras = listOf("ґ", "ғ", "ѓ")),
-                letterKey("ш", upper),
-                letterKey("щ", upper),
-                letterKey("з", upper),
-                letterKey("х", upper, extras = listOf("ҳ")),
+                letterKey("й", upper, metrics),
+                letterKey("ц", upper, metrics),
+                letterKey("у", upper, metrics, extras = listOf("ў", "ү", "ұ")),
+                letterKey("к", upper, metrics, extras = listOf("қ", "ќ")),
+                letterKey("е", upper, metrics, hint = "ё", extras = listOf("ё", "є", "ѣ", "é")),
+                letterKey("н", upper, metrics, extras = listOf("ң", "њ")),
+                letterKey("г", upper, metrics, extras = listOf("ґ", "ғ", "ѓ")),
+                letterKey("ш", upper, metrics),
+                letterKey("щ", upper, metrics),
+                letterKey("з", upper, metrics),
+                letterKey("х", upper, metrics, extras = listOf("ҳ")),
             ),
-            keyGapDp = 4.57f,
+            sideInsetDp = metrics.sideMarginDp,
+            keyGapDp = metrics.keyGapWideDp,
+            heightDp = metrics.rowHeightDp,
         )
         val row3 = RowSpec(
             keys = listOf(
-                letterKey("ф", upper, hint = "@", extras = listOf("@")),
-                letterKey("ы", upper, hint = "#", extras = listOf("#", "№")),
-                letterKey("в", upper, hint = "₽", extras = listOf("₽", "$", "€", "£", "¥", "₴", "₸", "₿")),
-                letterKey("а", upper, hint = "%", extras = listOf("%", "‰", "ә")),
-                letterKey("п", upper, hint = "&", extras = listOf("&", "§")),
-                letterKey("р", upper, hint = "-", extras = listOf("-", "—", "–", "_")),
-                letterKey("о", upper, hint = "+", extras = listOf("+", "±", "ө")),
-                letterKey("л", upper, hint = "(", extras = listOf("(", "«", "[", "{", "<")),
-                letterKey("д", upper, hint = ")", extras = listOf(")", "»", "]", "}", ">")),
-                letterKey("ж", upper, hint = "/", extras = listOf("/", "\\", "|")),
-                letterKey("э", upper, hint = "~", extras = listOf("~", "`", "є")),
+                letterKey("ф", upper, metrics, hint = "@", extras = listOf("@")),
+                letterKey("ы", upper, metrics, hint = "#", extras = listOf("#", "№")),
+                letterKey("в", upper, metrics, hint = "₽", extras = listOf("₽", "$", "€", "£", "¥", "₴", "₸", "₿")),
+                letterKey("а", upper, metrics, hint = "%", extras = listOf("%", "‰", "ә")),
+                letterKey("п", upper, metrics, hint = "&", extras = listOf("&", "§")),
+                letterKey("р", upper, metrics, hint = "-", extras = listOf("-", "—", "–", "_")),
+                letterKey("о", upper, metrics, hint = "+", extras = listOf("+", "±", "ө")),
+                letterKey("л", upper, metrics, hint = "(", extras = listOf("(", "«", "[", "{", "<")),
+                letterKey("д", upper, metrics, hint = ")", extras = listOf(")", "»", "]", "}", ">")),
+                letterKey("ж", upper, metrics, hint = "/", extras = listOf("/", "\\", "|")),
+                letterKey("э", upper, metrics, hint = "~", extras = listOf("~", "`", "є")),
             ),
-            keyGapDp = Theme.KEY_GAP_TIGHT_DP,
+            sideInsetDp = metrics.sideMarginDp,
+            keyGapDp = metrics.keyGapTightDp,
+            heightDp = metrics.rowHeightDp,
         )
         val row4 = RowSpec(
             keys = buildList {
@@ -158,15 +178,15 @@ object Layouts {
                         showTapPreview = false,
                     )
                 )
-                add(letterKey("я", upper, hint = "*", extras = listOf("*", "…")))
-                add(letterKey("ч", upper, hint = "\"", extras = listOf("\"", "«", "»", "„", "“", "”")))
-                add(letterKey("с", upper, hint = "'", extras = listOf("'", "’", "‘", "`")))
-                add(letterKey("м", upper, hint = ":", extras = listOf(":")))
-                add(letterKey("и", upper, hint = ";", extras = listOf(";", "і", "ї")))
-                add(letterKey("т", upper, hint = "!", extras = listOf("!", "¡")))
-                add(letterKey("ь", upper, hint = "ъ", extras = listOf("ъ")))
-                add(letterKey("б", upper, hint = "?", extras = listOf("?", "¿")))
-                add(letterKey("ю", upper, hint = "_", extras = listOf("_", "—", "–")))
+                add(letterKey("я", upper, metrics, hint = "*", extras = listOf("*", "…")))
+                add(letterKey("ч", upper, metrics, hint = "\"", extras = listOf("\"", "«", "»", "„", "“", "”")))
+                add(letterKey("с", upper, metrics, hint = "'", extras = listOf("'", "’", "‘", "`")))
+                add(letterKey("м", upper, metrics, hint = ":", extras = listOf(":")))
+                add(letterKey("и", upper, metrics, hint = ";", extras = listOf(";", "і", "ї")))
+                add(letterKey("т", upper, metrics, hint = "!", extras = listOf("!", "¡")))
+                add(letterKey("ь", upper, metrics, hint = "ъ", extras = listOf("ъ")))
+                add(letterKey("б", upper, metrics, hint = "?", extras = listOf("?", "¿")))
+                add(letterKey("ю", upper, metrics, hint = "_", extras = listOf("_", "—", "–")))
                 add(
                     KeySpec(
                         label = "",
@@ -178,46 +198,55 @@ object Layouts {
                     )
                 )
             },
-            keyGapDp = 3.62f,
+            sideInsetDp = metrics.sideMarginDp,
+            keyGapDp = metrics.ruRow4KeyGapDp,
+            heightDp = metrics.rowHeightDp,
         )
-        return listOf(numberRow, row2, row3, row4, buildBottomRow(Language.RU, isSymbols = false))
+        return listOf(buildNumberRow(metrics), row2, row3, row4, buildBottomRow(Language.RU, isSymbols = false, metrics = metrics))
     }
 
-    private fun buildSymbolsPage1(language: Language): List<RowSpec> {
+    private fun buildSymbolsPage1(
+        language: Language,
+        metrics: KeyboardMetrics,
+    ): List<RowSpec> {
         val currencyKey = if (language == Language.RU) {
-            symKey("₽", hint = "$", extras = listOf("$", "€", "£", "¥", "¢", "₿", "₴", "₸"))
+            symKey("₽", metrics, hint = "$", extras = listOf("$", "€", "£", "¥", "¢", "₿", "₴", "₸"))
         } else {
-            symKey("$", hint = "₽", extras = listOf("₽", "€", "£", "¥", "¢", "₿", "₴", "₸"))
+            symKey("$", metrics, hint = "₽", extras = listOf("₽", "€", "£", "¥", "¢", "₿", "₴", "₸"))
         }
         val row2 = RowSpec(
             keys = listOf(
-                symKey("\\", extras = listOf("|", "/")),
-                symKey("<", extras = listOf("≤", "‹", "«")),
-                symKey(">", extras = listOf("≥", "›", "»")),
-                symKey("«", extras = listOf("‹", "“", "„")),
-                symKey("»", extras = listOf("›", "”")),
-                symKey("{", extras = listOf("[", "(")),
-                symKey("}", extras = listOf("]", ")")),
-                symKey("[", extras = listOf("{", "(")),
-                symKey("]", extras = listOf("}", ")")),
-                symKey("=", extras = listOf("≠", "≈", "≡", "∞")),
+                symKey("\\", metrics, extras = listOf("|", "/")),
+                symKey("<", metrics, extras = listOf("≤", "‹", "«")),
+                symKey(">", metrics, extras = listOf("≥", "›", "»")),
+                symKey("«", metrics, extras = listOf("‹", "“", "„")),
+                symKey("»", metrics, extras = listOf("›", "”")),
+                symKey("{", metrics, extras = listOf("[", "(")),
+                symKey("}", metrics, extras = listOf("]", ")")),
+                symKey("[", metrics, extras = listOf("{", "(")),
+                symKey("]", metrics, extras = listOf("}", ")")),
+                symKey("=", metrics, extras = listOf("≠", "≈", "≡", "∞")),
             ),
-            keyGapDp = 4.57f,
+            sideInsetDp = metrics.sideMarginDp,
+            keyGapDp = metrics.keyGapWideDp,
+            heightDp = metrics.rowHeightDp,
         )
         val row3 = RowSpec(
             keys = listOf(
-                symKey("&", hint = "§", extras = listOf("§", "¶")),
-                symKey("#", hint = "№", extras = listOf("№")),
+                symKey("&", metrics, hint = "§", extras = listOf("§", "¶")),
+                symKey("#", metrics, hint = "№", extras = listOf("№")),
                 currencyKey,
-                symKey("%", hint = "‰", extras = listOf("‰", "‱")),
-                symKey("_", hint = "-", extras = listOf("-", "—", "–")),
-                symKey("-", hint = "—", extras = listOf("—", "–", "_", "•")),
-                symKey("+", hint = "±", extras = listOf("±")),
-                symKey("(", hint = "‹", extras = listOf("‹", "[", "{", "<")),
-                symKey(")", hint = "›", extras = listOf("›", "]", "}", ">")),
-                symKey("/", hint = "\\", extras = listOf("\\", "|", "÷")),
+                symKey("%", metrics, hint = "‰", extras = listOf("‰", "‱")),
+                symKey("_", metrics, hint = "-", extras = listOf("-", "—", "–")),
+                symKey("-", metrics, hint = "—", extras = listOf("—", "–", "_", "•")),
+                symKey("+", metrics, hint = "±", extras = listOf("±")),
+                symKey("(", metrics, hint = "‹", extras = listOf("‹", "[", "{", "<")),
+                symKey(")", metrics, hint = "›", extras = listOf("›", "]", "}", ">")),
+                symKey("/", metrics, hint = "\\", extras = listOf("\\", "|", "÷")),
             ),
-            keyGapDp = Theme.KEY_GAP_TIGHT_DP,
+            sideInsetDp = metrics.sideMarginDp,
+            keyGapDp = metrics.keyGapTightDp,
+            heightDp = metrics.rowHeightDp,
         )
         val row4 = RowSpec(
             keys = listOf(
@@ -227,16 +256,16 @@ object Layouts {
                     style = KeyStyle.MODIFIER,
                     weight = 1.30f,
                     showTapPreview = false,
-                    textSizeDp = Theme.TEXT_MOD_DP,
+                    textSizeDp = metrics.textModDp,
                 ),
-                symKey("@", hint = "~", extras = listOf("~", "`")),
-                symKey("*", hint = "…", extras = listOf("…", "†", "‡", "★", "×")),
-                symKey("\"", hint = "“", extras = listOf("“", "”", "„", "«", "»")),
-                symKey("'", hint = "’", extras = listOf("’", "‘", "‚", "`", "‹", "›")),
-                symKey(":", hint = "{", extras = listOf("{", "[")),
-                symKey(";", hint = "}", extras = listOf("}", "]")),
-                symKey("!", hint = "¡", extras = listOf("¡", "‼")),
-                symKey("?", hint = "¿", extras = listOf("¿", "‽")),
+                symKey("@", metrics, hint = "~", extras = listOf("~", "`")),
+                symKey("*", metrics, hint = "…", extras = listOf("…", "†", "‡", "★", "×")),
+                symKey("\"", metrics, hint = "“", extras = listOf("“", "”", "„", "«", "»")),
+                symKey("'", metrics, hint = "’", extras = listOf("’", "‘", "‚", "`", "‹", "›")),
+                symKey(":", metrics, hint = "{", extras = listOf("{", "[")),
+                symKey(";", metrics, hint = "}", extras = listOf("}", "]")),
+                symKey("!", metrics, hint = "¡", extras = listOf("¡", "‼")),
+                symKey("?", metrics, hint = "¿", extras = listOf("¿", "‽")),
                 KeySpec(
                     label = "",
                     action = KeyAction.Backspace,
@@ -246,46 +275,55 @@ object Layouts {
                     showTapPreview = false,
                 ),
             ),
-            keyGapDp = Theme.KEY_GAP_TIGHT_DP,
+            sideInsetDp = metrics.sideMarginDp,
+            keyGapDp = metrics.keyGapTightDp,
+            heightDp = metrics.rowHeightDp,
         )
-        return listOf(numberRow, row2, row3, row4, buildBottomRow(language, isSymbols = true))
+        return listOf(buildNumberRow(metrics), row2, row3, row4, buildBottomRow(language, isSymbols = true, metrics = metrics))
     }
 
-    private fun buildSymbolsPage2(language: Language): List<RowSpec> {
+    private fun buildSymbolsPage2(
+        language: Language,
+        metrics: KeyboardMetrics,
+    ): List<RowSpec> {
         val currencyKey = if (language == Language.RU) {
-            symKey("₽", hint = "$", extras = listOf("$", "€", "£", "¥", "¢", "₿", "₴", "₸"))
+            symKey("₽", metrics, hint = "$", extras = listOf("$", "€", "£", "¥", "¢", "₿", "₴", "₸"))
         } else {
-            symKey("$", hint = "₽", extras = listOf("₽", "€", "£", "¥", "¢", "₿", "₴", "₸"))
+            symKey("$", metrics, hint = "₽", extras = listOf("₽", "€", "£", "¥", "¢", "₿", "₴", "₸"))
         }
         val row2 = RowSpec(
             keys = listOf(
-                symKey("&", hint = "§", extras = listOf("§", "¶")),
-                symKey("#", hint = "№", extras = listOf("№")),
+                symKey("&", metrics, hint = "§", extras = listOf("§", "¶")),
+                symKey("#", metrics, hint = "№", extras = listOf("№")),
                 currencyKey,
-                symKey("%", extras = listOf("‰", "‱")),
-                symKey("_", hint = "-", extras = listOf("-", "—", "–")),
-                symKey("\"", hint = "«", extras = listOf("«", "»", "“", "”", "„")),
-                symKey("'", hint = "»", extras = listOf("»", "«", "’", "‘", "`")),
-                symKey("(", hint = "‹", extras = listOf("‹", "[", "{", "<")),
-                symKey(")", hint = "›", extras = listOf("›", "]", "}", ">")),
-                symKey("/", hint = "\\", extras = listOf("\\", "|", "÷")),
+                symKey("%", metrics, extras = listOf("‰", "‱")),
+                symKey("_", metrics, hint = "-", extras = listOf("-", "—", "–")),
+                symKey("\"", metrics, hint = "«", extras = listOf("«", "»", "“", "”", "„")),
+                symKey("'", metrics, hint = "»", extras = listOf("»", "«", "’", "‘", "`")),
+                symKey("(", metrics, hint = "‹", extras = listOf("‹", "[", "{", "<")),
+                symKey(")", metrics, hint = "›", extras = listOf("›", "]", "}", ">")),
+                symKey("/", metrics, hint = "\\", extras = listOf("\\", "|", "÷")),
             ),
-            keyGapDp = 4.57f,
+            sideInsetDp = metrics.sideMarginDp,
+            keyGapDp = metrics.keyGapWideDp,
+            heightDp = metrics.rowHeightDp,
         )
         val row3 = RowSpec(
             keys = listOf(
-                symKey("×", extras = listOf("⋅", "∗")),
-                symKey("÷", extras = listOf("∕")),
-                symKey("^", extras = listOf("↑", "↓", "←", "→")),
-                symKey("√", extras = listOf("∛", "∜")),
-                symKey("Δ", extras = listOf("Ω", "Σ", "Π", "μ", "β", "λ")),
-                symKey("-", hint = "—", extras = listOf("—", "–", "_", "−")),
-                symKey("+", hint = "±", extras = listOf("±")),
-                symKey("<", hint = "≤", extras = listOf("≤", "≪", "‹", "«")),
-                symKey(">", hint = "≥", extras = listOf("≥", "≫", "›", "»")),
-                symKey("=", hint = "≠", extras = listOf("≠", "≈", "≡", "∞")),
+                symKey("×", metrics, extras = listOf("⋅", "∗")),
+                symKey("÷", metrics, extras = listOf("∕")),
+                symKey("^", metrics, extras = listOf("↑", "↓", "←", "→")),
+                symKey("√", metrics, extras = listOf("∛", "∜")),
+                symKey("Δ", metrics, extras = listOf("Ω", "Σ", "Π", "μ", "β", "λ")),
+                symKey("-", metrics, hint = "—", extras = listOf("—", "–", "_", "−")),
+                symKey("+", metrics, hint = "±", extras = listOf("±")),
+                symKey("<", metrics, hint = "≤", extras = listOf("≤", "≪", "‹", "«")),
+                symKey(">", metrics, hint = "≥", extras = listOf("≥", "≫", "›", "»")),
+                symKey("=", metrics, hint = "≠", extras = listOf("≠", "≈", "≡", "∞")),
             ),
-            keyGapDp = Theme.KEY_GAP_TIGHT_DP,
+            sideInsetDp = metrics.sideMarginDp,
+            keyGapDp = metrics.keyGapTightDp,
+            heightDp = metrics.rowHeightDp,
         )
         val row4 = RowSpec(
             keys = listOf(
@@ -295,16 +333,16 @@ object Layouts {
                     style = KeyStyle.MODIFIER,
                     weight = 1.30f,
                     showTapPreview = false,
-                    textSizeDp = Theme.TEXT_MOD_DP,
+                    textSizeDp = metrics.textModDp,
                 ),
-                symKey("α", hint = "π", extras = listOf("π", "β", "γ", "δ", "μ", "λ", "σ", "ω", "Ω")),
-                symKey("°", hint = "∅", extras = listOf("∅", "′", "″", "℃", "℉")),
-                symKey("•", hint = "©", extras = listOf("©", "®", "™", "♪", "♥", "♠", "♦", "♣")),
-                symKey("|", extras = listOf("¦", "\\")),
-                symKey("{", extras = listOf("[", "(")),
-                symKey("}", extras = listOf("]", ")")),
-                symKey("[", extras = listOf("{", "(")),
-                symKey("]", extras = listOf("}", ")")),
+                symKey("α", metrics, hint = "π", extras = listOf("π", "β", "γ", "δ", "μ", "λ", "σ", "ω", "Ω")),
+                symKey("°", metrics, hint = "∅", extras = listOf("∅", "′", "″", "℃", "℉")),
+                symKey("•", metrics, hint = "©", extras = listOf("©", "®", "™", "♪", "♥", "♠", "♦", "♣")),
+                symKey("|", metrics, extras = listOf("¦", "\\")),
+                symKey("{", metrics, extras = listOf("[", "(")),
+                symKey("}", metrics, extras = listOf("]", ")")),
+                symKey("[", metrics, extras = listOf("{", "(")),
+                symKey("]", metrics, extras = listOf("}", ")")),
                 KeySpec(
                     label = "",
                     action = KeyAction.Backspace,
@@ -314,39 +352,45 @@ object Layouts {
                     showTapPreview = false,
                 ),
             ),
-            keyGapDp = Theme.KEY_GAP_TIGHT_DP,
+            sideInsetDp = metrics.sideMarginDp,
+            keyGapDp = metrics.keyGapTightDp,
+            heightDp = metrics.rowHeightDp,
         )
-        return listOf(numberRow, row2, row3, row4, buildBottomRow(language, isSymbols = true))
+        return listOf(buildNumberRow(metrics), row2, row3, row4, buildBottomRow(language, isSymbols = true, metrics = metrics))
     }
 
-    private fun buildNumpad(): List<RowSpec> {
+    private fun buildNumpad(metrics: KeyboardMetrics): List<RowSpec> {
         val row1 = RowSpec(
             keys = listOf("(", ")", "<", ">", "≈", "≠", "%", "‰").map { sym ->
                 KeySpec(
                     label = sym,
                     action = KeyAction.CommitText(sym),
                     style = KeyStyle.DIGIT,
-                    textSizeDp = Theme.TEXT_DIGIT_DP,
+                    textSizeDp = metrics.textDigitDp,
                 )
             },
-            keyGapDp = Theme.KEY_GAP_DEFAULT_DP,
+            sideInsetDp = metrics.sideMarginDp,
+            keyGapDp = metrics.keyGapDefaultDp,
+            heightDp = metrics.rowHeightDp,
         )
         val row2 = RowSpec(
             keys = listOf(
-                numpadOp("+"),
-                numpadDigit("1"),
-                numpadDigit("2"),
-                numpadDigit("3"),
-                numpadOp("-"),
+                numpadOp("+", metrics),
+                numpadDigit("1", metrics),
+                numpadDigit("2", metrics),
+                numpadDigit("3", metrics),
+                numpadOp("-", metrics),
             ),
-            keyGapDp = Theme.KEY_GAP_DEFAULT_DP,
+            sideInsetDp = metrics.sideMarginDp,
+            keyGapDp = metrics.keyGapDefaultDp,
+            heightDp = metrics.rowHeightDp,
         )
         val row3 = RowSpec(
             keys = listOf(
-                numpadOp("*"),
-                numpadDigit("4"),
-                numpadDigit("5"),
-                numpadDigit("6"),
+                numpadOp("*", metrics),
+                numpadDigit("4", metrics),
+                numpadDigit("5", metrics),
+                numpadDigit("6", metrics),
                 KeySpec(
                     label = "",
                     action = KeyAction.Space,
@@ -356,14 +400,16 @@ object Layouts {
                     showTapPreview = false,
                 ),
             ),
-            keyGapDp = Theme.KEY_GAP_DEFAULT_DP,
+            sideInsetDp = metrics.sideMarginDp,
+            keyGapDp = metrics.keyGapDefaultDp,
+            heightDp = metrics.rowHeightDp,
         )
         val row4 = RowSpec(
             keys = listOf(
-                numpadOp("/"),
-                numpadDigit("7"),
-                numpadDigit("8"),
-                numpadDigit("9"),
+                numpadOp("/", metrics),
+                numpadDigit("7", metrics),
+                numpadDigit("8", metrics),
+                numpadDigit("9", metrics),
                 KeySpec(
                     label = "",
                     action = KeyAction.Backspace,
@@ -373,7 +419,9 @@ object Layouts {
                     showTapPreview = false,
                 ),
             ),
-            keyGapDp = Theme.KEY_GAP_DEFAULT_DP,
+            sideInsetDp = metrics.sideMarginDp,
+            keyGapDp = metrics.keyGapDefaultDp,
+            heightDp = metrics.rowHeightDp,
         )
         val row5 = RowSpec(
             keys = listOf(
@@ -383,7 +431,7 @@ object Layouts {
                     style = KeyStyle.MODIFIER,
                     weight = 1.0f,
                     showTapPreview = false,
-                    textSizeDp = Theme.TEXT_MOD_DP,
+                    textSizeDp = metrics.textModDp,
                 ),
                 KeySpec(
                     label = "#1?",
@@ -391,25 +439,25 @@ object Layouts {
                     style = KeyStyle.MODIFIER,
                     weight = 1.0f,
                     showTapPreview = false,
-                    textSizeDp = Theme.TEXT_MOD_DP,
+                    textSizeDp = metrics.textModDp,
                 ),
                 KeySpec(
                     label = ",",
                     action = KeyAction.CommitText(","),
                     style = KeyStyle.PUNCTUATION,
                     weight = 1.0f,
-                    textSizeDp = Theme.TEXT_DIGIT_DP,
+                    textSizeDp = metrics.textDigitDp,
                 ),
-                numpadDigit("0"),
+                numpadDigit("0", metrics),
                 KeySpec(
                     label = ".",
                     action = KeyAction.CommitText("."),
                     style = KeyStyle.PUNCTUATION,
                     weight = 1.0f,
                     popup = periodPopup,
-                    textSizeDp = Theme.TEXT_DIGIT_DP,
+                    textSizeDp = metrics.textDigitDp,
                 ),
-                numpadOp("="),
+                numpadOp("=", metrics),
                 KeySpec(
                     label = "",
                     action = KeyAction.Enter,
@@ -419,13 +467,18 @@ object Layouts {
                     showTapPreview = false,
                 ),
             ),
-            keyGapDp = Theme.KEY_GAP_DEFAULT_DP,
-            heightDp = Theme.BOTTOM_ROW_HEIGHT_DP,
+            sideInsetDp = metrics.sideMarginDp,
+            keyGapDp = metrics.keyGapDefaultDp,
+            heightDp = metrics.bottomRowHeightDp,
         )
         return listOf(row1, row2, row3, row4, row5)
     }
 
-    private fun buildBottomRow(language: Language, isSymbols: Boolean): RowSpec {
+    private fun buildBottomRow(
+        language: Language,
+        isSymbols: Boolean,
+        metrics: KeyboardMetrics,
+    ): RowSpec {
         // Measured widths on 1080px: [130, 109, 87, 444, 87, 163]
         val firstKey = if (isSymbols) {
             KeySpec(
@@ -434,7 +487,7 @@ object Layouts {
                 style = KeyStyle.MODIFIER,
                 weight = 1.30f,
                 showTapPreview = false,
-                textSizeDp = Theme.TEXT_MOD_DP,
+                textSizeDp = metrics.textModDp,
             )
         } else {
             KeySpec(
@@ -443,7 +496,7 @@ object Layouts {
                 style = KeyStyle.MODIFIER,
                 weight = 1.30f,
                 showTapPreview = false,
-                textSizeDp = Theme.TEXT_MOD_DP,
+                textSizeDp = metrics.textModDp,
             )
         }
         val secondKey = if (isSymbols) {
@@ -474,7 +527,7 @@ object Layouts {
                     action = KeyAction.CommitText(","),
                     style = KeyStyle.PUNCTUATION,
                     weight = 0.87f,
-                    textSizeDp = Theme.TEXT_LETTER_LOWER_DP,
+                    textSizeDp = metrics.textLetterLowerDp,
                 ),
                 KeySpec(
                     label = language.spaceLabel,
@@ -482,7 +535,7 @@ object Layouts {
                     style = KeyStyle.SPACE,
                     weight = 4.44f,
                     showTapPreview = false,
-                    textSizeDp = Theme.TEXT_SPACE_DP,
+                    textSizeDp = metrics.textSpaceDp,
                 ),
                 KeySpec(
                     label = ".",
@@ -490,7 +543,7 @@ object Layouts {
                     style = KeyStyle.PUNCTUATION,
                     weight = 0.87f,
                     popup = periodPopup,
-                    textSizeDp = Theme.TEXT_LETTER_LOWER_DP,
+                    textSizeDp = metrics.textLetterLowerDp,
                 ),
                 KeySpec(
                     label = "",
@@ -501,25 +554,28 @@ object Layouts {
                     showTapPreview = false,
                 ),
             ),
-            keyGapDp = Theme.KEY_GAP_TIGHT_DP,
-            heightDp = Theme.BOTTOM_ROW_HEIGHT_DP,
+            sideInsetDp = metrics.sideMarginDp,
+            keyGapDp = metrics.keyGapTightDp,
+            heightDp = metrics.bottomRowHeightDp,
         )
     }
 
     private fun digitKey(
         digit: String,
+        metrics: KeyboardMetrics,
         extras: List<String>? = null,
     ): KeySpec = KeySpec(
         label = digit,
         action = KeyAction.CommitText(digit),
         style = KeyStyle.DIGIT,
         popup = extras?.let(PopupSpec::ofAlternates),
-        textSizeDp = Theme.TEXT_DIGIT_DP,
+        textSizeDp = metrics.textDigitDp,
     )
 
     private fun letterKey(
         lowerChar: String,
         upper: Boolean,
+        metrics: KeyboardMetrics,
         hint: String? = null,
         extras: List<String>? = null,
     ): KeySpec {
@@ -533,7 +589,7 @@ object Layouts {
             action = KeyAction.CommitText(ch),
             hint = resolvedHint,
             popup = resolvedExtras?.let(PopupSpec::ofAlternates),
-            textSizeDp = if (upper) Theme.TEXT_LETTER_UPPER_DP else Theme.TEXT_LETTER_LOWER_DP,
+            textSizeDp = if (upper) metrics.textLetterUpperDp else metrics.textLetterLowerDp,
         )
     }
 
@@ -545,6 +601,7 @@ object Layouts {
 
     private fun symKey(
         symbol: String,
+        metrics: KeyboardMetrics,
         hint: String? = null,
         extras: List<String>? = null,
     ): KeySpec = KeySpec(
@@ -552,22 +609,22 @@ object Layouts {
         action = KeyAction.CommitText(symbol),
         hint = hint,
         popup = extras?.let(PopupSpec::ofAlternates),
-        textSizeDp = Theme.TEXT_DIGIT_DP,
+        textSizeDp = metrics.textDigitDp,
     )
 
-    private fun numpadDigit(digit: String): KeySpec = KeySpec(
+    private fun numpadDigit(digit: String, metrics: KeyboardMetrics): KeySpec = KeySpec(
         label = digit,
         action = KeyAction.CommitText(digit),
         style = KeyStyle.CHARACTER,
         weight = 2.2f,
-        textSizeDp = Theme.TEXT_NUMPAD_DIGIT_DP,
+        textSizeDp = metrics.textNumpadDigitDp,
     )
 
-    private fun numpadOp(symbol: String): KeySpec = KeySpec(
+    private fun numpadOp(symbol: String, metrics: KeyboardMetrics): KeySpec = KeySpec(
         label = symbol,
         action = KeyAction.CommitText(symbol),
         style = KeyStyle.PUNCTUATION,
         weight = 1.0f,
-        textSizeDp = Theme.TEXT_DIGIT_DP,
+        textSizeDp = metrics.textDigitDp,
     )
 }
