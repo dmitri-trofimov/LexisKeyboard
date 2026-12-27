@@ -25,6 +25,10 @@ android {
         compose = true
     }
 
+    androidResources {
+        noCompress += "bin"
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -96,8 +100,10 @@ val checkImeUiIsolation by tasks.registering {
     description = "Verify IME core files stay pure Kotlin + Android Canvas without Compose/Material imports."
     val imeFiles = listOf(
         "AutoCapitalizer.kt",
+        "BinaryLexicon.kt",
         "ClipboardController.kt",
         "GeminiLiveTranscriber.kt",
+        "GeminiTextAssistant.kt",
         "InlineAutofillBarView.kt",
         "InlineAutofillController.kt",
         "LexisKeyboardService.kt",
@@ -109,7 +115,12 @@ val checkImeUiIsolation by tasks.registering {
         "KeyPopupOverlay.kt",
         "LayoutEngine.kt",
         "Layouts.kt",
+        "PersonalDictionary.kt",
+        "PredictionEngine.kt",
+        "QuantizedMiniLm.kt",
+        "SpatialTouchModel.kt",
         "Theme.kt",
+        "TypingSessionController.kt",
         "VoiceInputController.kt",
     ).map { file("src/main/java/dev/vibecoder/lexiskeyboard/$it") }
     inputs.files(imeFiles)
@@ -172,17 +183,27 @@ val checkSpecHygiene by tasks.registering {
             throw GradleException("SPEC.md must describe current state only (found roadmap/planned heading)")
         }
         val internalNames = listOf(
+            "AiProofreadUiState",
             "AutoCapitalizer",
+            "BinaryLexicon",
             "ClipboardController",
             "ClipboardEntry",
+            "GeminiTextAssistant",
             "ImeRootView",
             "InflatedInlineChip",
             "InlineAutofillBarView",
             "InlineAutofillController",
             "InlineChipBounds",
             "InlineClipSlice",
+            "PersonalDictionary",
+            "PredictionEngine",
+            "QuantizedMiniLm",
             "QuickPasteChipView",
+            "SpatialTouchModel",
+            "SuggestionCandidate",
+            "SuggestionEvaluation",
             "TopBarTarget",
+            "TypingSessionController",
             "ClipboardPanelTarget",
             "GeminiLiveTranscriber",
             "VoiceInputController",

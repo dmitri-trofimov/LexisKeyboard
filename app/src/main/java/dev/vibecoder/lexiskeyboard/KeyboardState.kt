@@ -32,11 +32,36 @@ class KeyboardState(
     var clipboardPanelVisible: Boolean = false
         private set
 
+    var suggestionEvaluation: SuggestionEvaluation = SuggestionEvaluation.EMPTY
+        private set
+
+    var hasActiveComposingWord: Boolean = false
+        private set
+
+    var aiProofreadUiState: AiProofreadUiState = AiProofreadUiState.HIDDEN
+        private set
+
     val isPasswordField: Boolean
         get() = isPasswordInputType(inputType)
 
     val isVoiceInputAvailable: Boolean
         get() = voiceInputEnabled && !isPasswordField && page != KeyboardPage.NUMPAD
+
+    fun isShowingWordSuggestions(hasInlineAutofill: Boolean): Boolean =
+        !voiceUiState.visible &&
+            !clipboardPanelVisible &&
+            !suggestionEvaluation.isEmpty &&
+            (hasActiveComposingWord || !hasInlineAutofill)
+
+    fun updateTypingUi(
+        evaluation: SuggestionEvaluation,
+        hasComposing: Boolean,
+        proofreadState: AiProofreadUiState,
+    ) {
+        suggestionEvaluation = evaluation
+        hasActiveComposingWord = hasComposing
+        aiProofreadUiState = proofreadState
+    }
 
     private var isAutoShifted: Boolean = false
     private var autoCapsSuppressedForCursor: Boolean = false
@@ -95,6 +120,9 @@ class KeyboardState(
         this.inputType = inputType
         voiceUiState = VoiceUiState()
         clipboardPanelVisible = false
+        suggestionEvaluation = SuggestionEvaluation.EMPTY
+        hasActiveComposingWord = false
+        aiProofreadUiState = AiProofreadUiState.HIDDEN
         val inputClass = inputType and TYPE_MASK_CLASS
         page = if (inputClass == TYPE_CLASS_NUMBER || inputClass == TYPE_CLASS_PHONE) {
             KeyboardPage.NUMPAD

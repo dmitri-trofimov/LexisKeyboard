@@ -1,0 +1,282 @@
+package dev.vibecoder.lexiskeyboard
+
+import java.io.File
+import java.io.FileInputStream
+import java.nio.channels.FileChannel
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.BeforeClass
+import org.junit.Test
+
+class PredictionEngineTest {
+
+    companion object {
+        private lateinit var ruLex: BinaryLexicon
+        private lateinit var enLex: BinaryLexicon
+        private lateinit var etLex: BinaryLexicon
+        private lateinit var ruLm: QuantizedMiniLm
+        private lateinit var enLm: QuantizedMiniLm
+        private lateinit var etLm: QuantizedMiniLm
+
+        private fun resolveAssetFile(name: String): File {
+            val candidates = listOf(
+                File("src/main/assets/$name"),
+                File("app/src/main/assets/$name"),
+            )
+            return candidates.firstOrNull { it.exists() }
+                ?: error("Missing compiled language asset: $name (searched ${candidates.map { it.absolutePath }})")
+        }
+
+        private fun mapFile(file: File) = FileInputStream(file).channel.use { ch ->
+            ch.map(FileChannel.MapMode.READ_ONLY, 0L, ch.size())
+        }
+
+        @JvmStatic
+        @BeforeClass
+        fun loadCompiledAssets() {
+            ruLex = BinaryLexicon(mapFile(resolveAssetFile("lexicon_ru.bin")))
+            enLex = BinaryLexicon(mapFile(resolveAssetFile("lexicon_en.bin")))
+            etLex = BinaryLexicon(mapFile(resolveAssetFile("lexicon_et.bin")))
+            ruLm = QuantizedMiniLm(mapFile(resolveAssetFile("minilm_ru.bin")))
+            enLm = QuantizedMiniLm(mapFile(resolveAssetFile("minilm_en.bin")))
+            etLm = QuantizedMiniLm(mapFile(resolveAssetFile("minilm_et.bin")))
+        }
+    }
+
+    private fun newEngine(personal: PersonalDictionary = PersonalDictionary()): PredictionEngine =
+        PredictionEngine(
+            enLexicon = enLex,
+            etLexicon = etLex,
+            ruLexicon = ruLex,
+            enMiniLm = enLm,
+            etMiniLm = etLm,
+            ruMiniLm = ruLm,
+            personalDictionary = personal,
+        )
+
+    private fun tapsFor(engine: PredictionEngine, lang: Language, typed: String): List<SpatialTouchModel.TapSample> {
+        val spatial = engine.spatialModelFor(lang)
+        return typed.map { ch ->
+            spatial.createTap(ch.toString())
+                ?: SpatialTouchModel.TapSample(ch, ch.isUpperCase(), -1f, -1f)
+        }
+    }
+
+    @Test
+    fun yandexStripNeverEchoesUnfinishedRawPrefixDuringNormalTyping() {
+        val engine = newEngine()
+        for (prefix in listOf("клав", "прив", "сообщ", "keyb", "mess")) {
+            val lang = if (prefix[0] in 'а'..'я') Language.RU else Language.EN
+            val eval = engine.evaluateComposing(
+                language = lang,
+                typedWord = prefix,
+                taps = tapsFor(engine, lang, prefix),
+                recentWords = emptyList(),
+                autoCorrectEnabled = true,
+                restoreRussianYoEnabled = true,
+            )
+            assertFalse("Expected completions for '$prefix'", eval.isEmpty)
+            assertNull("Valid unfinished prefix '$prefix' must not force Space autocorrect", eval.autoCommitCandidate)
+            for (slot in eval.slots) {
+                assertFalse(
+                    "Raw unfinished prefix '$prefix' must NEVER be echoed in suggestion slots (${eval.slots.map { it.text }})",
+                    slot.text == prefix,
+                )
+            }
+            if (eval.slots.size >= 2) {
+                assertEquals("Primary best candidate must sit at center index 1", 1, eval.centerIndex)
+            }
+            if (prefix == "keyb") {
+                assertTrue(
+                    "Expected 'keyboard' at center for 'keyb', got ${eval.slots.map { it.text }}",
+                    eval.slots[eval.centerIndex].text.equals("keyboard", ignoreCase = true),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun recoversEarlyCharacterTyposWithoutFirstLetterLockIn() {
+        val engine = newEngine()
+
+        val cases = listOf(
+            // Transposition right at positions 1-2 + unfinished tail
+            "калвиату" to "клавиатура",
+            // Missing 1st character altogether
+            "лвиатур" to "клавиатура",
+            // Early neighbor key substitution ('л' next to 'о') where naive prefix locks onto "слобода"
+            "слобщен" to "сообщение",
+            // First-character neighbor substitution ('о' next to 'р' on ЙЦУКЕН)
+            "оаботает" to "работает",
+            // Skipped vowel in first syllable + completion
+            "прдложени" to "предложение",
+        )
+
+        for ((typo, expected) in cases) {
+            val eval = engine.evaluateComposing(
+                language = Language.RU,
+                typedWord = typo,
+                taps = tapsFor(engine, Language.RU, typo),
+                recentWords = emptyList(),
+                autoCorrectEnabled = true,
+                restoreRussianYoEnabled = true,
+            )
+            val texts = eval.slots.map { it.text }
+            assertTrue(
+                "Expected '$expected' among suggestions for early-typo '$typo', got $texts",
+                texts.any { it.equals(expected, ignoreCase = true) },
+            )
+            val primary = eval.slots.getOrNull(eval.centerIndex)?.text
+            assertEquals(
+                "Expected '$expected' as primary center suggestion for '$typo' (slots=$texts)",
+                expected,
+                primary,
+            )
+        }
+    }
+
+    @Test
+    fun predictsContextualNextWordsWithTrigramsAndQuantizedMiniLm() {
+        val engine = newEngine()
+
+        val fairyTale = engine.predictNextWord(
+            language = Language.RU,
+            recentWords = listOf("жили", "были", "дед", "да"),
+            capitalizeNext = false,
+        )
+        val fairySlots = fairyTale.slots.map { it.text }
+        assertTrue(
+            "Expected 'баба' after 'жили были дед да ', got $fairySlots",
+            fairySlots.contains("баба"),
+        )
+        assertNull("Next-word prediction must never set autoCommitCandidate", fairyTale.autoCommitCandidate)
+
+        val morning = engine.predictNextWord(
+            language = Language.RU,
+            recentWords = listOf("доброе"),
+            capitalizeNext = false,
+        )
+        assertTrue(
+            "Expected 'утро' after 'доброе ', got ${morning.slots.map { it.text }}",
+            morning.slots.any { it.text == "утро" },
+        )
+
+        val enThanks = engine.predictNextWord(
+            language = Language.EN,
+            recentWords = listOf("thank"),
+            capitalizeNext = false,
+        )
+        assertTrue(
+            "Expected 'you' after 'thank ', got ${enThanks.slots.map { it.text }}",
+            enThanks.slots.any { it.text.equals("you", ignoreCase = true) },
+        )
+    }
+
+    @Test
+    fun lazyEstonianRestoresDiacriticsAndTallinnPlacesWithoutHijackingEnglishHomographs() {
+        val engine = newEngine()
+
+        // 1. Unambiguous Estonian words & Tallinn districts restore diacritics + capitalization on EN layout
+        val unambiguousCases = listOf(
+            "aitah" to "aitäh",
+            "sunnipaev" to "sünnipäev",
+            "oismae" to "Õismäe",
+            "ulemiste" to "Ülemiste",
+        )
+        for ((asciiTyped, expectedEt) in unambiguousCases) {
+            val eval = engine.evaluateComposing(
+                language = Language.EN,
+                typedWord = asciiTyped,
+                taps = tapsFor(engine, Language.EN, asciiTyped),
+                recentWords = emptyList(),
+                autoCorrectEnabled = true,
+                restoreRussianYoEnabled = true,
+            )
+            assertNotNull(
+                "Expected auto-commit diacritic restoration for '$asciiTyped' -> '$expectedEt' (slots=${eval.slots.map { it.text }})",
+                eval.autoCommitCandidate,
+            )
+            assertEquals(expectedEt, eval.autoCommitCandidate?.text)
+            assertEquals("«$asciiTyped»", eval.slots.first().text)
+            assertTrue(eval.slots.first().isLiteralKeep)
+        }
+
+        // 2. EN/ET homograph 'too' vs 'töö' in English context MUST stay English 'too' (no forced 'töö'!)
+        val enToo = engine.evaluateComposing(
+            language = Language.EN,
+            typedWord = "too",
+            taps = tapsFor(engine, Language.EN, "too"),
+            recentWords = listOf("That", "is"),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+        )
+        assertNull(
+            "English 'That is too' must NEVER hijack 'too' into Estonian 'töö' (auto=${enToo.autoCommitCandidate})",
+            enToo.autoCommitCandidate,
+        )
+
+        // 3. Once the sentence context is clearly Estonian ("Ma olen "), 'tool' / next words prioritize Estonian!
+        assertTrue(
+            "Expected high Estonian context score for 'Ma olen'",
+            engine.detectEstonianContextScore(listOf("Ma", "olen")) >= 0.65f,
+        )
+        val etTool = engine.evaluateComposing(
+            language = Language.EN,
+            typedWord = "tool",
+            taps = tapsFor(engine, Language.EN, "tool"),
+            recentWords = listOf("Ma", "olen"),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+        )
+        assertTrue(
+            "Expected Estonian 'tööl' in suggestions after 'Ma olen tool', got ${etTool.slots.map { it.text }}",
+            etTool.slots.any { it.text == "tööl" },
+        )
+    }
+
+    @Test
+    fun russianYoRestoresUnambiguousWordsAndRespectsToggleAndAmbiguousTwins() {
+        val engine = newEngine()
+
+        // Unambiguous 'еще' -> 'ещё' when enabled
+        val yoOn = engine.evaluateComposing(
+            language = Language.RU,
+            typedWord = "еще",
+            taps = tapsFor(engine, Language.RU, "еще"),
+            recentWords = emptyList(),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+        )
+        assertEquals("ещё", yoOn.autoCommitCandidate?.text)
+        assertEquals("«еще»", yoOn.slots[0].text)
+
+        // Disabled toggle does not force 'ещё' on Space
+        val yoOff = engine.evaluateComposing(
+            language = Language.RU,
+            typedWord = "еще",
+            taps = tapsFor(engine, Language.RU, "еще"),
+            recentWords = emptyList(),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = false,
+        )
+        assertNull(yoOff.autoCommitCandidate)
+
+        // Ambiguous 'все' vs 'всё' at neutral start must NOT blindly overwrite 'все', while offering 'всё' in strip
+        val vse = engine.evaluateComposing(
+            language = Language.RU,
+            typedWord = "все",
+            taps = tapsFor(engine, Language.RU, "все"),
+            recentWords = emptyList(),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+        )
+        assertNull("Ambiguous 'все' without strong context must not force 'всё'", vse.autoCommitCandidate)
+        assertTrue(
+            "Expected 'всё' offered in suggestion strip for 'все', got ${vse.slots.map { it.text }}",
+            vse.slots.any { it.text == "всё" },
+        )
+    }
+}

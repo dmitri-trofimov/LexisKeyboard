@@ -66,6 +66,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -82,6 +83,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -97,7 +99,14 @@ class SettingsActivity : ComponentActivity() {
 
     private var isImeEnabled by mutableStateOf(false)
     private var isImeSelected by mutableStateOf(false)
+    private var suggestionsEnabled by mutableStateOf(KeyboardSettings.DEFAULT_SUGGESTIONS_ENABLED)
+    private var autoCorrectEnabled by mutableStateOf(KeyboardSettings.DEFAULT_AUTOCORRECT_ENABLED)
+    private var restoreRussianYoEnabled by mutableStateOf(KeyboardSettings.DEFAULT_RESTORE_RUSSIAN_YO)
     private var autoCapitalizationEnabled by mutableStateOf(KeyboardSettings.DEFAULT_AUTO_CAPITALIZATION)
+    private var doubleSpacePeriodEnabled by mutableStateOf(KeyboardSettings.DEFAULT_DOUBLE_SPACE_PERIOD)
+    private var learnedWordsCount by mutableIntStateOf(0)
+    private var cloudSuggestionsEnabled by mutableStateOf(KeyboardSettings.DEFAULT_CLOUD_SUGGESTIONS_ENABLED)
+    private var aiProofreadEnabled by mutableStateOf(KeyboardSettings.DEFAULT_AI_PROOFREAD_ENABLED)
     private var voiceInputEnabled by mutableStateOf(KeyboardSettings.DEFAULT_VOICE_INPUT_ENABLED)
     private var transcriptionMode by mutableStateOf(KeyboardSettings.DEFAULT_VOICE_TRANSCRIPTION_MODE)
     private var geminiApiKey by mutableStateOf("")
@@ -146,10 +155,46 @@ class SettingsActivity : ComponentActivity() {
                         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
                         imm.showInputMethodPicker()
                     },
+                    suggestionsEnabled = suggestionsEnabled,
+                    onSuggestionsChange = { enabled ->
+                        suggestionsEnabled = enabled
+                        KeyboardSettings.setSuggestionsEnabled(this, enabled)
+                    },
+                    autoCorrectEnabled = autoCorrectEnabled,
+                    onAutoCorrectChange = { enabled ->
+                        autoCorrectEnabled = enabled
+                        KeyboardSettings.setAutoCorrectEnabled(this, enabled)
+                    },
+                    restoreRussianYoEnabled = restoreRussianYoEnabled,
+                    onRestoreRussianYoChange = { enabled ->
+                        restoreRussianYoEnabled = enabled
+                        KeyboardSettings.setRestoreRussianYoEnabled(this, enabled)
+                    },
                     autoCapitalizationEnabled = autoCapitalizationEnabled,
                     onAutoCapitalizationChange = { enabled ->
                         autoCapitalizationEnabled = enabled
                         KeyboardSettings.setAutoCapitalizationEnabled(this, enabled)
+                    },
+                    doubleSpacePeriodEnabled = doubleSpacePeriodEnabled,
+                    onDoubleSpacePeriodChange = { enabled ->
+                        doubleSpacePeriodEnabled = enabled
+                        KeyboardSettings.setDoubleSpacePeriodEnabled(this, enabled)
+                    },
+                    learnedWordsCount = learnedWordsCount,
+                    onClearPersonalDictionary = {
+                        PersonalDictionary.create(this).clearAll()
+                        KeyboardSettings.notifyPersonalDictionaryCleared(this)
+                        learnedWordsCount = 0
+                    },
+                    cloudSuggestionsEnabled = cloudSuggestionsEnabled,
+                    onCloudSuggestionsChange = { enabled ->
+                        cloudSuggestionsEnabled = enabled
+                        KeyboardSettings.setCloudSuggestionsEnabled(this, enabled)
+                    },
+                    aiProofreadEnabled = aiProofreadEnabled,
+                    onAiProofreadChange = { enabled ->
+                        aiProofreadEnabled = enabled
+                        KeyboardSettings.setAiProofreadEnabled(this, enabled)
                     },
                     voiceInputEnabled = voiceInputEnabled,
                     onVoiceInputChange = { enabled ->
@@ -193,7 +238,14 @@ class SettingsActivity : ComponentActivity() {
 
     private fun reloadState() {
         refreshImeStatus()
+        suggestionsEnabled = KeyboardSettings.isSuggestionsEnabled(this)
+        autoCorrectEnabled = KeyboardSettings.isAutoCorrectEnabled(this)
+        restoreRussianYoEnabled = KeyboardSettings.isRestoreRussianYoEnabled(this)
         autoCapitalizationEnabled = KeyboardSettings.isAutoCapitalizationEnabled(this)
+        doubleSpacePeriodEnabled = KeyboardSettings.isDoubleSpacePeriodEnabled(this)
+        learnedWordsCount = PersonalDictionary.create(this).totalLearnedWords()
+        cloudSuggestionsEnabled = KeyboardSettings.isCloudSuggestionsEnabled(this)
+        aiProofreadEnabled = KeyboardSettings.isAiProofreadEnabled(this)
         voiceInputEnabled = KeyboardSettings.isVoiceInputEnabled(this)
         transcriptionMode = KeyboardSettings.getVoiceTranscriptionMode(this)
         geminiApiKey = KeyboardSettings.getGeminiApiKey(this)
@@ -220,8 +272,22 @@ private fun SettingsScreen(
     isImeSelected: Boolean,
     onEnableImeClick: () -> Unit,
     onSelectImeClick: () -> Unit,
+    suggestionsEnabled: Boolean,
+    onSuggestionsChange: (Boolean) -> Unit,
+    autoCorrectEnabled: Boolean,
+    onAutoCorrectChange: (Boolean) -> Unit,
+    restoreRussianYoEnabled: Boolean,
+    onRestoreRussianYoChange: (Boolean) -> Unit,
     autoCapitalizationEnabled: Boolean,
     onAutoCapitalizationChange: (Boolean) -> Unit,
+    doubleSpacePeriodEnabled: Boolean,
+    onDoubleSpacePeriodChange: (Boolean) -> Unit,
+    learnedWordsCount: Int,
+    onClearPersonalDictionary: () -> Unit,
+    cloudSuggestionsEnabled: Boolean,
+    onCloudSuggestionsChange: (Boolean) -> Unit,
+    aiProofreadEnabled: Boolean,
+    onAiProofreadChange: (Boolean) -> Unit,
     voiceInputEnabled: Boolean,
     onVoiceInputChange: (Boolean) -> Unit,
     transcriptionMode: VoiceTranscriptionMode,
@@ -405,15 +471,66 @@ private fun SettingsScreen(
                 SectionHeader(title = stringResource(R.string.settings_section_typing))
 
                 SettingSwitchCard(
+                    title = stringResource(R.string.settings_suggestions_title),
+                    summary = stringResource(R.string.settings_suggestions_summary),
+                    checked = suggestionsEnabled,
+                    onCheckedChange = onSuggestionsChange,
+                )
+
+                SettingSwitchCard(
+                    title = stringResource(R.string.settings_autocorrect_title),
+                    summary = stringResource(R.string.settings_autocorrect_summary),
+                    checked = autoCorrectEnabled,
+                    enabled = suggestionsEnabled,
+                    onCheckedChange = onAutoCorrectChange,
+                )
+
+                SettingSwitchCard(
+                    title = stringResource(R.string.settings_restore_yo_title),
+                    summary = stringResource(R.string.settings_restore_yo_summary),
+                    checked = restoreRussianYoEnabled,
+                    enabled = suggestionsEnabled,
+                    onCheckedChange = onRestoreRussianYoChange,
+                )
+
+                SettingSwitchCard(
                     title = stringResource(R.string.settings_auto_cap_title),
                     summary = stringResource(R.string.settings_auto_cap_summary),
                     checked = autoCapitalizationEnabled,
                     onCheckedChange = onAutoCapitalizationChange,
                 )
 
+                SettingSwitchCard(
+                    title = stringResource(R.string.settings_double_space_title),
+                    summary = stringResource(R.string.settings_double_space_summary),
+                    checked = doubleSpacePeriodEnabled,
+                    onCheckedChange = onDoubleSpacePeriodChange,
+                )
+
+                PersonalDictionaryCard(
+                    learnedWordsCount = learnedWordsCount,
+                    onClearClick = onClearPersonalDictionary,
+                )
+
                 Spacer(modifier = Modifier.height(4.dp))
 
                 SectionHeader(title = stringResource(R.string.settings_section_voice))
+
+                SettingSwitchCard(
+                    title = stringResource(R.string.settings_cloud_suggestions_title),
+                    summary = stringResource(R.string.settings_cloud_suggestions_summary),
+                    checked = cloudSuggestionsEnabled,
+                    enabled = suggestionsEnabled,
+                    onCheckedChange = onCloudSuggestionsChange,
+                )
+
+                SettingSwitchCard(
+                    title = stringResource(R.string.settings_ai_proofread_title),
+                    summary = stringResource(R.string.settings_ai_proofread_summary),
+                    checked = aiProofreadEnabled,
+                    enabled = suggestionsEnabled,
+                    onCheckedChange = onAiProofreadChange,
+                )
 
                 SettingSwitchCard(
                     title = stringResource(R.string.settings_voice_enable_title),
@@ -900,18 +1017,78 @@ private fun SegmentedRadioOptionCard(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
+private fun PersonalDictionaryCard(
+    learnedWordsCount: Int,
+    onClearClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_personal_dict_title),
+                    style = MaterialTheme.typography.titleMediumEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = if (learnedWordsCount > 0) {
+                        pluralStringResource(
+                            R.plurals.settings_personal_dict_count,
+                            learnedWordsCount,
+                            learnedWordsCount,
+                        )
+                    } else {
+                        stringResource(R.string.settings_personal_dict_empty)
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (learnedWordsCount > 0) {
+                FilledTonalButton(
+                    onClick = onClearClick,
+                    shapes = ButtonDefaults.shapes(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_personal_dict_clear),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
 private fun SettingSwitchCard(
     title: String,
     summary: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
 ) {
+    val contentAlpha = if (enabled) 1f else 0.38f
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.extraLarge)
             .toggleable(
                 value = checked,
+                enabled = enabled,
                 role = Role.Switch,
                 onValueChange = onCheckedChange,
             ),
@@ -932,17 +1109,18 @@ private fun SettingSwitchCard(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMediumEmphasized,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = contentAlpha),
                 )
                 Text(
                     text = summary,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha),
                 )
             }
             Switch(
                 checked = checked,
                 onCheckedChange = null,
+                enabled = enabled,
                 thumbContent = if (checked) {
                     {
                         Icon(

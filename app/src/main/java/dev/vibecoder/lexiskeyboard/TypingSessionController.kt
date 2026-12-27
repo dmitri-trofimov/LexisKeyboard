@@ -1,0 +1,1045 @@
+package dev.vibecoder.lexiskeyboard
+
+/**
+ * Top-left toolbar action state: either the default Settings gear icon, or the contextual
+ * `✨` AI proofread button when an eligible multi-word message is present.
+ */
+enum class AiProofreadUiState {
+    HIDDEN,
+    READY,
+    LOADING,
+    UNDO_AVAILABLE,
+}
+
+/**
+ * Pure-Kotlin stateful controller coordinating:
+ * - Active word composition (`setComposingText`), spatial `(x, y)` tap buffers, and field eligibility
+ * - Yandex-style 3-slot live suggestions (`[ 2nd | 1st | 3rd ]`, zero raw prefix echo)
+ * - Auto-correction on Space / punctuation, `«typed»` literal keep + personal dictionary learning,
+ *   and 1-tap `Backspace` revert
+ * - Phantom space absorption before punctuation after tapping a suggestion chip
+ * - Optional double-space period (`␣␣ -> ". "`, disabled by default)
+ * - Pause-triggered (`380 ms`) Gemini cloud next-word continuations and 1-tap `✨` proofreading + undo
+ */
+class TypingSessionController(
+    private val getEngine: () -> PredictionEngine?,
+    private val assistant: GeminiTextAssistant? = null,
+    private val scheduleDelayed: (delayMs: Long, task: Runnable) -> Unit = { _, _ -> },
+    private val cancelScheduled: (task: Runnable) -> Unit = {},
+    private val onUiStateChanged: () -> Unit = {},
+) {
+    interface EditorAccessor {
+        fun textBeforeCursor(maxChars: Int): CharSequence?
+        fun textAfterCursor(maxChars: Int): CharSequence?
+        fun selectedText(): CharSequence?
+        fun fullFieldText(): String?
+        fun setComposingText(text: String)
+        fun commitText(text: String)
+        fun finishComposingText()
+        fun deleteSurroundingText(beforeLength: Int, afterLength: Int)
+        fun replaceAllText(newText: String)
+        fun beginBatchEdit()
+        fun endBatchEdit()
+    }
+
+    private data class UndoAutocorrectState(
+        val originalTyped: String,
+        val committedSpan: String,
+        val trailingPunct: String,
+        val langCode: Int,
+    )
+
+    private data class ProofreadUndoSnapshot(
+        val originalFullText: String,
+        val replacedFullText: String,
+    )
+
+    var suggestionsEnabled: Boolean = KeyboardSettings.DEFAULT_SUGGESTIONS_ENABLED
+    var autoCorrectEnabled: Boolean = KeyboardSettings.DEFAULT_AUTOCORRECT_ENABLED
+    var restoreRussianYoEnabled: Boolean = KeyboardSettings.DEFAULT_RESTORE_RUSSIAN_YO
+    var doubleSpacePeriodEnabled: Boolean = KeyboardSettings.DEFAULT_DOUBLE_SPACE_PERIOD
+    var cloudSuggestionsEnabled: Boolean = KeyboardSettings.DEFAULT_CLOUD_SUGGESTIONS_ENABLED
+    var aiProofreadEnabled: Boolean = KeyboardSettings.DEFAULT_AI_PROOFREAD_ENABLED
+
+    private var currentInputType: Int = KeyboardState.TYPE_CLASS_TEXT
+    private var currentImeOptions: Int = 0
+    private var currentPage: KeyboardPage = KeyboardPage.LETTERS
+    private var currentLanguage: Language = Language.EN
+
+    private val composingWord = StringBuilder(48)
+    private val composingTaps = ArrayList<SpatialTouchModel.TapSample>(48)
+    private var suppressedAutocorrectWord: String? = null
+    private var phantomSpacePending: Boolean = false
+    private var undoAutocorrect: UndoAutocorrectState? = null
+    private var proofreadUndo: ProofreadUndoSnapshot? = null
+    private var isProofreadingInFlight: Boolean = false
+    private var internalMutationGeneration: Int = 0
+    private var expectedInternalCommitTail: String? = null
+    private var pendingCloudContext: String = ""
+
+    var currentEvaluation: SuggestionEvaluation = SuggestionEvaluation.EMPTY
+        private set
+
+    var aiProofreadUiState: AiProofreadUiState = AiProofreadUiState.HIDDEN
+        private set
+
+    val hasActiveComposing: Boolean
+        get() = composingWord.isNotEmpty()
+
+    val activeComposingText: String
+        get() = composingWord.toString()
+
+    var apiKeyProvider: () -> String = { "" }
+
+    private val cloudContinuationRunnable = Runnable {
+        triggerCloudContinuationsNow()
+    }
+
+    val isFieldEligibleForPredictions: Boolean
+        get() = suggestionsEnabled &&
+            currentPage != KeyboardPage.NUMPAD &&
+            isInputTypeEligibleForPredictions(currentInputType)
+
+    val isPersonalizedLearningAllowed: Boolean
+        get() = (currentImeOptions and IME_FLAG_NO_PERSONALIZED_LEARNING) == 0
+
+    fun onStartInput(
+        inputType: Int,
+        imeOptions: Int,
+        language: Language,
+        page: KeyboardPage,
+        editor: EditorAccessor?,
+    ) {
+        cancelPendingCloudAndProofread()
+        currentInputType = inputType
+        currentImeOptions = imeOptions
+        currentLanguage = language
+        currentPage = page
+        clearTransientState()
+        refreshProofreadAvailability(editor)
+    }
+
+    fun onFinishInput() {
+        cancelPendingCloudAndProofread()
+        clearTransientState()
+        aiProofreadUiState = AiProofreadUiState.HIDDEN
+    }
+
+    fun onLanguageOrPageChanged(
+        language: Language,
+        page: KeyboardPage,
+        editor: EditorAccessor?,
+        finalizeComposing: Boolean,
+    ) {
+        cancelContinuationsOnly()
+        val prevLang = currentLanguage
+        currentLanguage = language
+        currentPage = page
+        if (finalizeComposing || prevLang != language || page == KeyboardPage.NUMPAD) {
+            finalizeActiveComposingIfAny(editor)
+            phantomSpacePending = false
+            undoAutocorrect = null
+            if (page == KeyboardPage.NUMPAD || !isFieldEligibleForPredictions) {
+                currentEvaluation = SuggestionEvaluation.EMPTY
+            } else {
+                refreshIdleSuggestions(editor, scheduleCloud = false)
+            }
+        }
+        refreshProofreadAvailability(editor)
+    }
+
+    fun onEngineReady(editor: EditorAccessor?) {
+        if (!isFieldEligibleForPredictions || editor == null) return
+        if (composingWord.isNotEmpty()) {
+            recomputeComposingEvaluation(editor)
+        } else {
+            refreshIdleSuggestions(editor, scheduleCloud = false)
+        }
+        onUiStateChanged()
+    }
+
+    fun onPreferencesUpdated(editor: EditorAccessor?) {
+        if (!isFieldEligibleForPredictions) {
+            cancelPendingCloudAndProofread()
+            finalizeActiveComposingIfAny(editor)
+            currentEvaluation = SuggestionEvaluation.EMPTY
+        } else if (composingWord.isNotEmpty() && editor != null) {
+            recomputeComposingEvaluation(editor)
+        }
+        if (!cloudSuggestionsEnabled) {
+            cancelContinuationsOnly()
+        }
+        if (!aiProofreadEnabled && isProofreadingInFlight) {
+            cancelProofreadOnly()
+        }
+        refreshProofreadAvailability(editor)
+        onUiStateChanged()
+    }
+
+    /**
+     * Handles an input character (`CommitText`) with optional touch geometry `(touchXPx, touchYPx)`.
+     * Returns the effective text snippet committed/appended for auto-capitalization boundary checks.
+     */
+    fun onTextKeyCommitted(
+        text: String,
+        editor: EditorAccessor?,
+        touchXPx: Float = -1f,
+        touchYPx: Float = -1f,
+        viewWidthPx: Float = 0f,
+        density: Float = 1f,
+    ): String {
+        cancelContinuationsOnly()
+        clearProofreadUndoIfAny()
+        if (editor == null || text.isEmpty()) return text
+
+        if (!isFieldEligibleForPredictions || currentPage != KeyboardPage.LETTERS && !isMidWordConnector(text)) {
+            finalizeActiveComposingIfAny(editor)
+            commitNonWordText(text, editor)
+            refreshProofreadAvailability(editor)
+            return text
+        }
+
+        val isWordChar = isWordPiece(text, hasExistingComposing = composingWord.isNotEmpty())
+        if (!isWordChar) {
+            commitNonWordText(text, editor)
+            refreshProofreadAvailability(editor)
+            return text
+        }
+
+        // Active word typing!
+        phantomSpacePending = false
+        undoAutocorrect = null
+        expectedInternalCommitTail = null
+
+        val engine = getEngine()
+        for (i in text.indices) {
+            val piece = text.substring(i, i + 1)
+            val tap = engine?.spatialModelFor(currentLanguage)?.createTap(
+                typedText = piece,
+                touchXPx = if (text.length == 1) touchXPx else -1f,
+                touchYPx = if (text.length == 1) touchYPx else -1f,
+                viewWidthPx = viewWidthPx,
+                density = density,
+            ) ?: SpatialTouchModel.TapSample(piece[0], piece[0].isUpperCase(), -1f, -1f)
+            composingWord.append(piece)
+            composingTaps.add(tap)
+        }
+
+        internalMutationGeneration++
+        editor.setComposingText(composingWord.toString())
+        recomputeComposingEvaluation(editor)
+        refreshProofreadAvailability(editor)
+        return text
+    }
+
+    /**
+     * Handles the Space key (`KeyAction.Space`), returning the effective trailing string committed
+     * (e.g. `" "` or `". "`) so auto-capitalization updates accurately.
+     */
+    fun onSpacePressed(
+        editor: EditorAccessor?,
+        shouldCapitalizeNextEvaluator: (committedSuffix: String) -> Boolean,
+    ): String {
+        cancelContinuationsOnly()
+        clearProofreadUndoIfAny()
+        if (editor == null) return " "
+
+        if (!isFieldEligibleForPredictions) {
+            finalizeActiveComposingIfAny(editor)
+            editor.commitText(" ")
+            return " "
+        }
+
+        val engine = getEngine()
+        if (composingWord.isNotEmpty()) {
+            val typed = composingWord.toString()
+            val recentWords = extractRecentSentenceWordsBeforeComposing(editor)
+            val autoCand = currentEvaluation.autoCommitCandidate
+            val finalWord = if (autoCand != null &&
+                !(suppressedAutocorrectWord != null && suppressedAutocorrectWord.equals(typed, ignoreCase = true))
+            ) {
+                autoCand.text
+            } else {
+                typed
+            }
+            val langCode = resolveWordLangCode(
+                finalWord,
+                autoCand?.langCode
+                    ?: if (currentLanguage == Language.RU) BinaryLexicon.LANG_RU else BinaryLexicon.LANG_EN,
+            )
+
+            val spanToCommit = "$finalWord "
+            internalMutationGeneration++
+            recordInternalCommitTail(spanToCommit)
+            editor.beginBatchEdit()
+            editor.commitText(spanToCommit)
+            editor.endBatchEdit()
+
+            if (isPersonalizedLearningAllowed && engine != null) {
+                if (suppressedAutocorrectWord != null && suppressedAutocorrectWord.equals(typed, ignoreCase = true)) {
+                    // User hit Backspace to undo autocorrect and immediately confirmed their literal word with Space -> learn it!
+                    engine.personalDictionary.learnWord(typed, langCode)
+                }
+                if (recentWords.isNotEmpty()) {
+                    engine.personalDictionary.recordBigram(recentWords.last(), finalWord, langCode)
+                }
+            }
+
+            undoAutocorrect = if (finalWord != typed) {
+                UndoAutocorrectState(
+                    originalTyped = typed,
+                    committedSpan = spanToCommit,
+                    trailingPunct = "",
+                    langCode = langCode,
+                )
+            } else {
+                null
+            }
+
+            composingWord.setLength(0)
+            composingTaps.clear()
+            suppressedAutocorrectWord = null
+            phantomSpacePending = false
+
+            val capNext = shouldCapitalizeNextEvaluator(spanToCommit)
+            val updatedWords = (recentWords + finalWord).takeLast(12)
+            currentEvaluation = engine?.predictNextWord(currentLanguage, updatedWords, capNext)
+                ?: SuggestionEvaluation.EMPTY
+            scheduleCloudContinuationsIfEligible(editor)
+            refreshProofreadAvailability(editor)
+            return spanToCommit
+        }
+
+        // Composing is empty: check optional Double-Space Period ("  " -> ". ")
+        undoAutocorrect = null
+        if (doubleSpacePeriodEnabled && !phantomSpacePending) {
+            val before = editor.textBeforeCursor(4)?.toString().orEmpty()
+            if (before.length >= 2 &&
+                before[before.length - 1] == ' ' &&
+                before[before.length - 2].isLetterOrDigit()
+            ) {
+                internalMutationGeneration++
+                recordInternalCommitTail(". ")
+                editor.beginBatchEdit()
+                editor.deleteSurroundingText(1, 0)
+                editor.commitText(". ")
+                editor.endBatchEdit()
+                phantomSpacePending = false
+                currentEvaluation = SuggestionEvaluation.EMPTY
+                refreshProofreadAvailability(editor)
+                return ". "
+            }
+        }
+
+        phantomSpacePending = false
+        internalMutationGeneration++
+        recordInternalCommitTail(" ")
+        editor.commitText(" ")
+        refreshIdleSuggestions(editor, scheduleCloud = true)
+        refreshProofreadAvailability(editor)
+        return " "
+    }
+
+    /**
+     * Commits a tapped suggestion slot (`0..2`) from [currentEvaluation].
+     * Returns the committed text (ending with `" "`) or null if the slot was invalid.
+     */
+    fun onSuggestionSlotTapped(
+        slotIndex: Int,
+        editor: EditorAccessor?,
+        shouldCapitalizeNextEvaluator: (committedSuffix: String) -> Boolean,
+    ): String? {
+        if (editor == null) return null
+        val cand = currentEvaluation.slots.getOrNull(slotIndex) ?: return null
+        cancelContinuationsOnly()
+        clearProofreadUndoIfAny()
+
+        val engine = getEngine()
+        val wasComposing = composingWord.isNotEmpty()
+        val originalTyped = composingWord.toString()
+        val recentWords = extractRecentSentenceWordsBeforeComposing(editor)
+
+        val wordToCommit = if (cand.isLiteralKeep) cand.rawCommitText else cand.text
+        val fallbackLang = if (currentLanguage == Language.RU) BinaryLexicon.LANG_RU else BinaryLexicon.LANG_EN
+        val langCode = if (cand.isLiteralKeep) {
+            cand.langCode
+        } else {
+            resolveWordLangCode(wordToCommit, if (cand.langCode == BinaryLexicon.LANG_EN) fallbackLang else cand.langCode)
+        }
+        val committedSpan = "$wordToCommit "
+
+        internalMutationGeneration++
+        recordInternalCommitTail(committedSpan)
+        editor.beginBatchEdit()
+        editor.commitText(committedSpan)
+        editor.endBatchEdit()
+
+        if (isPersonalizedLearningAllowed && engine != null) {
+            if (cand.isLiteralKeep) {
+                engine.personalDictionary.learnWord(wordToCommit, cand.langCode)
+            }
+            if (recentWords.isNotEmpty()) {
+                engine.personalDictionary.recordBigram(recentWords.last(), wordToCommit, langCode)
+            }
+        }
+
+        undoAutocorrect = if (wasComposing && !cand.isLiteralKeep && wordToCommit != originalTyped) {
+            UndoAutocorrectState(
+                originalTyped = originalTyped,
+                committedSpan = committedSpan,
+                trailingPunct = "",
+                langCode = cand.langCode,
+            )
+        } else {
+            null
+        }
+
+        composingWord.setLength(0)
+        composingTaps.clear()
+        suppressedAutocorrectWord = null
+        phantomSpacePending = true
+
+        val capNext = shouldCapitalizeNextEvaluator(committedSpan)
+        val newContextWords = splitIntoWords(wordToCommit)
+        val updatedWords = (recentWords + newContextWords).takeLast(12)
+        currentEvaluation = engine?.predictNextWord(currentLanguage, updatedWords, capNext)
+            ?: SuggestionEvaluation.EMPTY
+        scheduleCloudContinuationsIfEligible(editor)
+        refreshProofreadAvailability(editor)
+        return committedSpan
+    }
+
+    /**
+     * Handles `Backspace` when an AI proofread undo, autocorrect undo, or active composing word is
+     * present. Returns `true` if handled here, or `false` if normal grapheme deletion should run.
+     */
+    fun onBackspacePressed(editor: EditorAccessor?): Boolean {
+        cancelContinuationsOnly()
+        if (editor == null) return false
+
+        // 1. One-tap undo of `✨` AI proofread
+        val snap = proofreadUndo
+        if (snap != null) {
+            proofreadUndo = null
+            val currentFull = editor.fullFieldText()
+            if (currentFull == null || currentFull == snap.replacedFullText) {
+                internalMutationGeneration++
+                recordInternalCommitTail(snap.originalFullText)
+                editor.replaceAllText(snap.originalFullText)
+                clearComposingBuffersOnly()
+                refreshIdleSuggestions(editor, scheduleCloud = false)
+                refreshProofreadAvailability(editor)
+                return true
+            }
+        }
+
+        // 2. One-tap undo of Space / punctuation autocorrection or suggestion replacement
+        val undo = undoAutocorrect
+        if (undo != null) {
+            undoAutocorrect = null
+            val before = editor.textBeforeCursor(undo.committedSpan.length)?.toString()
+            if (before == undo.committedSpan) {
+                internalMutationGeneration++
+                editor.beginBatchEdit()
+                editor.deleteSurroundingText(undo.committedSpan.length, 0)
+                if (undo.trailingPunct.isEmpty()) {
+                    // Restore exact typed characters as active composing word with autocorrect suppressed
+                    composingWord.setLength(0)
+                    composingTaps.clear()
+                    val spatial = getEngine()?.spatialModelFor(currentLanguage)
+                    for (ch in undo.originalTyped) {
+                        val s = ch.toString()
+                        composingWord.append(ch)
+                        composingTaps.add(
+                            spatial?.createTap(s)
+                                ?: SpatialTouchModel.TapSample(ch, ch.isUpperCase(), -1f, -1f),
+                        )
+                    }
+                    suppressedAutocorrectWord = undo.originalTyped
+                    phantomSpacePending = false
+                    editor.setComposingText(undo.originalTyped)
+                    editor.endBatchEdit()
+                    recomputeComposingEvaluation(editor)
+                } else {
+                    val restored = undo.originalTyped + undo.trailingPunct
+                    recordInternalCommitTail(restored)
+                    editor.commitText(restored)
+                    editor.endBatchEdit()
+                    if (isPersonalizedLearningAllowed) {
+                        getEngine()?.personalDictionary?.learnWord(undo.originalTyped, undo.langCode)
+                    }
+                    phantomSpacePending = false
+                    currentEvaluation = SuggestionEvaluation.EMPTY
+                }
+                refreshProofreadAvailability(editor)
+                return true
+            }
+        }
+
+        // 3. Delete last character inside active composingWord
+        if (composingWord.isNotEmpty()) {
+            val delLen = InputController.computeDeleteLength(composingWord).coerceAtLeast(1)
+            val newLen = (composingWord.length - delLen).coerceAtLeast(0)
+            composingWord.setLength(newLen)
+            repeat(delLen.coerceAtMost(composingTaps.size)) {
+                composingTaps.removeAt(composingTaps.lastIndex)
+            }
+            phantomSpacePending = false
+            internalMutationGeneration++
+            if (composingWord.isEmpty()) {
+                suppressedAutocorrectWord = null
+                expectedInternalCommitTail = null
+                editor.commitText("")
+                refreshIdleSuggestions(editor, scheduleCloud = false)
+            } else {
+                editor.setComposingText(composingWord.toString())
+                recomputeComposingEvaluation(editor)
+            }
+            refreshProofreadAvailability(editor)
+            return true
+        }
+
+        // 4. Delegate to normal InputController.deleteBackward
+        phantomSpacePending = false
+        return false
+    }
+
+    fun onAfterNormalBackspace(editor: EditorAccessor?) {
+        refreshIdleSuggestions(editor, scheduleCloud = false)
+        refreshProofreadAvailability(editor)
+    }
+
+    fun onEnterOrExternalInsertion(editor: EditorAccessor?, finalizeFirst: Boolean = true) {
+        cancelContinuationsOnly()
+        clearProofreadUndoIfAny()
+        if (finalizeFirst) {
+            finalizeActiveComposingIfAny(editor)
+        } else {
+            clearComposingBuffersOnly()
+        }
+        phantomSpacePending = false
+        undoAutocorrect = null
+        currentEvaluation = SuggestionEvaluation.EMPTY
+        refreshProofreadAvailability(editor)
+    }
+
+    /**
+     * Called from `InputMethodService.onUpdateSelection` to detect external cursor jumps by the user
+     * or host app without disturbing active typing.
+     */
+    fun onSelectionUpdated(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int,
+        editor: EditorAccessor?,
+    ) {
+        if (composingWord.isNotEmpty()) {
+            val hasComposingInEditor = candidatesStart >= 0 && candidatesEnd > candidatesStart
+            val cursorAtComposingEnd = newSelStart == newSelEnd && newSelStart == candidatesEnd
+            val lengthMatches = (candidatesEnd - candidatesStart) == composingWord.length
+            if (!hasComposingInEditor || !cursorAtComposingEnd || !lengthMatches) {
+                cancelContinuationsOnly()
+                clearComposingBuffersOnly()
+                phantomSpacePending = false
+                undoAutocorrect = null
+                refreshIdleSuggestions(editor, scheduleCloud = false)
+                refreshProofreadAvailability(editor)
+                onUiStateChanged()
+            }
+            return
+        }
+
+        if (oldSelStart != newSelStart || oldSelEnd != newSelEnd) {
+            val expectedTail = expectedInternalCommitTail
+            if (expectedTail != null && newSelStart == newSelEnd) {
+                expectedInternalCommitTail = null
+                val actualTail = editor?.textBeforeCursor(expectedTail.length)?.toString()
+                if (actualTail == expectedTail) {
+                    return
+                }
+            }
+            expectedInternalCommitTail = null
+            if (newSelStart != newSelEnd || kotlin.math.abs(newSelStart - oldSelStart) > 1) {
+                cancelContinuationsOnly()
+                phantomSpacePending = false
+                undoAutocorrect = null
+                refreshIdleSuggestions(editor, scheduleCloud = false)
+                refreshProofreadAvailability(editor)
+                onUiStateChanged()
+            }
+        }
+    }
+
+    /**
+     * Handles a tap on the top-left `✨` (or `↶` undo) button.
+     * Returns `true` if handled as AI Proofread / Undo, or `false` if Settings should open.
+     */
+    fun onTopLeftAiOrSettingsTapped(editor: EditorAccessor?): Boolean {
+        return when (aiProofreadUiState) {
+            AiProofreadUiState.HIDDEN -> false
+            AiProofreadUiState.LOADING -> {
+                cancelProofreadOnly()
+                refreshProofreadAvailability(editor)
+                onUiStateChanged()
+                true
+            }
+            AiProofreadUiState.UNDO_AVAILABLE -> {
+                val snap = proofreadUndo
+                proofreadUndo = null
+                if (snap != null && editor != null) {
+                    internalMutationGeneration++
+                    recordInternalCommitTail(snap.originalFullText)
+                    editor.replaceAllText(snap.originalFullText)
+                    clearComposingBuffersOnly()
+                    refreshIdleSuggestions(editor, scheduleCloud = false)
+                }
+                refreshProofreadAvailability(editor)
+                onUiStateChanged()
+                true
+            }
+            AiProofreadUiState.READY -> {
+                val apiKey = apiKeyProvider().trim()
+                val client = assistant
+                if (editor == null || apiKey.isEmpty() || client == null) return false
+
+                finalizeActiveComposingIfAny(editor)
+                phantomSpacePending = false
+                undoAutocorrect = null
+                val fullText = editor.fullFieldText()
+                    ?: buildFallbackFieldText(editor)
+                if (fullText.isBlank() || countWords(fullText) < 2) {
+                    refreshProofreadAvailability(editor)
+                    onUiStateChanged()
+                    return true
+                }
+
+                isProofreadingInFlight = true
+                currentEvaluation = SuggestionEvaluation.EMPTY
+                aiProofreadUiState = AiProofreadUiState.LOADING
+                onUiStateChanged()
+
+                client.proofreadText(
+                    apiKey = apiKey,
+                    fullText = fullText,
+                    languageHint = currentLanguage,
+                    onSuccess = { corrected ->
+                        isProofreadingInFlight = false
+                        if (corrected != fullText) {
+                            val currentNow = editor.fullFieldText() ?: buildFallbackFieldText(editor)
+                            // Only apply if user did not keep editing the field while waiting
+                            if (currentNow.trim() == fullText.trim()) {
+                                internalMutationGeneration++
+                                recordInternalCommitTail(corrected)
+                                editor.replaceAllText(corrected)
+                                proofreadUndo = ProofreadUndoSnapshot(
+                                    originalFullText = fullText,
+                                    replacedFullText = corrected,
+                                )
+                                currentEvaluation = SuggestionEvaluation.EMPTY
+                                aiProofreadUiState = AiProofreadUiState.UNDO_AVAILABLE
+                            } else {
+                                refreshProofreadAvailability(editor)
+                            }
+                        } else {
+                            refreshProofreadAvailability(editor)
+                        }
+                        onUiStateChanged()
+                    },
+                    onError = {
+                        isProofreadingInFlight = false
+                        refreshProofreadAvailability(editor)
+                        onUiStateChanged()
+                    },
+                )
+                true
+            }
+        }
+    }
+
+    fun finalizeActiveComposingIfAny(editor: EditorAccessor?) {
+        if (composingWord.isNotEmpty()) {
+            internalMutationGeneration++
+            editor?.finishComposingText()
+            clearComposingBuffersOnly()
+        }
+    }
+
+    private fun commitNonWordText(text: String, editor: EditorAccessor) {
+        val engine = getEngine()
+        if (composingWord.isNotEmpty()) {
+            val typed = composingWord.toString()
+            val recentWords = extractRecentSentenceWordsBeforeComposing(editor)
+            val autoCand = if (isAutoCommitPunctuation(text)) currentEvaluation.autoCommitCandidate else null
+            val finalWord = if (autoCand != null &&
+                !(suppressedAutocorrectWord != null && suppressedAutocorrectWord.equals(typed, ignoreCase = true))
+            ) {
+                autoCand.text
+            } else {
+                typed
+            }
+            val langCode = autoCand?.langCode
+                ?: if (currentLanguage == Language.RU) BinaryLexicon.LANG_RU else BinaryLexicon.LANG_EN
+            val combined = finalWord + text
+
+            internalMutationGeneration++
+            recordInternalCommitTail(combined)
+            editor.beginBatchEdit()
+            editor.commitText(combined)
+            editor.endBatchEdit()
+
+            if (isPersonalizedLearningAllowed && engine != null && recentWords.isNotEmpty()) {
+                engine.personalDictionary.recordBigram(recentWords.last(), finalWord, langCode)
+            }
+
+            undoAutocorrect = if (finalWord != typed) {
+                UndoAutocorrectState(
+                    originalTyped = typed,
+                    committedSpan = combined,
+                    trailingPunct = text,
+                    langCode = langCode,
+                )
+            } else {
+                null
+            }
+            clearComposingBuffersOnly()
+            phantomSpacePending = false
+            currentEvaluation = SuggestionEvaluation.EMPTY
+            return
+        }
+
+        undoAutocorrect = null
+        if (phantomSpacePending && isSpaceAbsorbingPunctuation(text)) {
+            val prevOne = editor.textBeforeCursor(1)?.toString()
+            if (prevOne == " ") {
+                internalMutationGeneration++
+                recordInternalCommitTail(text)
+                editor.beginBatchEdit()
+                editor.deleteSurroundingText(1, 0)
+                editor.commitText(text)
+                editor.endBatchEdit()
+                phantomSpacePending = false
+                currentEvaluation = SuggestionEvaluation.EMPTY
+                return
+            }
+        }
+
+        phantomSpacePending = false
+        internalMutationGeneration++
+        recordInternalCommitTail(text)
+        editor.commitText(text)
+        currentEvaluation = SuggestionEvaluation.EMPTY
+    }
+
+    private fun recomputeComposingEvaluation(editor: EditorAccessor) {
+        val engine = getEngine()
+        if (engine == null || composingWord.isEmpty() || !isFieldEligibleForPredictions) {
+            currentEvaluation = SuggestionEvaluation.EMPTY
+            return
+        }
+        val recentWords = extractRecentSentenceWordsBeforeComposing(editor)
+        currentEvaluation = engine.evaluateComposing(
+            language = currentLanguage,
+            typedWord = composingWord.toString(),
+            taps = composingTaps,
+            recentWords = recentWords,
+            autoCorrectEnabled = autoCorrectEnabled,
+            restoreRussianYoEnabled = restoreRussianYoEnabled,
+            suppressedAutocorrectWord = suppressedAutocorrectWord,
+        )
+    }
+
+    private fun refreshIdleSuggestions(editor: EditorAccessor?, scheduleCloud: Boolean) {
+        if (!isFieldEligibleForPredictions || editor == null || composingWord.isNotEmpty()) {
+            if (!isFieldEligibleForPredictions) {
+                currentEvaluation = SuggestionEvaluation.EMPTY
+            }
+            return
+        }
+        val rawBefore = editor.textBeforeCursor(LOOKBACK_CONTEXT_CHARS)?.toString().orEmpty()
+        if (rawBefore.isEmpty() || !rawBefore.last().isWhitespace() || rawBefore.endsWith("\n")) {
+            currentEvaluation = SuggestionEvaluation.EMPTY
+            return
+        }
+        val recentWords = extractSentenceWords(rawBefore)
+        if (recentWords.isEmpty()) {
+            currentEvaluation = SuggestionEvaluation.EMPTY
+            return
+        }
+        val effectiveCaps = AutoCapitalizer.effectiveCapsMode(currentInputType)
+        val capNext = effectiveCaps != 0 && AutoCapitalizer.shouldCapitalize(rawBefore, effectiveCaps)
+        currentEvaluation = getEngine()?.predictNextWord(currentLanguage, recentWords, capNext)
+            ?: SuggestionEvaluation.EMPTY
+        if (scheduleCloud) {
+            scheduleCloudContinuationsIfEligible(editor)
+        }
+    }
+
+    private fun scheduleCloudContinuationsIfEligible(editor: EditorAccessor?) {
+        cancelContinuationsOnly()
+        if (editor == null ||
+            assistant == null ||
+            !cloudSuggestionsEnabled ||
+            !isFieldEligibleForPredictions ||
+            !isPersonalizedLearningAllowed ||
+            composingWord.isNotEmpty()
+        ) {
+            return
+        }
+        val apiKey = apiKeyProvider().trim()
+        if (apiKey.isEmpty()) return
+
+        val before = editor.textBeforeCursor(GeminiTextAssistant.MAX_CONTINUATION_CONTEXT_CHARS)
+            ?.toString()
+            .orEmpty()
+        if (before.isBlank() || !before.last().isWhitespace() || extractSentenceWords(before).isEmpty()) {
+            return
+        }
+        pendingCloudContext = before
+        scheduleDelayed(GeminiTextAssistant.CLOUD_PAUSE_DELAY_MS, cloudContinuationRunnable)
+    }
+
+    private fun triggerCloudContinuationsNow() {
+        val client = assistant ?: return
+        if (!cloudSuggestionsEnabled ||
+            !isFieldEligibleForPredictions ||
+            !isPersonalizedLearningAllowed ||
+            composingWord.isNotEmpty()
+        ) {
+            return
+        }
+        val apiKey = apiKeyProvider().trim()
+        val ctx = pendingCloudContext
+        if (apiKey.isEmpty() || ctx.isBlank()) return
+
+        val langSnapshot = currentLanguage
+        val effectiveCaps = AutoCapitalizer.effectiveCapsMode(currentInputType)
+        val capNext = effectiveCaps != 0 && AutoCapitalizer.shouldCapitalize(ctx, effectiveCaps)
+
+        client.requestContinuations(
+            apiKey = apiKey,
+            contextBeforeCursor = ctx,
+            language = langSnapshot,
+            onResult = { phrases ->
+                if (composingWord.isEmpty() &&
+                    isFieldEligibleForPredictions &&
+                    currentLanguage == langSnapshot
+                ) {
+                    val engine = getEngine()
+                    if (engine != null) {
+                        currentEvaluation = engine.mergeCloudSuggestions(
+                            cloudPhrases = phrases,
+                            localEval = currentEvaluation,
+                            capitalizeNext = capNext,
+                        )
+                        onUiStateChanged()
+                    }
+                }
+            },
+        )
+    }
+
+    fun refreshProofreadAvailability(editor: EditorAccessor?) {
+        if (isProofreadingInFlight) {
+            aiProofreadUiState = AiProofreadUiState.LOADING
+            return
+        }
+        if (proofreadUndo != null) {
+            aiProofreadUiState = AiProofreadUiState.UNDO_AVAILABLE
+            return
+        }
+        if (!aiProofreadEnabled ||
+            !isFieldEligibleForPredictions ||
+            !isPersonalizedLearningAllowed ||
+            editor == null ||
+            apiKeyProvider().isBlank()
+        ) {
+            aiProofreadUiState = AiProofreadUiState.HIDDEN
+            return
+        }
+
+        val before = editor.textBeforeCursor(LOOKBACK_CONTEXT_CHARS)?.toString().orEmpty()
+        var words = countWords(before)
+        if (words < 2) {
+            val after = editor.textAfterCursor(64)?.toString().orEmpty()
+            words = countWords("$before $after")
+        }
+        aiProofreadUiState = if (words >= 2) {
+            AiProofreadUiState.READY
+        } else {
+            AiProofreadUiState.HIDDEN
+        }
+    }
+
+    private fun extractRecentSentenceWordsBeforeComposing(editor: EditorAccessor): List<String> {
+        val rawBefore = editor.textBeforeCursor(LOOKBACK_CONTEXT_CHARS)?.toString().orEmpty()
+        if (rawBefore.isEmpty()) return emptyList()
+        val comp = composingWord.toString()
+        val stripped = if (comp.isNotEmpty() && rawBefore.endsWith(comp)) {
+            rawBefore.substring(0, rawBefore.length - comp.length)
+        } else {
+            rawBefore
+        }
+        return extractSentenceWords(stripped)
+    }
+
+    private fun buildFallbackFieldText(editor: EditorAccessor): String {
+        val before = editor.textBeforeCursor(GeminiTextAssistant.MAX_PROOFREAD_CHARS)?.toString().orEmpty()
+        val after = editor.textAfterCursor(GeminiTextAssistant.MAX_PROOFREAD_CHARS)?.toString().orEmpty()
+        return before + after
+    }
+
+    private fun clearProofreadUndoIfAny() {
+        proofreadUndo = null
+    }
+
+    private fun clearComposingBuffersOnly() {
+        composingWord.setLength(0)
+        composingTaps.clear()
+        suppressedAutocorrectWord = null
+    }
+
+    private fun recordInternalCommitTail(tail: String) {
+        expectedInternalCommitTail = if (tail.length <= 32) tail else tail.takeLast(32)
+    }
+
+    private fun clearTransientState() {
+        clearComposingBuffersOnly()
+        phantomSpacePending = false
+        undoAutocorrect = null
+        proofreadUndo = null
+        isProofreadingInFlight = false
+        expectedInternalCommitTail = null
+        pendingCloudContext = ""
+        currentEvaluation = SuggestionEvaluation.EMPTY
+    }
+
+    private fun cancelContinuationsOnly() {
+        cancelScheduled(cloudContinuationRunnable)
+        pendingCloudContext = ""
+        assistant?.cancelContinuations()
+    }
+
+    private fun cancelProofreadOnly() {
+        isProofreadingInFlight = false
+        assistant?.cancelProofread()
+    }
+
+    private fun cancelPendingCloudAndProofread() {
+        cancelContinuationsOnly()
+        cancelProofreadOnly()
+    }
+
+    companion object {
+        private const val LOOKBACK_CONTEXT_CHARS = 180
+
+        private fun resolveWordLangCode(word: String, fallbackLangCode: Int): Int {
+            for (ch in word) {
+                if (ch in '\u0400'..'\u04FF') return BinaryLexicon.LANG_RU
+                if (ch.lowercaseChar() in "äöõüšž") return BinaryLexicon.LANG_ET
+            }
+            return fallbackLangCode
+        }
+
+        // Android InputType & EditorInfo flags mirrored as pure constants for JVM unit tests
+        const val TYPE_TEXT_FLAG_AUTO_COMPLETE: Int = 0x00010000
+        const val TYPE_TEXT_FLAG_NO_SUGGESTIONS: Int = 0x00080000
+        const val IME_FLAG_NO_PERSONALIZED_LEARNING: Int = 0x01000000
+
+        fun isInputTypeEligibleForPredictions(inputType: Int): Boolean {
+            if ((inputType and KeyboardState.TYPE_MASK_CLASS) != KeyboardState.TYPE_CLASS_TEXT) {
+                return false
+            }
+            if ((inputType and TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0) {
+                return false
+            }
+            return when (inputType and KeyboardState.TYPE_MASK_VARIATION) {
+                AutoCapitalizer.TYPE_TEXT_VARIATION_URI,
+                AutoCapitalizer.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+                AutoCapitalizer.TYPE_TEXT_VARIATION_PASSWORD,
+                AutoCapitalizer.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+                AutoCapitalizer.TYPE_TEXT_VARIATION_FILTER,
+                AutoCapitalizer.TYPE_TEXT_VARIATION_PHONETIC,
+                AutoCapitalizer.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
+                AutoCapitalizer.TYPE_TEXT_VARIATION_WEB_PASSWORD,
+                -> false
+                else -> true
+            }
+        }
+
+        internal fun isWordPiece(text: String, hasExistingComposing: Boolean): Boolean {
+            if (text.isEmpty()) return false
+            return text.all { ch ->
+                ch.isLetter() || (hasExistingComposing && (ch == '\'' || ch == '’' || ch == '-'))
+            }
+        }
+
+        private fun isMidWordConnector(text: String): Boolean =
+            text == "'" || text == "’" || text == "-"
+
+        private fun isAutoCommitPunctuation(text: String): Boolean = when (text) {
+            ".", ",", "!", "?", ":", ";", "…", ")", "]", "}", "»", "”", "\"" -> true
+            else -> false
+        }
+
+        private fun isSpaceAbsorbingPunctuation(text: String): Boolean = when (text) {
+            ".", ",", "!", "?", ":", ";", "…", ")", "]", "}", "»", "”" -> true
+            else -> false
+        }
+
+        /**
+         * Extracts up to 12 words in the active sentence/clause (resetting at `.`, `!`, `?`, `…`, `\n`).
+         */
+        internal fun extractSentenceWords(prefix: String): List<String> {
+            if (prefix.isEmpty()) return emptyList()
+            var startIdx = 0
+            for (i in prefix.length - 1 downTo 0) {
+                val ch = prefix[i]
+                if (ch == '.' || ch == '!' || ch == '?' || ch == '…' || ch == '\n' || ch == '\r') {
+                    startIdx = i + 1
+                    break
+                }
+            }
+            val slice = prefix.substring(startIdx)
+            return splitIntoWords(slice).takeLast(12)
+        }
+
+        internal fun splitIntoWords(text: String): List<String> {
+            val out = ArrayList<String>(12)
+            val sb = StringBuilder()
+            for (ch in text) {
+                if (ch.isLetter() || (sb.isNotEmpty() && (ch == '\'' || ch == '’' || ch == '-'))) {
+                    sb.append(ch)
+                } else {
+                    if (sb.isNotEmpty()) {
+                        out.add(sb.toString().trimEnd('\'', '’', '-'))
+                        sb.setLength(0)
+                    }
+                }
+            }
+            if (sb.isNotEmpty()) {
+                val clean = sb.toString().trimEnd('\'', '’', '-')
+                if (clean.isNotEmpty()) out.add(clean)
+            }
+            return out.filter { it.isNotEmpty() }
+        }
+
+        internal fun countWords(text: String): Int {
+            var count = 0
+            var inWord = false
+            for (ch in text) {
+                if (ch.isLetterOrDigit()) {
+                    if (!inWord) {
+                        count++
+                        inWord = true
+                    }
+                } else if (ch != '\'' && ch != '’' && ch != '-') {
+                    inWord = false
+                }
+            }
+            return count
+        }
+    }
+}

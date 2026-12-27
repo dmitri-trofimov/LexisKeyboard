@@ -25,6 +25,7 @@ object Theme {
     const val POPUP_BG: Int = 0xFF323439.toInt()
     const val POPUP_SELECTED_BG: Int = 0xFF2A3F6B.toInt()
     const val POPUP_BORDER: Int = 0xFF1D2026.toInt()
+    const val SUGGESTION_DIVIDER: Int = 0xFF25272B.toInt()
     const val SPACE_MIC_ICON: Int = 0xFF8AA5DF.toInt()
     const val VOICE_HALO_OUTER: Int = 0x264169E1
     const val VOICE_HALO_INNER: Int = 0x4D4169E1
@@ -62,6 +63,7 @@ object Theme {
     const val TEXT_NUMPAD_DIGIT_DP: Float = 30.0f
     const val TEXT_MOD_DP: Float = 18.5f
     const val TEXT_SPACE_DP: Float = 15.5f
+    const val TEXT_SUGGESTION_DP: Float = 15.2f
     const val TEXT_TOP_BAR_CHIP_DP: Float = 13.8f
     const val TEXT_CLIPBOARD_ITEM_DP: Float = 14.2f
     const val TEXT_HINT_DP: Float = 13.8f

@@ -53,7 +53,11 @@ class InlineAutofillController {
     fun isStripVisible(
         voicePanelVisible: Boolean,
         clipboardPanelVisible: Boolean,
-    ): Boolean = hasSuggestions && !voicePanelVisible && !clipboardPanelVisible
+        wordSuggestionsVisible: Boolean = false,
+    ): Boolean = hasSuggestions &&
+        !voicePanelVisible &&
+        !clipboardPanelVisible &&
+        !wordSuggestionsVisible
 
     companion object {
         const val MAX_SUGGESTION_COUNT: Int = 8

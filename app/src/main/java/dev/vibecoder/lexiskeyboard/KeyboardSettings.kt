@@ -37,6 +37,26 @@ object KeyboardSettings {
     const val KEY_AUTO_CAPITALIZATION = "auto_capitalization"
     const val DEFAULT_AUTO_CAPITALIZATION = true
 
+    const val KEY_SUGGESTIONS_ENABLED = "suggestions_enabled"
+    const val DEFAULT_SUGGESTIONS_ENABLED = true
+
+    const val KEY_AUTOCORRECT_ENABLED = "autocorrect_enabled"
+    const val DEFAULT_AUTOCORRECT_ENABLED = true
+
+    const val KEY_RESTORE_RUSSIAN_YO = "restore_russian_yo"
+    const val DEFAULT_RESTORE_RUSSIAN_YO = true
+
+    const val KEY_DOUBLE_SPACE_PERIOD = "double_space_period"
+    const val DEFAULT_DOUBLE_SPACE_PERIOD = false
+
+    const val KEY_CLOUD_SUGGESTIONS_ENABLED = "cloud_suggestions_enabled"
+    const val DEFAULT_CLOUD_SUGGESTIONS_ENABLED = true
+
+    const val KEY_AI_PROOFREAD_ENABLED = "ai_proofread_enabled"
+    const val DEFAULT_AI_PROOFREAD_ENABLED = true
+
+    const val KEY_PERSONAL_DICT_RESET_SEQ = "personal_dict_reset_seq"
+
     const val KEY_VOICE_INPUT_ENABLED = "voice_input_enabled"
     const val DEFAULT_VOICE_INPUT_ENABLED = true
 
@@ -54,6 +74,53 @@ object KeyboardSettings {
 
     fun setAutoCapitalizationEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit { putBoolean(KEY_AUTO_CAPITALIZATION, enabled) }
+    }
+
+    fun isSuggestionsEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SUGGESTIONS_ENABLED, DEFAULT_SUGGESTIONS_ENABLED)
+
+    fun setSuggestionsEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit { putBoolean(KEY_SUGGESTIONS_ENABLED, enabled) }
+    }
+
+    fun isAutoCorrectEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AUTOCORRECT_ENABLED, DEFAULT_AUTOCORRECT_ENABLED)
+
+    fun setAutoCorrectEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit { putBoolean(KEY_AUTOCORRECT_ENABLED, enabled) }
+    }
+
+    fun isRestoreRussianYoEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_RESTORE_RUSSIAN_YO, DEFAULT_RESTORE_RUSSIAN_YO)
+
+    fun setRestoreRussianYoEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit { putBoolean(KEY_RESTORE_RUSSIAN_YO, enabled) }
+    }
+
+    fun isDoubleSpacePeriodEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_DOUBLE_SPACE_PERIOD, DEFAULT_DOUBLE_SPACE_PERIOD)
+
+    fun setDoubleSpacePeriodEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit { putBoolean(KEY_DOUBLE_SPACE_PERIOD, enabled) }
+    }
+
+    fun isCloudSuggestionsEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_CLOUD_SUGGESTIONS_ENABLED, DEFAULT_CLOUD_SUGGESTIONS_ENABLED)
+
+    fun setCloudSuggestionsEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit { putBoolean(KEY_CLOUD_SUGGESTIONS_ENABLED, enabled) }
+    }
+
+    fun isAiProofreadEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AI_PROOFREAD_ENABLED, DEFAULT_AI_PROOFREAD_ENABLED)
+
+    fun setAiProofreadEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit { putBoolean(KEY_AI_PROOFREAD_ENABLED, enabled) }
+    }
+
+    fun notifyPersonalDictionaryCleared(context: Context) {
+        val next = prefs(context).getInt(KEY_PERSONAL_DICT_RESET_SEQ, 0) + 1
+        prefs(context).edit { putInt(KEY_PERSONAL_DICT_RESET_SEQ, next) }
     }
 
     fun isVoiceInputEnabled(context: Context): Boolean =

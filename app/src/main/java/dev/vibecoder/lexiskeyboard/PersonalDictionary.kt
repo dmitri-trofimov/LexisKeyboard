@@ -1,0 +1,217 @@
+package dev.vibecoder.lexiskeyboard
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.core.content.edit
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * On-device personal dictionary and user bigram memory.
+ *
+ * Words explicitly kept via the `«word»` chip (or typed repeatedly after undoing autocorrect)
+ * are whitelisted so Lexis Keyboard never overwrites personal names, slang, technical terms, or
+ * local Estonian addresses.
+ */
+class PersonalDictionary(
+    private val backingPrefs: SharedPreferences? = null,
+) {
+    data class LearnedWord(
+        val display: String,
+        val normalizedKey: String,
+        val langCode: Int,
+        var count: Int,
+    )
+
+    private val wordsByLang = Array(3) { LinkedHashMap<String, LearnedWord>() }
+    private val bigramsByLang = Array(3) { LinkedHashMap<String, LinkedHashMap<String, Int>>() }
+
+    init {
+        loadFromPrefs()
+    }
+
+    @Synchronized
+    fun learnWord(word: String, langCode: Int, increment: Int = 2) {
+        val clean = word.trim()
+        if (clean.length < 2 || clean.length > 40 || langCode !in 0..2) return
+        if (clean.any { it.isWhitespace() || it.isDigit() }) return
+        val norm = normalize(clean, langCode)
+        if (norm.isEmpty()) return
+
+        val map = wordsByLang[langCode]
+        val existing = map.remove(clean.lowercase())
+        val updated = if (existing != null) {
+            existing.copy(display = clean, count = (existing.count + increment).coerceAtMost(10_000))
+        } else {
+            while (map.size >= MAX_WORDS_PER_LANG) {
+                val eldestKey = map.keys.firstOrNull() ?: break
+                map.remove(eldestKey)
+            }
+            LearnedWord(display = clean, normalizedKey = norm, langCode = langCode, count = increment)
+        }
+        map[clean.lowercase()] = updated
+        persistToPrefs()
+    }
+
+    @Synchronized
+    fun recordBigram(prevWord: String, nextWord: String, langCode: Int) {
+        if (langCode !in 0..2) return
+        val p = prevWord.trim().lowercase()
+        val n = nextWord.trim()
+        if (p.isEmpty() || n.isEmpty() || p.length > 36 || n.length > 36) return
+        if (n.any { it.isDigit() }) return
+
+        val outer = bigramsByLang[langCode]
+        val inner = outer.remove(p) ?: LinkedHashMap()
+        if (outer.size >= MAX_BIGRAM_CONTEXTS_PER_LANG) {
+            outer.keys.firstOrNull()?.let { outer.remove(it) }
+        }
+        val prevCnt = inner.remove(n) ?: 0
+        if (inner.size >= 8) {
+            inner.keys.firstOrNull()?.let { inner.remove(it) }
+        }
+        inner[n] = (prevCnt + 1).coerceAtMost(5_000)
+        outer[p] = inner
+        if ((prevCnt + 1) % 2 == 1) {
+            persistToPrefs()
+        }
+    }
+
+    @Synchronized
+    fun isWhitelisted(word: String, langCode: Int): Boolean {
+        if (langCode !in 0..2) return false
+        return wordsByLang[langCode].containsKey(word.lowercase())
+    }
+
+    @Synchronized
+    fun matchingPrefixWords(prefixNorm: String, langCode: Int, maxResults: Int = 4): List<LearnedWord> {
+        if (prefixNorm.isEmpty() || langCode !in 0..2) return emptyList()
+        val out = ArrayList<LearnedWord>()
+        for (lw in wordsByLang[langCode].values) {
+            if (lw.normalizedKey.startsWith(prefixNorm)) {
+                out.add(lw)
+            }
+        }
+        out.sortByDescending { it.count }
+        return if (out.size <= maxResults) out else out.subList(0, maxResults)
+    }
+
+    @Synchronized
+    fun nextWordsAfter(prevWord: String, langCode: Int, maxResults: Int = 3): List<Pair<String, Int>> {
+        if (langCode !in 0..2) return emptyList()
+        val inner = bigramsByLang[langCode][prevWord.trim().lowercase()] ?: return emptyList()
+        return inner.entries
+            .sortedByDescending { it.value }
+            .take(maxResults)
+            .map { it.key to it.value }
+    }
+
+    @Synchronized
+    fun totalLearnedWords(): Int = wordsByLang.sumOf { it.size }
+
+    @Synchronized
+    fun clearAll() {
+        for (m in wordsByLang) m.clear()
+        for (b in bigramsByLang) b.clear()
+        backingPrefs?.edit {
+            remove(KEY_LEARNED_WORDS_JSON)
+            remove(KEY_PERSONAL_BIGRAMS_JSON)
+        }
+    }
+
+    private fun loadFromPrefs() {
+        val prefs = backingPrefs ?: return
+        runCatching {
+            val rawWords = prefs.getString(KEY_LEARNED_WORDS_JSON, null)
+            if (!rawWords.isNullOrBlank()) {
+                val arr = JSONArray(rawWords)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val disp = obj.optString("w", "")
+                    val lang = obj.optInt("l", 0)
+                    val cnt = obj.optInt("c", 1)
+                    if (disp.isNotEmpty() && lang in 0..2) {
+                        wordsByLang[lang][disp.lowercase()] = LearnedWord(
+                            display = disp,
+                            normalizedKey = normalize(disp, lang),
+                            langCode = lang,
+                            count = cnt,
+                        )
+                    }
+                }
+            }
+            val rawBg = prefs.getString(KEY_PERSONAL_BIGRAMS_JSON, null)
+            if (!rawBg.isNullOrBlank()) {
+                val arr = JSONArray(rawBg)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val lang = obj.optInt("l", 0)
+                    val prev = obj.optString("p", "")
+                    val next = obj.optString("n", "")
+                    val cnt = obj.optInt("c", 1)
+                    if (lang in 0..2 && prev.isNotEmpty() && next.isNotEmpty()) {
+                        val inner = bigramsByLang[lang].getOrPut(prev) { LinkedHashMap() }
+                        inner[next] = cnt
+                    }
+                }
+            }
+        }
+    }
+
+    private fun persistToPrefs() {
+        val prefs = backingPrefs ?: return
+        runCatching {
+            val wArr = JSONArray()
+            for (lang in 0..2) {
+                for (lw in wordsByLang[lang].values) {
+                    wArr.put(
+                        JSONObject()
+                            .put("w", lw.display)
+                            .put("l", lw.langCode)
+                            .put("c", lw.count),
+                    )
+                }
+            }
+            val bArr = JSONArray()
+            for (lang in 0..2) {
+                for ((prev, inner) in bigramsByLang[lang]) {
+                    for ((next, cnt) in inner) {
+                        bArr.put(
+                            JSONObject()
+                                .put("l", lang)
+                                .put("p", prev)
+                                .put("n", next)
+                                .put("c", cnt),
+                        )
+                    }
+                }
+            }
+            prefs.edit {
+                putString(KEY_LEARNED_WORDS_JSON, wArr.toString())
+                putString(KEY_PERSONAL_BIGRAMS_JSON, bArr.toString())
+            }
+        }
+    }
+
+    companion object {
+        private const val PREFS_NAME = "lexis_personal_dict"
+        private const val KEY_LEARNED_WORDS_JSON = "learned_words_v1"
+        private const val KEY_PERSONAL_BIGRAMS_JSON = "personal_bigrams_v1"
+        private const val MAX_WORDS_PER_LANG = 800
+        private const val MAX_BIGRAM_CONTEXTS_PER_LANG = 600
+
+        fun create(context: Context): PersonalDictionary =
+            PersonalDictionary(
+                context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+            )
+
+        fun normalize(word: String, langCode: Int): String {
+            val sb = StringBuilder(word.length)
+            for (ch in word) {
+                val f = BinaryLexicon.foldChar(ch, langCode)
+                if (f.isLetter()) sb.append(f)
+            }
+            return sb.toString()
+        }
+    }
+}
