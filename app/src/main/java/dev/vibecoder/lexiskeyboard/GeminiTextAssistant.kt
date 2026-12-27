@@ -17,9 +17,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Asynchronous Gemini Flash-Lite text intelligence client for:
- * 1. Pause-triggered cloud next-word / short-phrase continuations (`~380 ms` after Space).
- * 2. One-tap `✨` full-message proofreading (typos, grammar, commas, Russian `ё`, Estonian diacritics).
+ * Asynchronous Gemini text intelligence client for:
+ * 1. Pause-triggered cloud next-word / short-phrase continuations (`~380 ms` after Space)
+ *    via `gemini-3.1-flash-lite` (`thinkingLevel: minimal`).
+ * 2. One-tap `✨` full-message proofreading (typos, grammar, commas, Russian `ё`, Estonian diacritics)
+ *    via `gemini-3.6-flash` (`thinkingLevel: minimal`).
  *
  * Every in-flight HTTP call is tagged with a monotonically increasing token and cancelled immediately
  * on any key press, cursor move, field switch, or IME dismissal so the suggestion strip never jumps
@@ -85,7 +87,7 @@ class GeminiTextAssistant(
 
         val bodyJson = buildContinuationRequestJson(cleanContext, language)
         val request = Request.Builder()
-            .url(buildGenerateContentUrl(trimmedKey))
+            .url(buildGenerateContentUrl(CONTINUATION_MODEL, trimmedKey))
             .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
@@ -170,7 +172,7 @@ class GeminiTextAssistant(
 
         val bodyJson = buildProofreadRequestJson(fullText, languageHint)
         val request = Request.Builder()
-            .url(buildGenerateContentUrl(trimmedKey))
+            .url(buildGenerateContentUrl(PROOFREAD_MODEL, trimmedKey))
             .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
@@ -234,9 +236,11 @@ class GeminiTextAssistant(
 
     companion object {
         private const val TAG = "LexisGeminiText"
-        const val TEXT_ASSISTANT_MODEL = "gemini-3.5-flash-lite"
-        private const val GENERATE_ENDPOINT_PREFIX =
-            "https://generativelanguage.googleapis.com/v1beta/models/$TEXT_ASSISTANT_MODEL:generateContent?key="
+        const val CONTINUATION_MODEL = "gemini-3.1-flash-lite"
+        const val PROOFREAD_MODEL = "gemini-3.6-flash"
+        private const val THINKING_LEVEL_MINIMAL = "minimal"
+        private const val GENERATE_ENDPOINT_BASE =
+            "https://generativelanguage.googleapis.com/v1beta/models/"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         const val CLOUD_PAUSE_DELAY_MS: Long = 380L
@@ -260,8 +264,9 @@ class GeminiTextAssistant(
             }
         }
 
-        internal fun buildGenerateContentUrl(apiKey: String): String =
-            GENERATE_ENDPOINT_PREFIX + URLEncoder.encode(apiKey.trim(), "UTF-8")
+        internal fun buildGenerateContentUrl(model: String, apiKey: String): String =
+            "$GENERATE_ENDPOINT_BASE$model:generateContent?key=" +
+                URLEncoder.encode(apiKey.trim(), "UTF-8")
 
         internal fun buildContinuationRequestJson(context: String, language: Language): String {
             val langHint = if (language == Language.RU) {
@@ -296,7 +301,11 @@ class GeminiTextAssistant(
                     JSONObject()
                         .put("temperature", 0.35)
                         .put("maxOutputTokens", 64)
-                        .put("responseMimeType", "application/json"),
+                        .put("responseMimeType", "application/json")
+                        .put(
+                            "thinkingConfig",
+                            JSONObject().put("thinkingLevel", THINKING_LEVEL_MINIMAL),
+                        ),
                 )
             return root.toString()
         }
@@ -334,7 +343,11 @@ class GeminiTextAssistant(
                     "generationConfig",
                     JSONObject()
                         .put("temperature", 0.1)
-                        .put("maxOutputTokens", 2048),
+                        .put("maxOutputTokens", 2048)
+                        .put(
+                            "thinkingConfig",
+                            JSONObject().put("thinkingLevel", THINKING_LEVEL_MINIMAL),
+                        ),
                 )
             return root.toString()
         }
@@ -388,8 +401,9 @@ class GeminiTextAssistant(
             val parts = content.optJSONArray("parts") ?: return null
             val sb = StringBuilder()
             for (i in 0 until parts.length()) {
-                val p = parts.optJSONObject(i)?.optString("text", "") ?: ""
-                sb.append(p)
+                val part = parts.optJSONObject(i) ?: continue
+                if (part.optBoolean("thought", false)) continue
+                sb.append(part.optString("text", ""))
             }
             return sb.toString().takeIf { it.isNotEmpty() }
         }

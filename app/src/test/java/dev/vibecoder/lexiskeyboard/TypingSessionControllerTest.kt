@@ -308,10 +308,12 @@ class TypingSessionControllerTest {
     fun pauseTriggeredCloudContinuationsAndAiProofreadWithOneTapUndo() {
         var nextHttpPayload = """{"candidates":[{"content":{"parts":[{"text":"[\"баба\", \"старуха\", \"внучка\"]"}]}}]}"""
         var httpCalls = 0
+        val requestUrls = mutableListOf<String>()
         val fakeHttp = OkHttpClient.Builder()
             .dispatcher(Dispatcher(DirectExecutorService()))
             .addInterceptor { chain ->
                 httpCalls++
+                requestUrls.add(chain.request().url.toString())
                 Response.Builder()
                     .request(chain.request())
                     .protocol(Protocol.HTTP_1_1)
@@ -356,19 +358,35 @@ class TypingSessionControllerTest {
         scheduler.runAllDue()
         assertTrue(httpCalls >= 1)
         assertTrue(
+            "Expected continuation request to target ${GeminiTextAssistant.CONTINUATION_MODEL}: $requestUrls",
+            requestUrls.last().contains("/models/${GeminiTextAssistant.CONTINUATION_MODEL}:generateContent"),
+        )
+        assertTrue(
             "Expected cloud continuation 'старуха' merged into slots: ${controller.currentEvaluation.slots}",
             controller.currentEvaluation.slots.any { it.text == "старуха" },
         )
 
-        // 3. Tapping ✨ AI Proofread fixes message in 1 tap and exposes 1-tap Undo
+        // 3. Tapping ✨ AI Proofread fixes message in 1 tap and exposes 1-tap Undo (ignoring thought parts)
         val messyEditor = FakeEditor("привет калвиатура еще не оаботает")
         controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, messyEditor)
         assertEquals(AiProofreadUiState.READY, controller.aiProofreadUiState)
 
-        nextHttpPayload = """{"candidates":[{"content":{"parts":[{"text":"Привет, клавиатура ещё не работает."}]}}]}"""
+        nextHttpPayload = """{"candidates":[{"content":{"parts":[{"thought":true,"text":"internal reasoning"},{"text":"Привет, клавиатура ещё не работает."}]}}]}"""
         assertTrue(controller.onTopLeftAiOrSettingsTapped(messyEditor))
+        assertTrue(
+            "Expected proofread request to target ${GeminiTextAssistant.PROOFREAD_MODEL}: $requestUrls",
+            requestUrls.last().contains("/models/${GeminiTextAssistant.PROOFREAD_MODEL}:generateContent"),
+        )
         assertEquals("Привет, клавиатура ещё не работает.", messyEditor.visibleText)
         assertEquals(AiProofreadUiState.UNDO_AVAILABLE, controller.aiProofreadUiState)
+        assertTrue(
+            GeminiTextAssistant.buildContinuationRequestJson("hello world", Language.EN)
+                .contains("\"thinkingLevel\":\"minimal\""),
+        )
+        assertTrue(
+            GeminiTextAssistant.buildProofreadRequestJson("hello world", Language.EN)
+                .contains("\"thinkingLevel\":\"minimal\""),
+        )
 
         // 1-tap Backspace restores exact original pre-proofread text!
         assertTrue(controller.onBackspacePressed(messyEditor))
