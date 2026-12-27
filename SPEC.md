@@ -38,8 +38,9 @@ The keyboard always renders in its fixed dark theme regardless of Android system
 
 ## 3. Layouts & Symbols
 
-### Default Language & Switching
-- Registers a single universal ASCII-capable IME subtype (`mul`, `overridesImplicitlyEnabledSubtype="true"`) so Android's input method picker shows one clean **Lexis Keyboard** entry without per-language duplicates while remaining eligible for password/ASCII fields.
+### Default Language, Direct Boot & Switching
+- Registers a single universal ASCII-capable IME subtype (`mul`, `overridesImplicitlyEnabledSubtype="true"`) so Android's input method picker shows one clean **Lexis Keyboard** entry without per-language duplicates while remaining eligible for password/ASCII fields, and declares Direct Boot awareness (`android:directBootAware="true"`) on the IME service so Android can start the keyboard on the lock screen before first unlock after reboot.
+- Before first unlock, non-sensitive typing preferences are served from Device-Protected storage (mirrored automatically whenever preferences are read or updated while unlocked), while credential-encrypted data (Gemini API key, personal dictionary, voice dictation, and companion settings screens) stays isolated and learning/cloud features remain suppressed until the system broadcasts user unlock (`ACTION_USER_UNLOCKED`), at which point credential-encrypted preferences, personal dictionary memory, and clipboard state attach seamlessly in place.
 - Default language on service initialization is **English** (`QWERTY`).
 - Tapping the left-hand **Globe** key toggles in one tap between **English** (`QWERTY`, serving both English and Estonian text prediction) and **Russian** (`ЙЦУКЕН`) and stays in letter mode.
 - The space bar displays the centered active language name (`English` or `Русский`).

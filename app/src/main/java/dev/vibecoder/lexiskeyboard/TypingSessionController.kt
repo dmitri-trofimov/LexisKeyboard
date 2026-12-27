@@ -60,6 +60,7 @@ class TypingSessionController(
     var doubleSpacePeriodEnabled: Boolean = KeyboardSettings.DEFAULT_DOUBLE_SPACE_PERIOD
     var cloudSuggestionsEnabled: Boolean = KeyboardSettings.DEFAULT_CLOUD_SUGGESTIONS_ENABLED
     var aiProofreadEnabled: Boolean = KeyboardSettings.DEFAULT_AI_PROOFREAD_ENABLED
+    var userUnlocked: Boolean = true
 
     private var currentInputType: Int = KeyboardState.TYPE_CLASS_TEXT
     private var currentImeOptions: Int = 0
@@ -108,7 +109,7 @@ class TypingSessionController(
             isInputTypeEligibleForPredictions(currentInputType)
 
     val isPersonalizedLearningAllowed: Boolean
-        get() = (currentImeOptions and IME_FLAG_NO_PERSONALIZED_LEARNING) == 0
+        get() = userUnlocked && (currentImeOptions and IME_FLAG_NO_PERSONALIZED_LEARNING) == 0
 
     fun onStartInput(
         inputType: Int,

@@ -1,8 +1,11 @@
 package dev.vibecoder.lexiskeyboard
 
+import android.content.BroadcastReceiver
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
@@ -40,6 +43,9 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     private var predictionEngine: PredictionEngine? = null
     @Volatile
     private var serviceDestroyed: Boolean = false
+    private var userUnlocked: Boolean = true
+    private var preferenceListenerRegistered: Boolean = false
+    private var userUnlockedReceiverRegistered: Boolean = false
     private lateinit var personalDictionary: PersonalDictionary
     private val typingController: TypingSessionController = TypingSessionController(
         getEngine = { predictionEngine },
@@ -64,6 +70,14 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     private val primaryClipChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
         syncFromSystemClipboard(isChangeEvent = true)
+    }
+
+    private val userUnlockedReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_USER_UNLOCKED) {
+                onUserUnlockedIfNeeded()
+            }
+        }
     }
 
     private val editorSink: VoiceInputController.EditorSink?
@@ -154,7 +168,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                 syncAutoCapsFromConnection(forceRefresh = true)
             }
             KeyboardSettings.KEY_VOICE_INPUT_ENABLED -> {
-                val enabled = KeyboardSettings.isVoiceInputEnabled(this)
+                val enabled = userUnlocked && KeyboardSettings.isVoiceInputEnabled(this)
                 if (!enabled && state.voiceUiState.visible) {
                     abortVoiceSession()
                 }
@@ -187,17 +201,27 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     override fun onCreate() {
         super.onCreate()
         serviceDestroyed = false
+        userUnlocked = KeyboardSettings.isUserUnlocked(this)
         personalDictionary = PersonalDictionary.create(this)
+        typingController.userUnlocked = userUnlocked
         syncTypingSettingsFromPrefs()
         startPredictionEngineLoader()
 
         state.setAutoCapitalizationEnabled(KeyboardSettings.isAutoCapitalizationEnabled(this))
-        state.setVoiceInputEnabled(KeyboardSettings.isVoiceInputEnabled(this))
-        KeyboardSettings.registerListener(this, preferenceListener)
-
-        clipboardManager = (getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager)?.also { cm ->
-            runCatching { cm.addPrimaryClipChangedListener(primaryClipChangedListener) }
+        state.setVoiceInputEnabled(userUnlocked && KeyboardSettings.isVoiceInputEnabled(this))
+        preferenceListenerRegistered = KeyboardSettings.registerListener(this, preferenceListener)
+        if (!userUnlocked) {
+            registerUserUnlockedReceiver()
+            if (KeyboardSettings.isUserUnlocked(this)) {
+                onUserUnlockedIfNeeded()
+            }
         }
+
+        clipboardManager = runCatching { getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager }
+            .getOrNull()
+            ?.also { cm ->
+                runCatching { cm.addPrimaryClipChangedListener(primaryClipChangedListener) }
+            }
         syncFromSystemClipboard(isChangeEvent = false)
 
         transcriber = GeminiLiveTranscriber(
@@ -270,7 +294,11 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
         clipboardManager = null
         MicPermissionActivity.onPermissionGranted = null
-        KeyboardSettings.unregisterListener(this, preferenceListener)
+        unregisterUserUnlockedReceiver()
+        if (preferenceListenerRegistered) {
+            KeyboardSettings.unregisterListener(this, preferenceListener)
+            preferenceListenerRegistered = false
+        }
         transcriber?.shutdown()
         transcriber = null
         super.onDestroy()
@@ -323,13 +351,17 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(editorInfo, restarting)
         styleNavigationBar()
+        if (!userUnlocked && KeyboardSettings.isUserUnlocked(this)) {
+            onUserUnlockedIfNeeded()
+        }
         if (!restarting && state.voiceUiState.visible) {
             abortVoiceSession()
         }
         val inType = editorInfo?.inputType ?: 0
         val imeOpts = editorInfo?.imeOptions ?: 0
         state.setAutoCapitalizationEnabled(KeyboardSettings.isAutoCapitalizationEnabled(this))
-        state.setVoiceInputEnabled(KeyboardSettings.isVoiceInputEnabled(this))
+        state.setVoiceInputEnabled(userUnlocked && KeyboardSettings.isVoiceInputEnabled(this))
+        typingController.userUnlocked = userUnlocked
         syncTypingSettingsFromPrefs()
         state.onStartInput(
             inputType = inType,
@@ -523,6 +555,10 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     override fun onOpenSettings() {
         state.collapseToolbar()
+        if (!userUnlocked && !KeyboardSettings.isUserUnlocked(this)) {
+            keyboardView?.onTypingUiChanged()
+            return
+        }
         if (state.voiceUiState.visible) {
             abortVoiceSession()
         }
@@ -532,11 +568,13 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         keyboardView?.resetTouchState()
         syncTypingAndTopBarUi()
         keyboardView?.refreshLayout()
-        startActivity(
-            Intent(this, SettingsActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            },
-        )
+        runCatching {
+            startActivity(
+                Intent(this, SettingsActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                },
+            )
+        }
     }
 
     override fun onQuickPasteTapped() {
@@ -593,6 +631,10 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     override fun onStartVoiceInput() {
         state.collapseToolbar()
+        if (!userUnlocked && !KeyboardSettings.isUserUnlocked(this)) {
+            keyboardView?.onTypingUiChanged()
+            return
+        }
         if (!state.isVoiceInputAvailable) return
         typingController.onEnterOrExternalInsertion(typingEditorAccessor, finalizeFirst = true)
         syncTypingAndTopBarUi()
@@ -600,21 +642,25 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
 
         val apiKey = KeyboardSettings.getGeminiApiKey(this)
         if (apiKey.isBlank()) {
-            startActivity(
-                Intent(this, SettingsActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                    putExtra(SettingsActivity.EXTRA_FOCUS_API_KEY, true)
-                },
-            )
+            runCatching {
+                startActivity(
+                    Intent(this, SettingsActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        putExtra(SettingsActivity.EXTRA_FOCUS_API_KEY, true)
+                    },
+                )
+            }
             return
         }
 
         if (!KeyboardSettings.hasMicPermission(this)) {
-            startActivity(
-                Intent(this, MicPermissionActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                },
-            )
+            runCatching {
+                startActivity(
+                    Intent(this, MicPermissionActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    },
+                )
+            }
             return
         }
 
@@ -889,7 +935,9 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     private fun syncFromSystemClipboard(isChangeEvent: Boolean) {
-        val cm = clipboardManager ?: (getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager)?.also {
+        val cm = clipboardManager ?: runCatching {
+            getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+        }.getOrNull()?.also {
             clipboardManager = it
         } ?: return
 
@@ -969,6 +1017,48 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             isDaemon = true
             start()
         }
+    }
+
+    private fun registerUserUnlockedReceiver() {
+        if (userUnlockedReceiverRegistered) return
+        val filter = IntentFilter(Intent.ACTION_USER_UNLOCKED)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(userUnlockedReceiver, filter, RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(userUnlockedReceiver, filter)
+            }
+            userUnlockedReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterUserUnlockedReceiver() {
+        if (!userUnlockedReceiverRegistered) return
+        runCatching { unregisterReceiver(userUnlockedReceiver) }
+        userUnlockedReceiverRegistered = false
+    }
+
+    private fun onUserUnlockedIfNeeded() {
+        if (serviceDestroyed || !KeyboardSettings.isUserUnlocked(this)) return
+        unregisterUserUnlockedReceiver()
+        if (userUnlocked && preferenceListenerRegistered) return
+        userUnlocked = true
+        KeyboardSettings.syncDeviceProtectedPrefs(this)
+        if (::personalDictionary.isInitialized) {
+            personalDictionary.attachToContext(this)
+        }
+        if (!preferenceListenerRegistered) {
+            preferenceListenerRegistered = KeyboardSettings.registerListener(this, preferenceListener)
+        }
+        typingController.userUnlocked = true
+        state.setAutoCapitalizationEnabled(KeyboardSettings.isAutoCapitalizationEnabled(this))
+        state.setVoiceInputEnabled(KeyboardSettings.isVoiceInputEnabled(this))
+        syncTypingSettingsFromPrefs()
+        typingController.onPreferencesUpdated(typingEditorAccessor)
+        syncFromSystemClipboard(isChangeEvent = false)
+        syncTypingAndTopBarUi()
+        keyboardView?.refreshLayout()
     }
 
     private fun syncTypingSettingsFromPrefs() {

@@ -16,8 +16,10 @@ import org.json.JSONObject
  * local Estonian addresses.
  */
 class PersonalDictionary(
-    private val backingPrefs: SharedPreferences? = null,
+    backingPrefs: SharedPreferences? = null,
 ) {
+    @Volatile
+    private var backingPrefs: SharedPreferences? = backingPrefs
     data class LearnedWord(
         val display: String,
         val normalizedKey: String,
@@ -154,6 +156,27 @@ class PersonalDictionary(
 
     @Synchronized
     fun totalLearnedWords(): Int = wordsByLang.sumOf { it.size }
+
+    @Synchronized
+    fun attachBackingPrefs(prefs: SharedPreferences): Boolean {
+        if (backingPrefs != null) return false
+        clearGeneration++
+        persistScheduled.set(false)
+        for (m in wordsByLang) m.clear()
+        for (s in stagingByLang) s.clear()
+        for (b in bigramsByLang) b.clear()
+        backingPrefs = prefs
+        loadFromPrefs()
+        return true
+    }
+
+    fun attachToContext(context: Context): Boolean {
+        if (!KeyboardSettings.isUserUnlocked(context)) return false
+        val prefs = runCatching {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        }.getOrNull() ?: return false
+        return attachBackingPrefs(prefs)
+    }
 
     @Synchronized
     fun clearAll() {
@@ -307,10 +330,16 @@ class PersonalDictionary(
         private const val MAX_STAGING_PER_LANG = 400
         private const val MAX_BIGRAM_CONTEXTS_PER_LANG = 600
 
-        fun create(context: Context): PersonalDictionary =
-            PersonalDictionary(
-                context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
-            )
+        fun create(context: Context): PersonalDictionary {
+            val prefs = if (KeyboardSettings.isUserUnlocked(context)) {
+                runCatching {
+                    context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                }.getOrNull()
+            } else {
+                null
+            }
+            return PersonalDictionary(prefs)
+        }
 
         fun normalize(word: String, langCode: Int): String {
             val sb = StringBuilder(word.length)

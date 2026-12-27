@@ -748,4 +748,104 @@ class TypingSessionControllerTest {
         assertEquals(readsAfterFirstLetterAfter, afterReads)
         assertEquals("Привет клавиатура ", delegate.visibleText)
     }
+
+    @Test
+    fun directBootLockedStateSuppressesPersonalLearningAndCloudUntilUnlock() {
+        val personal = PersonalDictionary(backingPrefs = null)
+        val engine = newEngine(personal)
+        val scheduled = mutableListOf<Runnable>()
+        val controller = TypingSessionController(
+            getEngine = { engine },
+            assistant = null,
+            scheduleDelayed = { _, r -> scheduled.add(r) },
+            cancelScheduled = { r -> scheduled.remove(r) },
+        ).apply {
+            userUnlocked = false
+            apiKeyProvider = { "dummy-key" }
+        }
+        val editor = FakeEditor()
+        controller.onStartInput(
+            inputType = KeyboardState.TYPE_CLASS_TEXT,
+            imeOptions = 0,
+            language = Language.EN,
+            page = KeyboardPage.LETTERS,
+            editor = editor,
+        )
+
+        assertFalse(controller.isPersonalizedLearningAllowed)
+        for (ch in "Zyxelnet") {
+            controller.onTextKeyCommitted(ch.toString(), editor)
+        }
+        controller.onSpacePressed(editor) { false }
+        for (ch in "Zyxelnet") {
+            controller.onTextKeyCommitted(ch.toString(), editor)
+        }
+        controller.onSpacePressed(editor) { false }
+        assertEquals(0, personal.totalLearnedWords())
+        assertTrue(scheduled.isEmpty())
+
+        // Once unlocked, learning resumes cleanly
+        controller.userUnlocked = true
+        assertTrue(controller.isPersonalizedLearningAllowed)
+    }
+
+    @Test
+    fun personalDictionaryAttachesBackingPrefsOnUnlockAndDiscardsPreUnlockTransients() {
+        val backingMap = mutableMapOf<String, Any?>(
+            "learned_words_v1" to """[{"w":"Padriku","l":2,"c":5}]""",
+            "personal_bigrams_v1" to """[{"l":2,"p":"minu","n":"Padriku","c":3}]""",
+        )
+        val fakePrefs = object : android.content.SharedPreferences {
+            override fun getAll(): MutableMap<String, *> = backingMap
+            override fun getString(key: String?, defValue: String?): String? =
+                (backingMap[key] as? String) ?: defValue
+            override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
+            override fun getInt(key: String?, defValue: Int): Int = (backingMap[key] as? Int) ?: defValue
+            override fun getLong(key: String?, defValue: Long): Long = (backingMap[key] as? Long) ?: defValue
+            override fun getFloat(key: String?, defValue: Float): Float = (backingMap[key] as? Float) ?: defValue
+            override fun getBoolean(key: String?, defValue: Boolean): Boolean =
+                (backingMap[key] as? Boolean) ?: defValue
+            override fun contains(key: String?): Boolean = backingMap.containsKey(key)
+            override fun edit(): android.content.SharedPreferences.Editor =
+                object : android.content.SharedPreferences.Editor {
+                    private val pending = mutableMapOf<String, Any?>()
+                    private val removals = mutableSetOf<String>()
+                    private var clearAll = false
+                    override fun putString(key: String?, value: String?) = apply { if (key != null) pending[key] = value }
+                    override fun putStringSet(key: String?, values: MutableSet<String>?) = this
+                    override fun putInt(key: String?, value: Int) = apply { if (key != null) pending[key] = value }
+                    override fun putLong(key: String?, value: Long) = apply { if (key != null) pending[key] = value }
+                    override fun putFloat(key: String?, value: Float) = apply { if (key != null) pending[key] = value }
+                    override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) pending[key] = value }
+                    override fun remove(key: String?) = apply { if (key != null) removals.add(key) }
+                    override fun clear() = apply { clearAll = true }
+                    override fun commit(): Boolean {
+                        apply()
+                        return true
+                    }
+                    override fun apply() {
+                        if (clearAll) backingMap.clear()
+                        removals.forEach { backingMap.remove(it) }
+                        backingMap.putAll(pending)
+                    }
+                }
+            override fun registerOnSharedPreferenceChangeListener(
+                listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener?,
+            ) = Unit
+            override fun unregisterOnSharedPreferenceChangeListener(
+                listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener?,
+            ) = Unit
+        }
+
+        val dict = PersonalDictionary(backingPrefs = null)
+        // Transient data added while detached must not survive unlock attachment
+        dict.learnWord("SecretLockWord", BinaryLexicon.LANG_EN)
+        assertTrue(dict.isWhitelisted("SecretLockWord", BinaryLexicon.LANG_EN))
+
+        assertTrue(dict.attachBackingPrefs(fakePrefs))
+        assertFalse(dict.attachBackingPrefs(fakePrefs)) // idempotent
+        assertFalse(dict.isWhitelisted("SecretLockWord", BinaryLexicon.LANG_EN))
+        assertTrue(dict.isWhitelisted("Padriku", BinaryLexicon.LANG_ET))
+        assertEquals(listOf("Padriku" to 3), dict.nextWordsAfter("minu", BinaryLexicon.LANG_ET))
+    }
 }

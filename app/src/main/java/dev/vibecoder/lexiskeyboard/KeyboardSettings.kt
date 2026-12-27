@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.os.UserManager
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.core.content.edit
@@ -29,6 +30,7 @@ enum class VoiceTranscriptionMode(val wireValue: String) {
 object KeyboardSettings {
 
     private const val PREFS_NAME = "lexis_keyboard_prefs"
+    private const val DEVICE_PREFS_NAME = "lexis_keyboard_device_prefs"
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val KEYSTORE_ALIAS = "lexis_gemini_api_key_v1"
     private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
@@ -67,6 +69,9 @@ object KeyboardSettings {
     private const val BOOTSTRAP_KEY_FILENAME = "bootstrap_gemini_key"
 
     private val apiKeyCacheLock = Any()
+    private val deviceSyncLock = Any()
+    @Volatile
+    private var devicePrefsSynced: Boolean = false
     @Volatile
     private var bootstrapChecked: Boolean = false
     @Volatile
@@ -74,82 +79,188 @@ object KeyboardSettings {
     @Volatile
     private var cachedDecryptedApiKey: String? = null
 
-    private fun prefs(context: Context): SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    fun isUserUnlocked(context: Context): Boolean =
+        runCatching {
+            context.getSystemService(UserManager::class.java)?.isUserUnlocked ?: true
+        }.getOrDefault(true)
+
+    private fun credentialPrefsOrNull(context: Context): SharedPreferences? {
+        if (!isUserUnlocked(context)) return null
+        return runCatching {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        }.getOrNull()
+    }
+
+    private fun devicePrefsOrNull(context: Context): SharedPreferences? = runCatching {
+        context.applicationContext
+            .createDeviceProtectedStorageContext()
+            .getSharedPreferences(DEVICE_PREFS_NAME, Context.MODE_PRIVATE)
+    }.getOrNull()
+
+    private fun readableNonSensitivePrefs(context: Context): SharedPreferences? {
+        val ce = credentialPrefsOrNull(context)
+        if (ce != null) {
+            if (!devicePrefsSynced) {
+                syncDeviceProtectedPrefs(context, ce)
+            }
+            return ce
+        }
+        return devicePrefsOrNull(context)
+    }
+
+    /**
+     * Mirrors non-sensitive typing toggles into Device-Protected storage so Direct Boot
+     * (before first unlock) respects user settings without exposing secrets or personal data.
+     */
+    fun syncDeviceProtectedPrefs(context: Context, credentialPrefs: SharedPreferences? = null) {
+        val ce = credentialPrefs ?: credentialPrefsOrNull(context) ?: return
+        val de = devicePrefsOrNull(context) ?: return
+        synchronized(deviceSyncLock) {
+            de.edit {
+                putBoolean(
+                    KEY_AUTO_CAPITALIZATION,
+                    ce.getBoolean(KEY_AUTO_CAPITALIZATION, DEFAULT_AUTO_CAPITALIZATION),
+                )
+                putBoolean(
+                    KEY_SUGGESTIONS_ENABLED,
+                    ce.getBoolean(KEY_SUGGESTIONS_ENABLED, DEFAULT_SUGGESTIONS_ENABLED),
+                )
+                putBoolean(
+                    KEY_AUTOCORRECT_ENABLED,
+                    ce.getBoolean(KEY_AUTOCORRECT_ENABLED, DEFAULT_AUTOCORRECT_ENABLED),
+                )
+                putBoolean(
+                    KEY_RESTORE_RUSSIAN_YO,
+                    ce.getBoolean(KEY_RESTORE_RUSSIAN_YO, DEFAULT_RESTORE_RUSSIAN_YO),
+                )
+                putBoolean(
+                    KEY_DOUBLE_SPACE_PERIOD,
+                    ce.getBoolean(KEY_DOUBLE_SPACE_PERIOD, DEFAULT_DOUBLE_SPACE_PERIOD),
+                )
+                putBoolean(
+                    KEY_CLOUD_SUGGESTIONS_ENABLED,
+                    ce.getBoolean(KEY_CLOUD_SUGGESTIONS_ENABLED, DEFAULT_CLOUD_SUGGESTIONS_ENABLED),
+                )
+                putBoolean(
+                    KEY_AI_PROOFREAD_ENABLED,
+                    ce.getBoolean(KEY_AI_PROOFREAD_ENABLED, DEFAULT_AI_PROOFREAD_ENABLED),
+                )
+                putBoolean(
+                    KEY_VOICE_INPUT_ENABLED,
+                    ce.getBoolean(KEY_VOICE_INPUT_ENABLED, DEFAULT_VOICE_INPUT_ENABLED),
+                )
+                putString(
+                    KEY_VOICE_TRANSCRIPTION_MODE,
+                    VoiceTranscriptionMode.fromStorage(
+                        ce.getString(KEY_VOICE_TRANSCRIPTION_MODE, null),
+                    ).wireValue,
+                )
+            }
+            devicePrefsSynced = true
+        }
+    }
+
+    private inline fun editNonSensitive(
+        context: Context,
+        crossinline block: SharedPreferences.Editor.() -> Unit,
+    ) {
+        devicePrefsOrNull(context)?.edit { block() }
+        credentialPrefsOrNull(context)?.edit { block() }
+    }
 
     fun isAutoCapitalizationEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_AUTO_CAPITALIZATION, DEFAULT_AUTO_CAPITALIZATION)
+        readableNonSensitivePrefs(context)
+            ?.getBoolean(KEY_AUTO_CAPITALIZATION, DEFAULT_AUTO_CAPITALIZATION)
+            ?: DEFAULT_AUTO_CAPITALIZATION
 
     fun setAutoCapitalizationEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit { putBoolean(KEY_AUTO_CAPITALIZATION, enabled) }
+        editNonSensitive(context) { putBoolean(KEY_AUTO_CAPITALIZATION, enabled) }
     }
 
     fun isSuggestionsEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_SUGGESTIONS_ENABLED, DEFAULT_SUGGESTIONS_ENABLED)
+        readableNonSensitivePrefs(context)
+            ?.getBoolean(KEY_SUGGESTIONS_ENABLED, DEFAULT_SUGGESTIONS_ENABLED)
+            ?: DEFAULT_SUGGESTIONS_ENABLED
 
     fun setSuggestionsEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit { putBoolean(KEY_SUGGESTIONS_ENABLED, enabled) }
+        editNonSensitive(context) { putBoolean(KEY_SUGGESTIONS_ENABLED, enabled) }
     }
 
     fun isAutoCorrectEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_AUTOCORRECT_ENABLED, DEFAULT_AUTOCORRECT_ENABLED)
+        readableNonSensitivePrefs(context)
+            ?.getBoolean(KEY_AUTOCORRECT_ENABLED, DEFAULT_AUTOCORRECT_ENABLED)
+            ?: DEFAULT_AUTOCORRECT_ENABLED
 
     fun setAutoCorrectEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit { putBoolean(KEY_AUTOCORRECT_ENABLED, enabled) }
+        editNonSensitive(context) { putBoolean(KEY_AUTOCORRECT_ENABLED, enabled) }
     }
 
     fun isRestoreRussianYoEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_RESTORE_RUSSIAN_YO, DEFAULT_RESTORE_RUSSIAN_YO)
+        readableNonSensitivePrefs(context)
+            ?.getBoolean(KEY_RESTORE_RUSSIAN_YO, DEFAULT_RESTORE_RUSSIAN_YO)
+            ?: DEFAULT_RESTORE_RUSSIAN_YO
 
     fun setRestoreRussianYoEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit { putBoolean(KEY_RESTORE_RUSSIAN_YO, enabled) }
+        editNonSensitive(context) { putBoolean(KEY_RESTORE_RUSSIAN_YO, enabled) }
     }
 
     fun isDoubleSpacePeriodEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_DOUBLE_SPACE_PERIOD, DEFAULT_DOUBLE_SPACE_PERIOD)
+        readableNonSensitivePrefs(context)
+            ?.getBoolean(KEY_DOUBLE_SPACE_PERIOD, DEFAULT_DOUBLE_SPACE_PERIOD)
+            ?: DEFAULT_DOUBLE_SPACE_PERIOD
 
     fun setDoubleSpacePeriodEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit { putBoolean(KEY_DOUBLE_SPACE_PERIOD, enabled) }
+        editNonSensitive(context) { putBoolean(KEY_DOUBLE_SPACE_PERIOD, enabled) }
     }
 
     fun isCloudSuggestionsEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_CLOUD_SUGGESTIONS_ENABLED, DEFAULT_CLOUD_SUGGESTIONS_ENABLED)
+        readableNonSensitivePrefs(context)
+            ?.getBoolean(KEY_CLOUD_SUGGESTIONS_ENABLED, DEFAULT_CLOUD_SUGGESTIONS_ENABLED)
+            ?: DEFAULT_CLOUD_SUGGESTIONS_ENABLED
 
     fun setCloudSuggestionsEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit { putBoolean(KEY_CLOUD_SUGGESTIONS_ENABLED, enabled) }
+        editNonSensitive(context) { putBoolean(KEY_CLOUD_SUGGESTIONS_ENABLED, enabled) }
     }
 
     fun isAiProofreadEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_AI_PROOFREAD_ENABLED, DEFAULT_AI_PROOFREAD_ENABLED)
+        readableNonSensitivePrefs(context)
+            ?.getBoolean(KEY_AI_PROOFREAD_ENABLED, DEFAULT_AI_PROOFREAD_ENABLED)
+            ?: DEFAULT_AI_PROOFREAD_ENABLED
 
     fun setAiProofreadEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit { putBoolean(KEY_AI_PROOFREAD_ENABLED, enabled) }
+        editNonSensitive(context) { putBoolean(KEY_AI_PROOFREAD_ENABLED, enabled) }
     }
 
     fun notifyPersonalDictionaryCleared(context: Context) {
-        val next = prefs(context).getInt(KEY_PERSONAL_DICT_RESET_SEQ, 0) + 1
-        prefs(context).edit { putInt(KEY_PERSONAL_DICT_RESET_SEQ, next) }
+        val ce = credentialPrefsOrNull(context) ?: return
+        val next = ce.getInt(KEY_PERSONAL_DICT_RESET_SEQ, 0) + 1
+        ce.edit { putInt(KEY_PERSONAL_DICT_RESET_SEQ, next) }
     }
 
     fun isVoiceInputEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_VOICE_INPUT_ENABLED, DEFAULT_VOICE_INPUT_ENABLED)
+        readableNonSensitivePrefs(context)
+            ?.getBoolean(KEY_VOICE_INPUT_ENABLED, DEFAULT_VOICE_INPUT_ENABLED)
+            ?: DEFAULT_VOICE_INPUT_ENABLED
 
     fun setVoiceInputEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit { putBoolean(KEY_VOICE_INPUT_ENABLED, enabled) }
+        editNonSensitive(context) { putBoolean(KEY_VOICE_INPUT_ENABLED, enabled) }
     }
 
     fun getVoiceTranscriptionMode(context: Context): VoiceTranscriptionMode =
-        VoiceTranscriptionMode.fromStorage(prefs(context).getString(KEY_VOICE_TRANSCRIPTION_MODE, null))
+        VoiceTranscriptionMode.fromStorage(
+            readableNonSensitivePrefs(context)?.getString(KEY_VOICE_TRANSCRIPTION_MODE, null),
+        )
 
     fun setVoiceTranscriptionMode(context: Context, mode: VoiceTranscriptionMode) {
-        prefs(context).edit { putString(KEY_VOICE_TRANSCRIPTION_MODE, mode.wireValue) }
+        editNonSensitive(context) { putString(KEY_VOICE_TRANSCRIPTION_MODE, mode.wireValue) }
     }
 
     fun getGeminiApiKey(context: Context): String {
+        val ce = credentialPrefsOrNull(context) ?: return ""
         if (!bootstrapChecked) {
             consumeBootstrapKeyIfPresent(context)
         }
-        val encoded = prefs(context).getString(KEY_GEMINI_API_KEY_ENC, null)
+        val encoded = ce.getString(KEY_GEMINI_API_KEY_ENC, null)
         if (encoded.isNullOrBlank()) {
             cachedEncryptedPayload = null
             cachedDecryptedApiKey = ""
@@ -170,16 +281,19 @@ object KeyboardSettings {
             }
             cachedEncryptedPayload = null
             cachedDecryptedApiKey = ""
-            prefs(context).edit { remove(KEY_GEMINI_API_KEY_ENC) }
+            ce.edit { remove(KEY_GEMINI_API_KEY_ENC) }
             return ""
         }
     }
 
     private fun consumeBootstrapKeyIfPresent(context: Context) {
+        if (!isUserUnlocked(context)) return
         synchronized(apiKeyCacheLock) {
             if (bootstrapChecked) return
             bootstrapChecked = true
-            val file = File(context.applicationContext.filesDir, BOOTSTRAP_KEY_FILENAME)
+            val file = runCatching {
+                File(context.applicationContext.filesDir, BOOTSTRAP_KEY_FILENAME)
+            }.getOrNull() ?: return
             if (!file.exists()) return
             val raw = runCatching { file.readText(Charsets.UTF_8).trim() }.getOrNull()
             runCatching { file.delete() }
@@ -190,19 +304,20 @@ object KeyboardSettings {
     }
 
     fun setGeminiApiKey(context: Context, rawApiKey: String) {
+        val ce = credentialPrefsOrNull(context) ?: return
         val trimmed = rawApiKey.trim()
         synchronized(apiKeyCacheLock) {
             if (trimmed.isEmpty()) {
                 cachedEncryptedPayload = null
                 cachedDecryptedApiKey = ""
-                prefs(context).edit { remove(KEY_GEMINI_API_KEY_ENC) }
+                ce.edit { remove(KEY_GEMINI_API_KEY_ENC) }
                 return
             }
             val encrypted = encryptSecret(trimmed)
             if (encrypted != null) {
                 cachedEncryptedPayload = encrypted
                 cachedDecryptedApiKey = trimmed
-                prefs(context).edit { putString(KEY_GEMINI_API_KEY_ENC, encrypted) }
+                ce.edit { putString(KEY_GEMINI_API_KEY_ENC, encrypted) }
             }
         }
     }
@@ -213,15 +328,17 @@ object KeyboardSettings {
     fun registerListener(
         context: Context,
         listener: SharedPreferences.OnSharedPreferenceChangeListener,
-    ) {
-        prefs(context).registerOnSharedPreferenceChangeListener(listener)
+    ): Boolean {
+        val ce = credentialPrefsOrNull(context) ?: return false
+        ce.registerOnSharedPreferenceChangeListener(listener)
+        return true
     }
 
     fun unregisterListener(
         context: Context,
         listener: SharedPreferences.OnSharedPreferenceChangeListener,
     ) {
-        prefs(context).unregisterOnSharedPreferenceChangeListener(listener)
+        credentialPrefsOrNull(context)?.unregisterOnSharedPreferenceChangeListener(listener)
     }
 
     private fun getOrCreateSecretKey(): SecretKey {

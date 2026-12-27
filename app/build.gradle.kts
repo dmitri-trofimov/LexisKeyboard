@@ -84,13 +84,18 @@ val checkManifestPermissions by tasks.registering {
 
 val checkImeMetadata by tasks.registering {
     group = "verification"
-    description = "Verify method.xml enables system inline autofill suggestions."
+    description = "Verify method.xml enables system inline autofill suggestions and IME service is Direct Boot aware."
     val methodFile = file("src/main/res/xml/method.xml")
-    inputs.file(methodFile)
+    val manifestFile = file("src/main/AndroidManifest.xml")
+    inputs.files(methodFile, manifestFile)
     doLast {
         val text = methodFile.readText()
         if (!text.contains("""android:supportsInlineSuggestions="true"""")) {
             throw GradleException("method.xml must declare android:supportsInlineSuggestions=\"true\"")
+        }
+        val manifest = manifestFile.readText()
+        if (!manifest.contains("""android:directBootAware="true"""")) {
+            throw GradleException("AndroidManifest.xml must declare android:directBootAware=\"true\" on LexisKeyboardService")
         }
     }
 }
