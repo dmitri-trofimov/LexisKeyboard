@@ -136,7 +136,8 @@ Long-pressing `.` opens a `2×8` popup grid directly above the key:
 - **Multi-touch, Popups, Backspace Repeat, Enter & Haptics:**
   - Pressing a second key while a first key is held immediately commits the first key (cancelling pending long-press timers) and activates the second key.
   - Holding a key with alternates for `250 ms` unfurls the tap preview (`135 ms` cubic ease-out) into an interactive 1- or 2-row picker anchored over the key.
-  - Holding `Backspace` deletes immediately on press, waits `400 ms`, then repeats every `50 ms` with Unicode grapheme/emoji safety.
+  - Tapping `Backspace` deletes one grapheme cluster/emoji (or reverts a 1-tap `✨` proofread or auto-correction). Holding `Backspace` waits `350 ms` and then deletes character-by-character with smooth acceleration (`55 ms → 38 ms → 28 ms → 24 ms` up to `2` graphemes per tick) while preserving Unicode grapheme/emoji safety.
+  - Swiping left from `Backspace` on letter and symbol pages (disabled on Numpad and password fields) highlights whole words backward in the editor with selection haptic ticks per word, pausing cleanly at newline boundaries; sliding back right shrinks or cancels the selection at `0` words, and lifting the finger deletes the highlighted span.
   - Contextual `Enter` renders `↵`, `Search`, `Go/Next`, `Send`, or `Done` from `EditorInfo.imeOptions`, finalizing active composing text before executing.
   - System keyboard tap haptics fire on `ACTION_DOWN` and long-press haptics on character/symbol popup activation; sound is off.
 

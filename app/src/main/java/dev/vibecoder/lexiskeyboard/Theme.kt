@@ -157,8 +157,11 @@ object Theme {
     // Interaction timings
     const val DOUBLE_TAP_SHIFT_MS: Long = 300L
     const val LONG_PRESS_DELAY_MS: Long = 250L
-    const val BACKSPACE_INITIAL_DELAY_MS: Long = 400L
-    const val BACKSPACE_REPEAT_INTERVAL_MS: Long = 50L
+    const val BACKSPACE_INITIAL_DELAY_MS: Long = 350L
+    const val BACKSPACE_REPEAT_INTERVAL_MS: Long = 55L
+    const val BACKSPACE_SWIPE_ACTIVATION_DP: Float = 16.0f
+    const val BACKSPACE_SWIPE_STEP_MIN_DP: Float = 24.0f
+    const val BACKSPACE_SWIPE_STEP_MAX_DP: Float = 38.0f
     const val QUICK_PASTE_TTL_MS: Long = 180_000L
     const val TOP_BAR_EXPAND_DURATION_MS: Long = 320L
     const val TOP_BAR_COLLAPSE_DURATION_MS: Long = 240L

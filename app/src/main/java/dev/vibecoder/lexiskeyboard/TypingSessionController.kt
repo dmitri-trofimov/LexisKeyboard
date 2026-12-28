@@ -600,8 +600,60 @@ class TypingSessionController(
         return false
     }
 
-    fun onAfterNormalBackspace(editor: EditorAccessor?) {
-        refreshIdleSuggestions(editor, scheduleCloud = false)
+    /**
+     * Handles accelerating hold-repeat Backspace ticks, draining any active composing word cleanly
+     * without re-attaching trailing committed words on every tick. Returns the remaining number of
+     * graphemes still to be deleted directly from the editor (`0` if fully handled here).
+     */
+    fun onBackspaceRepeat(editor: EditorAccessor?, graphemeCount: Int): Int {
+        cancelContinuationsOnly()
+        clearProofreadUndoIfAny()
+        undoAutocorrect = null
+        phantomSpacePending = false
+        val count = graphemeCount.coerceAtLeast(1)
+        if (editor == null) return count
+
+        if (composingWord.isNotEmpty()) {
+            var remaining = count
+            var totalUtf16ToDelete = 0
+            var end = composingWord.length
+            while (remaining > 0 && end > 0) {
+                val len = InputController.computeDeleteLength(composingWord.subSequence(0, end))
+                    .coerceAtLeast(1)
+                totalUtf16ToDelete += len
+                end = (end - len).coerceAtLeast(0)
+                remaining--
+            }
+            composingWord.setLength(end)
+            repeat(totalUtf16ToDelete.coerceAtMost(composingTaps.size)) {
+                composingTaps.removeAt(composingTaps.lastIndex)
+            }
+            suppressedAutocorrectWord = null
+            learnSuppressedWordOnSpace = false
+            internalMutationGeneration++
+            if (composingWord.isEmpty()) {
+                clearComposingBuffersOnly()
+                expectedInternalCommitTail = null
+                editor.commitText("")
+                currentEvaluation = SuggestionEvaluation.EMPTY
+            } else {
+                editor.setComposingText(composingWord.toString())
+                recomputeComposingEvaluation(editor)
+            }
+            refreshProofreadAvailability(editor)
+            return remaining
+        }
+
+        currentEvaluation = SuggestionEvaluation.EMPTY
+        return count
+    }
+
+    fun onAfterNormalBackspace(editor: EditorAccessor?, isRepeat: Boolean = false) {
+        if (isRepeat) {
+            currentEvaluation = SuggestionEvaluation.EMPTY
+        } else {
+            refreshIdleSuggestions(editor, scheduleCloud = false)
+        }
         refreshProofreadAvailability(editor)
     }
 

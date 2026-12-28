@@ -63,6 +63,8 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     private var inlineBarView: InlineAutofillBarView? = null
     private var pendingInflatedChips: List<InflatedInlineChip>? = null
     private var pendingEnterAfterVoiceStop: Boolean = false
+    private var lastSelectionStart: Int = -1
+    private var lastSelectionEnd: Int = -1
 
     private val quickPasteExpiryRunnable = Runnable {
         syncTopBarUi()
@@ -150,6 +152,52 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                 }
                 ic.commitText(newText, 1)
                 ic.endBatchEdit()
+            }
+
+            override fun beginBatchEdit() {
+                currentInputConnection?.beginBatchEdit()
+            }
+
+            override fun endBatchEdit() {
+                currentInputConnection?.endBatchEdit()
+            }
+        }
+
+    private val backspaceSwipeTarget: InputController.BackspaceSwipeTarget =
+        object : InputController.BackspaceSwipeTarget {
+            override fun selectedText(): CharSequence? =
+                currentInputConnection?.getSelectedText(0)
+
+            override fun textBeforeCursor(maxChars: Int): CharSequence? =
+                currentInputConnection?.getTextBeforeCursor(maxChars, 0)
+
+            override fun resolveCursorPosition(): Int {
+                val ic = currentInputConnection ?: return -1
+                val extracted = runCatching {
+                    ic.getExtractedText(ExtractedTextRequest(), 0)
+                }.getOrNull()
+                if (extracted != null &&
+                    extracted.selectionStart >= 0 &&
+                    extracted.selectionStart == extracted.selectionEnd
+                ) {
+                    return extracted.startOffset + extracted.selectionEnd
+                }
+                return if (lastSelectionStart >= 0 && lastSelectionStart == lastSelectionEnd) {
+                    lastSelectionEnd
+                } else {
+                    -1
+                }
+            }
+
+            override fun setSelection(start: Int, end: Int): Boolean =
+                currentInputConnection?.setSelection(start, end) == true
+
+            override fun commitEmptyToDeleteSelection() {
+                currentInputConnection?.commitText("", 1)
+            }
+
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int) {
+                currentInputConnection?.deleteSurroundingText(beforeLength, afterLength)
             }
 
             override fun beginBatchEdit() {
@@ -291,6 +339,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     override fun onDestroy() {
         serviceDestroyed = true
         mainHandler.removeCallbacks(quickPasteExpiryRunnable)
+        inputController.resetSwipeState()
         geminiTextAssistant.cancelAll()
         typingController.onFinishInput()
         clearInlineAutofill()
@@ -359,6 +408,9 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(editorInfo, restarting)
         styleNavigationBar()
+        inputController.resetSwipeState()
+        lastSelectionStart = -1
+        lastSelectionEnd = -1
         if (!userUnlocked && KeyboardSettings.isUserUnlocked(this)) {
             onUserUnlockedIfNeeded()
         }
@@ -413,6 +465,11 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             candidatesStart,
             candidatesEnd,
         )
+        if (inputController.isBackspaceSwipeActive) {
+            return
+        }
+        lastSelectionStart = newSelStart
+        lastSelectionEnd = newSelEnd
         voiceInputController.onExternalCursorResetIfNoComposing(candidatesStart, candidatesEnd)
         val wasInternalEcho = if (!voiceInputController.hasActiveComposing) {
             typingController.onSelectionUpdated(
@@ -438,6 +495,11 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
         mainHandler.removeCallbacks(quickPasteExpiryRunnable)
+        if (inputController.isBackspaceSwipeActive) {
+            inputController.finishBackspaceSwipe(backspaceSwipeTarget, commit = false)
+        }
+        lastSelectionStart = -1
+        lastSelectionEnd = -1
         if (state.voiceUiState.visible) {
             abortVoiceSession()
         }
@@ -928,24 +990,76 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
-    override fun onBackspace() {
+    override fun onBackspace(graphemeCount: Int, isRepeat: Boolean) {
         if (voiceInputController.hasActiveComposing) {
             voiceInputController.flushPendingComposing(editorSink)
         }
-        if (typingController.onBackspacePressed(typingEditorAccessor)) {
+        if (!isRepeat && graphemeCount == 1) {
+            if (typingController.onBackspacePressed(typingEditorAccessor)) {
+                state.onTextModified()
+                syncTypingAndTopBarUi()
+                syncAutoCapsFromConnection(forceRefresh = true)
+                return
+            }
+            val predictedPrefix = inputController.deleteBackward(currentInputConnection, graphemeCount = 1)
+            typingController.onAfterNormalBackspace(typingEditorAccessor, isRepeat = false)
             state.onTextModified()
             syncTypingAndTopBarUi()
-            syncAutoCapsFromConnection(forceRefresh = true)
+            if (predictedPrefix != null) {
+                applyAutoCapsFromPrefix(predictedPrefix.text, predictedPrefix.truncated, forceRefresh = true)
+            } else {
+                syncAutoCapsFromConnection(forceRefresh = true)
+            }
             return
         }
-        val predictedPrefix = inputController.deleteBackward(currentInputConnection)
-        typingController.onAfterNormalBackspace(typingEditorAccessor)
+
+        val remaining = typingController.onBackspaceRepeat(typingEditorAccessor, graphemeCount)
+        val predictedPrefix = if (remaining > 0) {
+            inputController.deleteBackward(currentInputConnection, graphemeCount = remaining)
+        } else {
+            null
+        }
+        if (remaining > 0) {
+            typingController.onAfterNormalBackspace(typingEditorAccessor, isRepeat = true)
+        }
         state.onTextModified()
         syncTypingAndTopBarUi()
         if (predictedPrefix != null) {
             applyAutoCapsFromPrefix(predictedPrefix.text, predictedPrefix.truncated, forceRefresh = true)
         } else {
             syncAutoCapsFromConnection(forceRefresh = true)
+        }
+    }
+
+    override fun onBackspaceSwipeStart(): Int {
+        state.collapseToolbar()
+        if (voiceInputController.hasActiveComposing) {
+            voiceInputController.flushPendingComposing(editorSink)
+        }
+        typingController.onEnterOrExternalInsertion(typingEditorAccessor, finalizeFirst = true)
+        syncTypingAndTopBarUi()
+        return inputController.startBackspaceSwipe(backspaceSwipeTarget)
+    }
+
+    override fun onBackspaceSwipeUpdate(step: Int): Boolean =
+        inputController.updateBackspaceSwipe(backspaceSwipeTarget, step)
+
+    override fun onBackspaceSwipeEnd(commit: Boolean) {
+        val deletedChars = inputController.finishBackspaceSwipe(backspaceSwipeTarget, commit)
+        if (deletedChars > 0) {
+            if (lastSelectionStart >= deletedChars && lastSelectionStart == lastSelectionEnd) {
+                lastSelectionStart -= deletedChars
+                lastSelectionEnd -= deletedChars
+            } else {
+                lastSelectionStart = -1
+                lastSelectionEnd = -1
+            }
+            typingController.onAfterNormalBackspace(typingEditorAccessor, isRepeat = false)
+            state.onTextModified()
+            syncTypingAndTopBarUi()
+            syncAutoCapsFromConnection(forceRefresh = true)
+        } else {
+            syncTypingAndTopBarUi()
         }
     }
 

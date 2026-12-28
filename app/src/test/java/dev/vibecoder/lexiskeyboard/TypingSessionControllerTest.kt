@@ -848,4 +848,32 @@ class TypingSessionControllerTest {
         assertTrue(dict.isWhitelisted("Kalamaja", BinaryLexicon.LANG_ET))
         assertEquals(listOf("Kalamaja" to 3), dict.nextWordsAfter("minu", BinaryLexicon.LANG_ET))
     }
+
+    @Test
+    fun backspaceRepeatDrainsComposingWordAndNeverReattachesCommittedWords() {
+        val engine = newEngine()
+        val editor = FakeEditor("Hello ")
+        val controller = TypingSessionController(getEngine = { engine })
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, editor)
+
+        for (ch in "wor") {
+            controller.onTextKeyCommitted(ch.toString(), editor)
+        }
+        assertEquals("wor", editor.composing)
+
+        // Repeat tick deleting 2 graphemes leaves "w" composing with 0 remainder
+        assertEquals(0, controller.onBackspaceRepeat(editor, 2))
+        assertEquals("w", editor.composing)
+        assertEquals("Hello w", editor.visibleText)
+
+        // Next repeat tick deleting 2 graphemes clears "w" and returns 1 remainder for direct editor deletion
+        assertEquals(1, controller.onBackspaceRepeat(editor, 2))
+        assertEquals("", editor.composing)
+        assertEquals("Hello ", editor.visibleText)
+
+        // Further repeat ticks with empty composing return full count without re-attaching "Hello"
+        assertEquals(2, controller.onBackspaceRepeat(editor, 2))
+        assertFalse(controller.hasActiveComposing)
+        assertTrue(controller.currentEvaluation.isEmpty)
+    }
 }

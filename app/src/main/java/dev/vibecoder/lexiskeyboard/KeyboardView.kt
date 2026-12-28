@@ -12,6 +12,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.os.Build
 import android.text.TextPaint
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -51,7 +52,10 @@ class KeyboardView(
         fun onToggleToolbarExpanded()
         fun onCollapseToolbar()
         fun onTopBarLeftActionTapped()
-        fun onBackspace()
+        fun onBackspace(graphemeCount: Int = 1, isRepeat: Boolean = false)
+        fun onBackspaceSwipeStart(): Int
+        fun onBackspaceSwipeUpdate(step: Int): Boolean
+        fun onBackspaceSwipeEnd(commit: Boolean)
         fun onStartVoiceInput()
         fun onVoiceMicTapped()
         fun onVoiceCloseTapped()
@@ -119,6 +123,14 @@ class KeyboardView(
     private var pickerOriginX: Float = 0f
     private var pickerOriginY: Float = 0f
     private var pickerUnlockedMove: Boolean = false
+    private var backspaceRepeatCount: Int = 0
+    private var backspaceDeferredDelete: Boolean = false
+    private var backspaceSwipeBlocked: Boolean = false
+    private var inBackspaceSwipe: Boolean = false
+    private var backspaceSwipeStep: Int = 0
+    private var backspaceSwipeMaxSteps: Int = 0
+    private var backspaceDownX: Float = 0f
+    private var backspaceDownY: Float = 0f
 
     private var inTopBarGesture: Boolean = false
     private var activeTopBarTarget: TopBarTarget? = null
@@ -304,12 +316,21 @@ class KeyboardView(
         override fun run() {
             val isKeyBackspace = !state.voiceUiState.visible &&
                 !state.clipboardPanelVisible &&
+                !inBackspaceSwipe &&
                 activeKey?.spec?.action == KeyAction.Backspace
             val isVoiceBackspace = state.voiceUiState.visible &&
                 activeVoiceTarget == VoiceTarget.BACKSPACE
             if (!isKeyBackspace && !isVoiceBackspace) return
-            listener.onBackspace()
-            postDelayed(this, Theme.BACKSPACE_REPEAT_INTERVAL_MS)
+            val firstDeferredTick = backspaceDeferredDelete
+            backspaceDeferredDelete = false
+            backspaceRepeatCount++
+            val step = InputController.computeBackspaceRepeatStep(backspaceRepeatCount)
+            if (firstDeferredTick) {
+                listener.onBackspace(graphemeCount = 1, isRepeat = false)
+            } else {
+                listener.onBackspace(graphemeCount = step.graphemeCount, isRepeat = true)
+            }
+            postDelayed(this, step.delayMs)
         }
     }
 
@@ -374,6 +395,7 @@ class KeyboardView(
         cancelTimers()
         cancelToolbarExpandAnimation(snapToState = true)
         popupOverlay.dismiss()
+        val wasBackspaceSwipe = inBackspaceSwipe
         activePointerId = MotionEvent.INVALID_POINTER_ID
         activeKey = null
         activeVoiceTarget = null
@@ -388,6 +410,15 @@ class KeyboardView(
         activeActionConsumedOnDown = false
         inLongPressPicker = false
         pickerUnlockedMove = false
+        backspaceRepeatCount = 0
+        backspaceDeferredDelete = false
+        backspaceSwipeBlocked = false
+        inBackspaceSwipe = false
+        backspaceSwipeStep = 0
+        backspaceSwipeMaxSteps = 0
+        if (wasBackspaceSwipe) {
+            listener.onBackspaceSwipeEnd(commit = false)
+        }
         syncVoiceAnimator()
         invalidate()
     }
@@ -1262,6 +1293,28 @@ class KeyboardView(
                     if (pickerUnlockedMove) {
                         popupOverlay.updateSelection(x, y)
                     }
+                } else if (inBackspaceSwipe) {
+                    updateBackspaceSwipeFromTouch(x)
+                } else if (activeKey?.spec?.action == KeyAction.Backspace &&
+                    backspaceDeferredDelete &&
+                    !backspaceSwipeBlocked
+                ) {
+                    val dxLeft = backspaceDownX - x
+                    val dy = abs(y - backspaceDownY)
+                    val activationPx = backspaceSwipeActivationPx()
+                    if (dxLeft >= activationPx && dxLeft > dy * 1.15f) {
+                        val maxSteps = listener.onBackspaceSwipeStart()
+                        if (maxSteps >= 0) {
+                            removeCallbacks(backspaceRepeatRunnable)
+                            backspaceDeferredDelete = false
+                            inBackspaceSwipe = true
+                            backspaceSwipeMaxSteps = maxSteps
+                            backspaceSwipeStep = 0
+                            updateBackspaceSwipeFromTouch(x)
+                        } else {
+                            backspaceSwipeBlocked = true
+                        }
+                    }
                 } else if (!activeActionConsumedOnDown) {
                     val current = activeKey
                     val hovered = LayoutEngine.findKeyAt(placedKeys, x, y)
@@ -1756,8 +1809,22 @@ class KeyboardView(
             KeyAction.Backspace -> {
                 popupOverlay.hide()
                 activeActionConsumedOnDown = true
-                listener.onBackspace()
-                postDelayed(backspaceRepeatRunnable, Theme.BACKSPACE_INITIAL_DELAY_MS)
+                backspaceRepeatCount = 0
+                backspaceSwipeBlocked = false
+                inBackspaceSwipe = false
+                backspaceSwipeStep = 0
+                backspaceSwipeMaxSteps = 0
+                backspaceDownX = x
+                backspaceDownY = y
+                val swipeEligible = state.page != KeyboardPage.NUMPAD && !state.isPasswordField
+                if (swipeEligible) {
+                    backspaceDeferredDelete = true
+                    postDelayed(backspaceRepeatRunnable, Theme.BACKSPACE_INITIAL_DELAY_MS)
+                } else {
+                    backspaceDeferredDelete = false
+                    listener.onBackspace(graphemeCount = 1, isRepeat = false)
+                    postDelayed(backspaceRepeatRunnable, Theme.BACKSPACE_INITIAL_DELAY_MS)
+                }
             }
             KeyAction.Shift -> {
                 popupOverlay.hide()
@@ -1800,6 +1867,8 @@ class KeyboardView(
         val key = activeKey
         val wasPicker = inLongPressPicker
         val wasConsumed = activeActionConsumedOnDown
+        val wasBackspaceSwipe = inBackspaceSwipe
+        val wasDeferredBackspace = backspaceDeferredDelete
         val pickedText = if (wasPicker && commit) popupOverlay.selectedText() else null
         val commitX = lastTouchX
         val commitY = lastTouchY
@@ -1810,8 +1879,18 @@ class KeyboardView(
         activeActionConsumedOnDown = false
         inLongPressPicker = false
         pickerUnlockedMove = false
+        backspaceRepeatCount = 0
+        backspaceDeferredDelete = false
+        backspaceSwipeBlocked = false
+        inBackspaceSwipe = false
+        backspaceSwipeStep = 0
+        backspaceSwipeMaxSteps = 0
 
-        if (commit) {
+        if (wasBackspaceSwipe) {
+            listener.onBackspaceSwipeEnd(commit = commit)
+        } else if (wasDeferredBackspace && commit) {
+            listener.onBackspace(graphemeCount = 1, isRepeat = false)
+        } else if (commit) {
             if (pickedText != null) {
                 listener.onCommitText(pickedText)
             } else if (key != null && !wasConsumed) {
@@ -1831,6 +1910,43 @@ class KeyboardView(
         invalidate()
     }
 
+    private fun backspaceSwipeActivationPx(): Float =
+        maxOf(touchSlopPx, Theme.BACKSPACE_SWIPE_ACTIVATION_DP * density)
+
+    private fun updateBackspaceSwipeFromTouch(x: Float) {
+        val d = density
+        val dxLeft = backspaceDownX - x
+        val activationPx = backspaceSwipeActivationPx()
+        val stepW = (width / 13f).coerceIn(
+            Theme.BACKSPACE_SWIPE_STEP_MIN_DP * d,
+            Theme.BACKSPACE_SWIPE_STEP_MAX_DP * d,
+        )
+        val hysteresisPx = (stepW * 0.22f).coerceIn(5f * d, 9f * d)
+        val nextStep = InputController.computeSwipeDeleteStep(
+            dxLeftPx = dxLeft,
+            currentStep = backspaceSwipeStep,
+            maxStep = backspaceSwipeMaxSteps,
+            activationThresholdPx = activationPx,
+            stepWidthPx = stepW,
+            hysteresisPx = hysteresisPx,
+        )
+        if (nextStep != backspaceSwipeStep) {
+            backspaceSwipeStep = nextStep
+            if (listener.onBackspaceSwipeUpdate(nextStep)) {
+                performSelectionStepHaptic()
+            }
+        }
+    }
+
+    private fun performSelectionStepHaptic() {
+        val feedback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            HapticFeedbackConstants.TEXT_HANDLE_MOVE
+        } else {
+            HapticFeedbackConstants.CLOCK_TICK
+        }
+        performHapticFeedback(feedback)
+    }
+
     private fun handleVoicePanelTouch(event: MotionEvent): Boolean {
         if (width > 0 && voiceMicRadius <= 0f) {
             computeVoicePanelBounds(width.toFloat(), height.toFloat())
@@ -1844,7 +1960,10 @@ class KeyboardView(
                 if (target != null) {
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     if (target == VoiceTarget.BACKSPACE) {
-                        listener.onBackspace()
+                        backspaceRepeatCount = 0
+                        backspaceDeferredDelete = false
+                        inBackspaceSwipe = false
+                        listener.onBackspace(graphemeCount = 1, isRepeat = false)
                         postDelayed(backspaceRepeatRunnable, Theme.BACKSPACE_INITIAL_DELAY_MS)
                     }
                 }
@@ -1858,6 +1977,7 @@ class KeyboardView(
                     val current = findVoiceTargetAt(event.getX(idx), event.getY(idx))
                     if (current != activeVoiceTarget) {
                         cancelTimers()
+                        backspaceRepeatCount = 0
                         activeVoiceTarget = null
                         invalidate()
                     }
@@ -1873,6 +1993,7 @@ class KeyboardView(
                 }
                 val target = activeVoiceTarget
                 cancelTimers()
+                backspaceRepeatCount = 0
                 activePointerId = MotionEvent.INVALID_POINTER_ID
                 activeVoiceTarget = null
                 invalidate()
@@ -1887,6 +2008,7 @@ class KeyboardView(
 
             MotionEvent.ACTION_CANCEL -> {
                 cancelTimers()
+                backspaceRepeatCount = 0
                 activePointerId = MotionEvent.INVALID_POINTER_ID
                 activeVoiceTarget = null
                 invalidate()

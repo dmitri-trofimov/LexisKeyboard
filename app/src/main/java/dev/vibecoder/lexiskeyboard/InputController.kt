@@ -12,15 +12,41 @@ class InputController {
         val truncated: Boolean,
     )
 
+    data class BackspaceRepeatStep(
+        val delayMs: Long,
+        val graphemeCount: Int,
+    )
+
+    interface BackspaceSwipeTarget {
+        fun selectedText(): CharSequence?
+        fun textBeforeCursor(maxChars: Int): CharSequence?
+        fun resolveCursorPosition(): Int
+        fun setSelection(start: Int, end: Int): Boolean
+        fun commitEmptyToDeleteSelection()
+        fun deleteSurroundingText(beforeLength: Int, afterLength: Int)
+        fun beginBatchEdit()
+        fun endBatchEdit()
+    }
+
+    private var swipeActive: Boolean = false
+    private var swipeOffsets: IntArray = EMPTY_OFFSETS
+    private var swipeSelectedStep: Int = 0
+    private var swipeAnchorEnd: Int = -1
+    private var swipeSelectionApplied: Boolean = false
+
+    val isBackspaceSwipeActive: Boolean
+        get() = swipeActive
+
     fun commitText(ic: InputConnection?, text: String) {
         ic?.commitText(text, 1)
     }
 
     /**
-     * Deletes one grapheme cluster (or the active selection) backward and returns the predicted
-     * text prefix before the cursor after deletion, or null if the connection could not be queried.
+     * Deletes [graphemeCount] grapheme clusters (or the active selection) backward and returns
+     * the predicted text prefix before the cursor after deletion, or null if the connection could
+     * not be queried.
      */
-    fun deleteBackward(ic: InputConnection?): TextPrefix? {
+    fun deleteBackward(ic: InputConnection?, graphemeCount: Int = 1): TextPrefix? {
         if (ic == null) return null
         val selected = ic.getSelectedText(0)
         if (!selected.isNullOrEmpty()) {
@@ -31,7 +57,7 @@ class InputController {
             }
         }
         val before = ic.getTextBeforeCursor(AutoCapitalizer.MAX_LOOKBACK_CHARS, 0)
-        val deleteLen = computeDeleteLength(before)
+        val deleteLen = computeMultiDeleteLength(before, graphemeCount.coerceAtLeast(1))
         if (deleteLen > 0 && before != null) {
             ic.deleteSurroundingText(deleteLen, 0)
             return TextPrefix(
@@ -45,6 +71,101 @@ class InputController {
                 TextPrefix(it, truncated = it.length >= AutoCapitalizer.MAX_LOOKBACK_CHARS)
             }
         }
+    }
+
+    /**
+     * Begins a Backspace swipe-left word selection session.
+     * Returns the maximum selectable word step (`>= 0`), or `-1` if an existing user selection is
+     * already present and swipe-select should not take over.
+     */
+    fun startBackspaceSwipe(target: BackspaceSwipeTarget): Int {
+        if (!target.selectedText().isNullOrEmpty()) {
+            resetSwipeState()
+            return -1
+        }
+        val before = target.textBeforeCursor(MAX_SWIPE_LOOKBACK_CHARS)
+        if (before.isNullOrEmpty()) {
+            swipeActive = true
+            swipeOffsets = ZERO_OFFSET
+            swipeSelectedStep = 0
+            swipeAnchorEnd = -1
+            swipeSelectionApplied = false
+            return 0
+        }
+        val rawAnchor = target.resolveCursorPosition()
+        val validAnchor = if (rawAnchor >= before.length) rawAnchor else -1
+        val isTruncated = before.length >= MAX_SWIPE_LOOKBACK_CHARS &&
+            (validAnchor < 0 || validAnchor > before.length)
+        swipeOffsets = computeWordDeletionOffsets(before, isTruncated = isTruncated)
+        swipeAnchorEnd = validAnchor
+        swipeSelectedStep = 0
+        swipeSelectionApplied = false
+        swipeActive = true
+        return swipeOffsets.lastIndex
+    }
+
+    /**
+     * Updates the Backspace swipe-left preview highlight to [requestedStep] words.
+     * Returns `true` if the selected step changed.
+     */
+    fun updateBackspaceSwipe(target: BackspaceSwipeTarget, requestedStep: Int): Boolean {
+        if (!swipeActive) return false
+        val clamped = requestedStep.coerceIn(0, swipeOffsets.lastIndex)
+        if (clamped == swipeSelectedStep) return false
+        swipeSelectedStep = clamped
+        val charsToSelect = swipeOffsets[clamped]
+        if (swipeAnchorEnd >= 0) {
+            val start = (swipeAnchorEnd - charsToSelect).coerceAtLeast(0)
+            val ok = target.setSelection(start, swipeAnchorEnd)
+            swipeSelectionApplied = ok && charsToSelect > 0
+        }
+        return true
+    }
+
+    /**
+     * Finishes the active Backspace swipe-left session, either committing the word deletion or
+     * restoring the caret without deleting. Returns the number of UTF-16 characters deleted (`0`
+     * when cancelled or no words were selected).
+     */
+    fun finishBackspaceSwipe(target: BackspaceSwipeTarget?, commit: Boolean): Int {
+        if (!swipeActive) return 0
+        val charsToDelete = swipeOffsets.getOrElse(swipeSelectedStep) { 0 }
+        val anchor = swipeAnchorEnd
+        val hadSelection = swipeSelectionApplied
+        resetSwipeState()
+
+        if (target == null) return 0
+
+        if (!commit || charsToDelete <= 0) {
+            if (anchor >= 0) {
+                target.setSelection(anchor, anchor)
+            }
+            return 0
+        }
+
+        if (hadSelection && anchor >= 0) {
+            val selected = target.selectedText()
+            if (selected != null && selected.length == charsToDelete) {
+                target.commitEmptyToDeleteSelection()
+                return charsToDelete
+            }
+            target.beginBatchEdit()
+            target.setSelection(anchor, anchor)
+            target.deleteSurroundingText(charsToDelete, 0)
+            target.endBatchEdit()
+            return charsToDelete
+        }
+
+        target.deleteSurroundingText(charsToDelete, 0)
+        return charsToDelete
+    }
+
+    fun resetSwipeState() {
+        swipeActive = false
+        swipeOffsets = EMPTY_OFFSETS
+        swipeSelectedStep = 0
+        swipeAnchorEnd = -1
+        swipeSelectionApplied = false
     }
 
     /**
@@ -69,6 +190,107 @@ class InputController {
     }
 
     companion object {
+        const val MAX_SWIPE_LOOKBACK_CHARS: Int = 512
+        private val EMPTY_OFFSETS = IntArray(0)
+        private val ZERO_OFFSET = intArrayOf(0)
+
+        /**
+         * Accelerating hold-to-delete schedule for Backspace repeat ticks (`repeatTick >= 1`):
+         * starts controllable (~18 chars/s) and ramps smoothly up to fast multi-grapheme deletion.
+         */
+        fun computeBackspaceRepeatStep(repeatTick: Int): BackspaceRepeatStep = when {
+            repeatTick <= 8 -> BackspaceRepeatStep(delayMs = Theme.BACKSPACE_REPEAT_INTERVAL_MS, graphemeCount = 1)
+            repeatTick <= 18 -> BackspaceRepeatStep(delayMs = 38L, graphemeCount = 1)
+            repeatTick <= 30 -> BackspaceRepeatStep(delayMs = 28L, graphemeCount = 1)
+            else -> BackspaceRepeatStep(delayMs = 24L, graphemeCount = 2)
+        }
+
+        /**
+         * Computes cumulative UTF-16 deletion lengths for step `0` (none), `1` (last word),
+         * `2` (last two words), etc., preserving trailing spaces before the kept prefix and
+         * pausing cleanly on newline boundaries.
+         */
+        fun computeWordDeletionOffsets(
+            textBeforeCursor: CharSequence?,
+            isTruncated: Boolean = false,
+        ): IntArray {
+            if (textBeforeCursor.isNullOrEmpty()) return ZERO_OFFSET
+            val text = textBeforeCursor.toString()
+            val len = text.length
+            val offsets = ArrayList<Int>(16)
+            offsets.add(0)
+            var pos = len
+            while (pos > 0) {
+                val last = text[pos - 1]
+                if (last == '\n' || last == '\r') {
+                    pos = if (last == '\n' && pos >= 2 && text[pos - 2] == '\r') pos - 2 else pos - 1
+                    offsets.add(len - pos)
+                    continue
+                }
+                while (pos > 0) {
+                    val ch = text[pos - 1]
+                    if (ch.isWhitespace() && ch != '\n' && ch != '\r') {
+                        pos--
+                    } else {
+                        break
+                    }
+                }
+                if (pos > 0 && text[pos - 1] != '\n' && text[pos - 1] != '\r') {
+                    while (pos > 0 && !text[pos - 1].isWhitespace()) {
+                        pos--
+                    }
+                }
+                if (isTruncated && pos == 0 && offsets.size > 1 && !text[0].isWhitespace()) {
+                    break
+                }
+                val count = len - pos
+                if (count > offsets.last()) {
+                    offsets.add(count)
+                }
+            }
+            return IntArray(offsets.size) { offsets[it] }
+        }
+
+        /**
+         * Maps leftward drag distance (`dxLeftPx`) from Backspace to a discrete word count with
+         * hysteresis around step boundaries so slight finger jitter never chatters.
+         */
+        fun computeSwipeDeleteStep(
+            dxLeftPx: Float,
+            currentStep: Int,
+            maxStep: Int,
+            activationThresholdPx: Float,
+            stepWidthPx: Float,
+            hysteresisPx: Float,
+        ): Int {
+            if (maxStep <= 0 || stepWidthPx <= 0f) return 0
+            val h = hysteresisPx.coerceIn(0f, stepWidthPx * 0.45f)
+            var step = currentStep.coerceIn(0, maxStep)
+            while (step < maxStep && dxLeftPx >= activationThresholdPx + step * stepWidthPx) {
+                step++
+            }
+            while (step > 0 && dxLeftPx < activationThresholdPx + (step - 1) * stepWidthPx - h) {
+                step--
+            }
+            return step
+        }
+
+        fun computeMultiDeleteLength(textBeforeCursor: CharSequence?, graphemeCount: Int): Int {
+            if (textBeforeCursor.isNullOrEmpty() || graphemeCount <= 0) return 0
+            if (graphemeCount == 1) return computeDeleteLength(textBeforeCursor)
+            var remainingEnd = textBeforeCursor.length
+            var totalDeleted = 0
+            var deletedClusters = 0
+            while (remainingEnd > 0 && deletedClusters < graphemeCount) {
+                val len = computeDeleteLength(textBeforeCursor.subSequence(0, remainingEnd))
+                if (len <= 0) break
+                totalDeleted += len
+                remainingEnd -= len
+                deletedClusters++
+            }
+            return totalDeleted
+        }
+
         fun computeDeleteLength(textBeforeCursor: CharSequence?): Int {
             if (textBeforeCursor.isNullOrEmpty()) return 0
             val text = textBeforeCursor.toString()
