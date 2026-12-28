@@ -327,6 +327,73 @@ val checkNoQueryParamApiKeys by tasks.registering {
     }
 }
 
+val deviceSmokeTest by tasks.registering {
+    group = "verification"
+    description = "Run instrumented smoke tests via adb install -r + am instrument without uninstalling the app or wiping settings/IME/API key."
+    dependsOn("assembleDebug", "assembleDebugAndroidTest")
+    val adbProvider = androidComponents.sdkComponents.adb
+    doLast {
+        val adbExe = adbProvider.get().asFile.absolutePath
+
+        fun runAdb(vararg args: String, checkExit: Boolean = true): String {
+            val proc = ProcessBuilder(listOf(adbExe) + args)
+                .redirectErrorStream(true)
+                .start()
+            val out = proc.inputStream.bufferedReader().readText()
+            val code = proc.waitFor()
+            if (checkExit && code != 0) {
+                throw GradleException("adb ${args.joinToString(" ")} failed (exit $code):\n$out")
+            }
+            return out
+        }
+
+        val requestedSerial = (project.findProperty("serial") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: System.getenv("ANDROID_SERIAL")?.trim()?.takeIf { it.isNotEmpty() }
+
+        val serial = requestedSerial ?: run {
+            var devOut = runAdb("devices")
+            if (devOut.contains("daemon started successfully")) {
+                Thread.sleep(2000)
+                devOut = runAdb("devices")
+            }
+            val online = devOut.lineSequence()
+                .drop(1)
+                .map { it.trim() }
+                .filter { it.endsWith("\tdevice") || it.contains(Regex("""\s+device$""")) }
+                .map { it.substringBefore('\t').substringBefore(' ') }
+                .toList()
+            when (online.size) {
+                0 -> throw GradleException("No online ADB devices found. Connect a device or pass -Pserial=<serial>.")
+                1 -> online[0]
+                else -> throw GradleException("Multiple ADB devices connected ($online); pass -Pserial=<serial> or set ANDROID_SERIAL.")
+            }
+        }
+
+        val appApk = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk").get().asFile
+        val testApk = layout.buildDirectory.file("outputs/apk/androidTest/debug/app-debug-androidTest.apk").get().asFile
+        runAdb("-s", serial, "install", "-r", appApk.absolutePath)
+        runAdb("-s", serial, "install", "-r", testApk.absolutePath)
+        try {
+            val out = runAdb(
+                "-s",
+                serial,
+                "shell",
+                "am",
+                "instrument",
+                "-w",
+                "dev.vibecoder.lexiskeyboard.test/androidx.test.runner.AndroidJUnitRunner",
+            )
+            logger.lifecycle(out.trim())
+            if (!out.contains("OK (") || out.contains("FAILURES!!!") || out.contains("Process crashed")) {
+                throw GradleException("Instrumented smoke tests failed:\n$out")
+            }
+        } finally {
+            // Uninstall ONLY the test APK so the app's settings, Keystore API key, permissions, and default IME stay untouched
+            runAdb("-s", serial, "uninstall", "dev.vibecoder.lexiskeyboard.test", checkExit = false)
+        }
+    }
+}
+
 tasks.register("verify") {
     group = "verification"
     description = "Run full verification suite: unit tests, lint, debug APK build, and hygiene checks."
