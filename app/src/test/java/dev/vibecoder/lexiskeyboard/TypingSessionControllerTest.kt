@@ -792,8 +792,8 @@ class TypingSessionControllerTest {
     @Test
     fun personalDictionaryAttachesBackingPrefsOnUnlockAndDiscardsPreUnlockTransients() {
         val backingMap = mutableMapOf<String, Any?>(
-            "learned_words_v1" to """[{"w":"Padriku","l":2,"c":5}]""",
-            "personal_bigrams_v1" to """[{"l":2,"p":"minu","n":"Padriku","c":3}]""",
+            "learned_words_v1" to """[{"w":"Kalamaja","l":2,"c":5}]""",
+            "personal_bigrams_v1" to """[{"l":2,"p":"minu","n":"Kalamaja","c":3}]""",
         )
         val fakePrefs = object : android.content.SharedPreferences {
             override fun getAll(): MutableMap<String, *> = backingMap
@@ -845,7 +845,7 @@ class TypingSessionControllerTest {
         assertTrue(dict.attachBackingPrefs(fakePrefs))
         assertFalse(dict.attachBackingPrefs(fakePrefs)) // idempotent
         assertFalse(dict.isWhitelisted("SecretLockWord", BinaryLexicon.LANG_EN))
-        assertTrue(dict.isWhitelisted("Padriku", BinaryLexicon.LANG_ET))
-        assertEquals(listOf("Padriku" to 3), dict.nextWordsAfter("minu", BinaryLexicon.LANG_ET))
+        assertTrue(dict.isWhitelisted("Kalamaja", BinaryLexicon.LANG_ET))
+        assertEquals(listOf("Kalamaja" to 3), dict.nextWordsAfter("minu", BinaryLexicon.LANG_ET))
     }
 }

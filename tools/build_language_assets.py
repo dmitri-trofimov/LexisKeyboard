@@ -194,7 +194,7 @@ RU_MODERN_LEMMAS = [
 ET_CURATED_WORDS = [
     ("Tallinn", 250000), ("Tallinna", 240000), ("Tallinnas", 220000), ("Tallinnast", 120000),
     ("Tallinnasse", 110000), ("Eesti", 300000), ("Eestis", 240000), ("Eestisse", 110000),
-    ("Padriku", 65000), ("Pirita", 95000), ("Pirital", 60000), ("Ülemiste", 140000),
+    ("Pirita", 95000), ("Pirital", 60000), ("Ülemiste", 140000),
     ("Õismäe", 120000), ("Väike-Õismäe", 75000), ("Mustamäe", 130000), ("Mustamäel", 80000),
     ("Lasnamäe", 135000), ("Lasnamäel", 85000), ("Kristiine", 115000), ("Põhja-Tallinn", 95000),
     ("Haabersti", 95000), ("Nõmme", 115000), ("Nõmmel", 75000), ("Kesklinn", 110000),

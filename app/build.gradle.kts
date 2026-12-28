@@ -15,9 +15,27 @@ android {
         versionName = "1.0"
     }
 
+    signingConfigs {
+        val keystorePath = System.getenv("LEXIS_KEYSTORE_PATH")
+        if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("LEXIS_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("LEXIS_KEY_ALIAS")
+                keyPassword = System.getenv("LEXIS_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 
