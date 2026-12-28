@@ -460,7 +460,7 @@ class LexisSmokeInstrumentedTest {
         override fun onBackspaceSwipeStart(): Int = 0
         override fun onBackspaceSwipeUpdate(step: Int): Boolean = false
         override fun onBackspaceSwipeEnd(commit: Boolean) = Unit
-        override fun onSpaceTrackpadStart() = Unit
+        override fun onSpaceTrackpadStart(): InputController.TrackpadBounds = InputController.TrackpadBounds()
         override fun onSpaceTrackpadStep(direction: Int): Boolean = false
         override fun onSpaceTrackpadEnd() = Unit
         override fun onStartVoiceInput() = Unit

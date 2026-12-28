@@ -38,6 +38,11 @@ class InputController {
         val startOffset: Int = 0,
     )
 
+    data class TrackpadBounds(
+        val blockedLeft: Boolean = false,
+        val blockedRight: Boolean = false,
+    )
+
     interface SpaceTrackpadTarget {
         fun extractedTextSnapshot(): ExtractedSnapshot?
         fun selectedText(): CharSequence?
@@ -56,21 +61,29 @@ class InputController {
         private var anchorX: Float = 0f
         private var lastStepDir: Int = 0
         private var rulerCommittedPx: Float = 0f
-        private var blockedWallDir: Int = 0
+        private var blockedLeft: Boolean = false
+        private var blockedRight: Boolean = false
 
         fun reset() {
             anchorX = 0f
             lastStepDir = 0
             rulerCommittedPx = 0f
-            blockedWallDir = 0
+            blockedLeft = false
+            blockedRight = false
         }
 
-        fun onActivated(downX: Float, firstMoveX: Float, stepPx: Float) {
+        fun onActivated(
+            downX: Float,
+            firstMoveX: Float,
+            stepPx: Float,
+            initialBounds: TrackpadBounds = TrackpadBounds(),
+        ) {
             val initDir = if (firstMoveX >= downX) 1 else -1
             anchorX = firstMoveX - initDir * stepPx
             lastStepDir = 0
             rulerCommittedPx = 0f
-            blockedWallDir = 0
+            blockedLeft = initialBounds.blockedLeft
+            blockedRight = initialBounds.blockedRight
         }
 
         fun update(
@@ -81,7 +94,7 @@ class InputController {
         ): Int {
             if (stepPx <= 0f) return 0
             val hyst = reversalHysteresisPx.coerceAtLeast(0f)
-            if (blockedWallDir != 0 && (x - anchorX) * blockedWallDir > 0f) {
+            if ((x < anchorX && blockedLeft) || (x > anchorX && blockedRight)) {
                 anchorX = x
                 return 0
             }
@@ -102,11 +115,12 @@ class InputController {
                 val moved = executeStep(dir)
                 if (moved) {
                     lastStepDir = dir
-                    blockedWallDir = 0
+                    blockedLeft = false
+                    blockedRight = false
                     rulerCommittedPx += dir * stepPx
                     accepted++
                 } else {
-                    blockedWallDir = dir
+                    if (dir < 0) blockedLeft = true else blockedRight = true
                     anchorX = x
                     break
                 }
@@ -117,7 +131,7 @@ class InputController {
         fun visualRulerOffsetPx(currentX: Float, stepPx: Float): Float {
             if (stepPx <= 0f) return rulerCommittedPx
             val rawRemainder = currentX - anchorX
-            val subStep = if (blockedWallDir != 0 && rawRemainder * blockedWallDir > 0f) {
+            val subStep = if ((rawRemainder < 0f && blockedLeft) || (rawRemainder > 0f && blockedRight)) {
                 0f
             } else {
                 rawRemainder.coerceIn(-stepPx * 0.92f, stepPx * 0.92f)
@@ -271,7 +285,7 @@ class InputController {
         swipeSelectionApplied = false
     }
 
-    fun startSpaceTrackpad(target: SpaceTrackpadTarget) {
+    fun startSpaceTrackpad(target: SpaceTrackpadTarget): TrackpadBounds {
         spaceTrackpadActive = true
         val snapshot = target.extractedTextSnapshot()
         if (snapshot != null && snapshot.selectionStart >= 0 && snapshot.selectionEnd >= 0) {
@@ -282,11 +296,17 @@ class InputController {
             trackpadStartOffset = snapshot.startOffset
             trackpadSelStart = selStart
             trackpadSelEnd = selEnd
+            val collapsed = selStart == selEnd
+            return TrackpadBounds(
+                blockedLeft = collapsed && selStart <= 0,
+                blockedRight = collapsed && selEnd >= text.length,
+            )
         } else {
             trackpadText = null
             trackpadStartOffset = 0
             trackpadSelStart = -1
             trackpadSelEnd = -1
+            return TrackpadBounds()
         }
     }
 

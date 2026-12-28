@@ -1087,14 +1087,15 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
-    override fun onSpaceTrackpadStart() {
+    override fun onSpaceTrackpadStart(): InputController.TrackpadBounds {
         state.collapseToolbar()
         if (voiceInputController.hasActiveComposing) {
             voiceInputController.flushPendingComposing(editorSink)
         }
         typingController.onCursorTrackpadStarted(typingEditorAccessor)
-        inputController.startSpaceTrackpad(spaceTrackpadTarget)
+        val bounds = inputController.startSpaceTrackpad(spaceTrackpadTarget)
         syncTypingAndTopBarUi()
+        return bounds
     }
 
     override fun onSpaceTrackpadStep(direction: Int): Boolean =

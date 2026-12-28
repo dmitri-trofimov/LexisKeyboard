@@ -474,6 +474,29 @@ class InputControllerTest {
     }
 
     @Test
+    fun emptyFieldLocksBothTrackpadWallsWithoutRulerSnapBack() {
+        val controller = InputController()
+        val emptyTarget = FakeTrackpadTarget(initialText = "", initialCursor = 0)
+        val bounds = controller.startSpaceTrackpad(emptyTarget)
+        assertTrue(bounds.blockedLeft)
+        assertTrue(bounds.blockedRight)
+
+        val scroller = InputController.SpaceTrackpadScroller()
+        val stepPx = 10f
+        val hystPx = 3f
+        scroller.onActivated(downX = 100f, firstMoveX = 89f, stepPx = stepPx, initialBounds = bounds)
+        assertEquals(0, scroller.update(89f, stepPx, hystPx) { dir -> controller.stepSpaceTrackpad(emptyTarget, dir) })
+        assertEquals(0f, scroller.visualRulerOffsetPx(89f, stepPx), 0.001f)
+
+        // Dragging right then left repeatedly on an empty field never creeps or snaps back
+        for (x in listOf(94f, 105f, 125f, 118f, 70f)) {
+            assertEquals(0, scroller.update(x, stepPx, hystPx) { dir -> controller.stepSpaceTrackpad(emptyTarget, dir) })
+            assertEquals(0f, scroller.visualRulerOffsetPx(x, stepPx), 0.001f)
+        }
+        controller.finishSpaceTrackpad()
+    }
+
+    @Test
     fun computeDeleteLengthDoesNotOverDeletePrecedingCharOnNonEmojiZwj() {
         // Under UAX #29 GB9, "a\u200D" is already a single cluster before "b"; deleting must keep 'x'
         assertEquals(3, InputController.computeDeleteLength("xa\u200Db"))

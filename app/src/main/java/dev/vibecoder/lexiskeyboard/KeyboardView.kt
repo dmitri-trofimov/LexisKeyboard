@@ -62,7 +62,7 @@ class KeyboardView(
         fun onBackspaceSwipeStart(): Int
         fun onBackspaceSwipeUpdate(step: Int): Boolean
         fun onBackspaceSwipeEnd(commit: Boolean)
-        fun onSpaceTrackpadStart()
+        fun onSpaceTrackpadStart(): InputController.TrackpadBounds
         fun onSpaceTrackpadStep(direction: Int): Boolean
         fun onSpaceTrackpadEnd()
         fun onStartVoiceInput()
@@ -1470,9 +1470,9 @@ class KeyboardView(
                     if (adx >= activationPx && adx > ady * 1.35f) {
                         inSpaceTrackpad = true
                         popupOverlay.hide()
-                        listener.onSpaceTrackpadStart()
+                        val initialBounds = listener.onSpaceTrackpadStart()
                         val stepPx = Theme.SPACE_TRACKPAD_STEP_DP * density
-                        spaceTrackpadScroller.onActivated(spaceDownX, x, stepPx)
+                        spaceTrackpadScroller.onActivated(spaceDownX, x, stepPx, initialBounds)
                         updateSpaceTrackpadFromTouch(x)
                     } else if (!activeActionConsumedOnDown) {
                         val current = activeKey
