@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Size
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsetsController
@@ -209,6 +210,42 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             }
         }
 
+    private val spaceTrackpadTarget: InputController.SpaceTrackpadTarget =
+        object : InputController.SpaceTrackpadTarget {
+            override fun extractedTextSnapshot(): InputController.ExtractedSnapshot? {
+                val ic = currentInputConnection ?: return null
+                val extracted = runCatching {
+                    ic.getExtractedText(ExtractedTextRequest(), 0)
+                }.getOrNull() ?: return null
+                val text = extracted.text?.toString() ?: return null
+                return InputController.ExtractedSnapshot(
+                    text = text,
+                    selectionStart = extracted.selectionStart,
+                    selectionEnd = extracted.selectionEnd,
+                    startOffset = extracted.startOffset,
+                )
+            }
+
+            override fun selectedText(): CharSequence? =
+                currentInputConnection?.getSelectedText(0)
+
+            override fun textBeforeCursor(maxChars: Int): CharSequence? =
+                currentInputConnection?.getTextBeforeCursor(maxChars, 0)
+
+            override fun textAfterCursor(maxChars: Int): CharSequence? =
+                currentInputConnection?.getTextAfterCursor(maxChars, 0)
+
+            override fun setSelection(start: Int, end: Int): Boolean =
+                currentInputConnection?.setSelection(start, end) == true
+
+            override fun sendDpadHorizontal(moveRight: Boolean) {
+                val ic = currentInputConnection ?: return
+                val code = if (moveRight) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
+                ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+                ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+            }
+        }
+
     private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when (key) {
             KeyboardSettings.KEY_AUTO_CAPITALIZATION -> {
@@ -340,6 +377,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         serviceDestroyed = true
         mainHandler.removeCallbacks(quickPasteExpiryRunnable)
         inputController.resetSwipeState()
+        inputController.finishSpaceTrackpad()
         geminiTextAssistant.cancelAll()
         typingController.onFinishInput()
         clearInlineAutofill()
@@ -409,6 +447,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         super.onStartInputView(editorInfo, restarting)
         styleNavigationBar()
         inputController.resetSwipeState()
+        inputController.finishSpaceTrackpad()
         lastSelectionStart = -1
         lastSelectionEnd = -1
         if (!userUnlocked && KeyboardSettings.isUserUnlocked(this)) {
@@ -468,6 +507,14 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         if (inputController.isBackspaceSwipeActive) {
             return
         }
+        if (inputController.isSpaceTrackpadActive) {
+            lastSelectionStart = newSelStart
+            lastSelectionEnd = newSelEnd
+            if (oldSelStart != newSelStart || oldSelEnd != newSelEnd) {
+                state.onCursorMoved()
+            }
+            return
+        }
         lastSelectionStart = newSelStart
         lastSelectionEnd = newSelEnd
         voiceInputController.onExternalCursorResetIfNoComposing(candidatesStart, candidatesEnd)
@@ -497,6 +544,9 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         mainHandler.removeCallbacks(quickPasteExpiryRunnable)
         if (inputController.isBackspaceSwipeActive) {
             inputController.finishBackspaceSwipe(backspaceSwipeTarget, commit = false)
+        }
+        if (inputController.isSpaceTrackpadActive) {
+            inputController.finishSpaceTrackpad()
         }
         lastSelectionStart = -1
         lastSelectionEnd = -1
@@ -1061,6 +1111,26 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         } else {
             syncTypingAndTopBarUi()
         }
+    }
+
+    override fun onSpaceTrackpadStart() {
+        state.collapseToolbar()
+        if (voiceInputController.hasActiveComposing) {
+            voiceInputController.flushPendingComposing(editorSink)
+        }
+        typingController.onCursorTrackpadStarted(typingEditorAccessor)
+        inputController.startSpaceTrackpad(spaceTrackpadTarget)
+        syncTypingAndTopBarUi()
+    }
+
+    override fun onSpaceTrackpadStep(direction: Int): Boolean =
+        inputController.stepSpaceTrackpad(spaceTrackpadTarget, direction)
+
+    override fun onSpaceTrackpadEnd() {
+        inputController.finishSpaceTrackpad()
+        typingController.onCursorTrackpadFinished(typingEditorAccessor)
+        syncTypingAndTopBarUi()
+        syncAutoCapsFromConnection(forceRefresh = true)
     }
 
     private fun onEnter() {

@@ -162,6 +162,9 @@ object Theme {
     const val BACKSPACE_SWIPE_ACTIVATION_DP: Float = 16.0f
     const val BACKSPACE_SWIPE_STEP_MIN_DP: Float = 24.0f
     const val BACKSPACE_SWIPE_STEP_MAX_DP: Float = 38.0f
+    const val SPACE_TRACKPAD_ACTIVATION_DP: Float = 11.0f
+    const val SPACE_TRACKPAD_STEP_DP: Float = 8.5f
+    const val SPACE_TRACKPAD_REVERSAL_HYSTERESIS_DP: Float = 2.8f
     const val QUICK_PASTE_TTL_MS: Long = 180_000L
     const val TOP_BAR_EXPAND_DURATION_MS: Long = 320L
     const val TOP_BAR_COLLAPSE_DURATION_MS: Long = 240L

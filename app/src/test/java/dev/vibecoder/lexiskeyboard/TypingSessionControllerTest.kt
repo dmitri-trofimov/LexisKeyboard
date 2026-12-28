@@ -876,4 +876,73 @@ class TypingSessionControllerTest {
         assertFalse(controller.hasActiveComposing)
         assertTrue(controller.currentEvaluation.isEmpty)
     }
+
+    @Test
+    fun cursorTrackpadFinalizesComposingLiterallyClearsPhantomSpaceAndPreservesAiUndo() {
+        val fakeHttp = OkHttpClient.Builder()
+            .dispatcher(Dispatcher(DirectExecutorService()))
+            .addInterceptor { chain ->
+                val payload = """{"candidates":[{"content":{"parts":[{"text":"Hello, world!"}]}}]}"""
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(payload.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val assistant = GeminiTextAssistant(postToMain = { it() }, httpClient = fakeHttp)
+        val scheduler = DeterministicScheduler()
+        val engine = newEngine()
+        val controller = TypingSessionController(
+            getEngine = { engine },
+            assistant = assistant,
+            scheduleDelayed = scheduler::schedule,
+            cancelScheduled = scheduler::cancel,
+        ).apply {
+            apiKeyProvider = { "test-gemini-key" }
+        }
+
+        // 1. Mid-word composing with pending autocorrect ("aitah" -> "aitäh") commits literally on trackpad start
+        val editor1 = FakeEditor()
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, editor1)
+        for (ch in "aitah") controller.onTextKeyCommitted(ch.toString(), editor1)
+        assertEquals("aitah", editor1.composing)
+        assertEquals("aitäh", controller.currentEvaluation.autoCommitCandidate?.text)
+
+        controller.onCursorTrackpadStarted(editor1)
+        assertEquals("", editor1.composing)
+        assertEquals("aitah", editor1.visibleText)
+        assertTrue(controller.currentEvaluation.isEmpty)
+        controller.onCursorTrackpadFinished(editor1)
+
+        // 2. Active phantom space & scheduled cloud continuation are cleared by trackpad start
+        val editor2 = FakeEditor("Hello ")
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, editor2)
+        for (ch in "Keyb") controller.onTextKeyCommitted(ch.toString(), editor2)
+        controller.onSuggestionSlotTapped(controller.currentEvaluation.centerIndex, editor2) { false }
+        assertEquals("Hello Keyboard ", editor2.visibleText)
+        assertEquals(1, scheduler.pending.size)
+
+        controller.onCursorTrackpadStarted(editor2)
+        assertEquals(0, scheduler.pending.size)
+        controller.onCursorTrackpadFinished(editor2)
+        // Because phantom space was cleared, typing "." keeps the preceding space
+        controller.onTextKeyCommitted(".", editor2)
+        assertEquals("Hello Keyboard .", editor2.visibleText)
+
+        // 3. Moving the cursor after ✨ proofread preserves 1-tap Undo (↶)
+        val editor3 = FakeEditor("helo wrld")
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, editor3)
+        assertTrue(controller.onTopLeftAiOrSettingsTapped(editor3))
+        assertEquals("Hello, world!", editor3.visibleText)
+        assertEquals(AiProofreadUiState.UNDO_AVAILABLE, controller.aiProofreadUiState)
+
+        controller.onCursorTrackpadStarted(editor3)
+        controller.onCursorTrackpadFinished(editor3)
+        assertEquals(AiProofreadUiState.UNDO_AVAILABLE, controller.aiProofreadUiState)
+        assertTrue(controller.onBackspacePressed(editor3))
+        assertEquals("helo wrld", editor3.visibleText)
+    }
 }

@@ -95,7 +95,6 @@ flowchart LR
 | **App code + Compose M3 UI + resources (R8 release)** | **~1.5 MB** (`58.2 MB` total APK incl. 6 uncompressed mmap `.bin` packs) |
 | **Offline language assets (`app/src/main/assets`)** | `lexicon_{en,et,ru}.bin` (`39.6 MB`) + `minilm_{en,et,ru}.bin` (`17.2 MB`) |
 | **Core Kotlin files (IME + Companion)** | `26` files (`0` Compose/Material imports in IME core) |
-| **Deterministic JVM unit tests** | `57` tests across `8` test suites |
 | **Automated Gradle invariant gates** | `5` custom checks (`verify` task) |
 | **Manifest permissions** | `3` (`VIBRATE`, `INTERNET`, `RECORD_AUDIO`) |
 
@@ -111,7 +110,7 @@ Every change is gated by a single command that runs unit tests, zero-warnings An
 
 | Verification Gate | What It Enforces |
 | :--- | :--- |
-| `testDebugUnitTest` | All 57 deterministic JVM tests (layout, spatial autocorrect, DAWG/GRU prediction, Lazy Estonian, Direct Boot, clipboard, voice/AI lifecycles) |
+| `testDebugUnitTest` | Deterministic JVM unit tests (layout, spatial autocorrect, DAWG/GRU prediction, Lazy Estonian, Direct Boot, clipboard, voice/AI lifecycles) |
 | `lintDebug` | Android Lint with `warningsAsErrors = true` |
 | `checkImeUiIsolation` | Zero `androidx.compose.*` or `com.google.android.material.*` imports across all 23 IME core files |
 | `checkManifestPermissions` | Fails the build if any permission outside `VIBRATE`, `INTERNET`, `RECORD_AUDIO` is declared |

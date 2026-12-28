@@ -672,6 +672,26 @@ class TypingSessionController(
     }
 
     /**
+     * Begins a spacebar cursor trackpad gesture: commits active composing text literally without
+     * auto-correction and clears transient suggestion state while preserving `✨` proofread undo
+     * (since cursor movement does not edit field text).
+     */
+    fun onCursorTrackpadStarted(editor: EditorAccessor?) {
+        cancelContinuationsOnly()
+        finalizeActiveComposingIfAny(editor)
+        phantomSpacePending = false
+        undoAutocorrect = null
+        expectedInternalCommitTail = null
+        pendingPreComposingCommitEcho = false
+        currentEvaluation = SuggestionEvaluation.EMPTY
+    }
+
+    fun onCursorTrackpadFinished(editor: EditorAccessor?) {
+        refreshIdleSuggestions(editor, scheduleCloud = false)
+        refreshProofreadAvailability(editor)
+    }
+
+    /**
      * Called from `InputMethodService.onUpdateSelection` to detect external cursor jumps by the user
      * or host app without disturbing active typing. Returns `true` if this selection callback is
      * strictly an echo of our own internal commit/composing edit.

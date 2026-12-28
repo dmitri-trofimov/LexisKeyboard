@@ -4,6 +4,9 @@ import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import java.text.BreakIterator
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 class InputController {
 
@@ -28,14 +31,118 @@ class InputController {
         fun endBatchEdit()
     }
 
+    data class ExtractedSnapshot(
+        val text: String,
+        val selectionStart: Int,
+        val selectionEnd: Int,
+        val startOffset: Int = 0,
+    )
+
+    interface SpaceTrackpadTarget {
+        fun extractedTextSnapshot(): ExtractedSnapshot?
+        fun selectedText(): CharSequence?
+        fun textBeforeCursor(maxChars: Int): CharSequence?
+        fun textAfterCursor(maxChars: Int): CharSequence?
+        fun setSelection(start: Int, end: Int): Boolean
+        fun sendDpadHorizontal(moveRight: Boolean)
+    }
+
+    /**
+     * Pure 1D horizontal touch-to-step accumulator for the spacebar cursor trackpad.
+     * Supports direction-reversal hysteresis, immediate mechanical wall clamping (no dead slack
+     * when reversing off start/end of text), and smooth fractional ruler offsets.
+     */
+    class SpaceTrackpadScroller {
+        private var anchorX: Float = 0f
+        private var lastStepDir: Int = 0
+        private var rulerCommittedPx: Float = 0f
+        private var blockedWallDir: Int = 0
+
+        fun reset() {
+            anchorX = 0f
+            lastStepDir = 0
+            rulerCommittedPx = 0f
+            blockedWallDir = 0
+        }
+
+        fun onActivated(downX: Float, firstMoveX: Float, stepPx: Float) {
+            val initDir = if (firstMoveX >= downX) 1 else -1
+            anchorX = firstMoveX - initDir * stepPx
+            lastStepDir = 0
+            rulerCommittedPx = 0f
+            blockedWallDir = 0
+        }
+
+        fun update(
+            x: Float,
+            stepPx: Float,
+            reversalHysteresisPx: Float,
+            executeStep: (Int) -> Boolean,
+        ): Int {
+            if (stepPx <= 0f) return 0
+            val hyst = reversalHysteresisPx.coerceAtLeast(0f)
+            if (blockedWallDir != 0 && (x - anchorX) * blockedWallDir > 0f) {
+                anchorX = x
+                return 0
+            }
+            var accepted = 0
+            while (true) {
+                val delta = x - anchorX
+                val dir = when {
+                    delta > 0f -> 1
+                    delta < 0f -> -1
+                    else -> 0
+                }
+                if (dir == 0) break
+                val isReversal = lastStepDir != 0 && dir != lastStepDir
+                val threshold = if (isReversal) stepPx + hyst else stepPx
+                if (abs(delta) < threshold) break
+
+                anchorX += dir * threshold
+                val moved = executeStep(dir)
+                if (moved) {
+                    lastStepDir = dir
+                    blockedWallDir = 0
+                    rulerCommittedPx += dir * stepPx
+                    accepted++
+                } else {
+                    blockedWallDir = dir
+                    anchorX = x
+                    break
+                }
+            }
+            return accepted
+        }
+
+        fun visualRulerOffsetPx(currentX: Float, stepPx: Float): Float {
+            if (stepPx <= 0f) return rulerCommittedPx
+            val rawRemainder = currentX - anchorX
+            val subStep = if (blockedWallDir != 0 && rawRemainder * blockedWallDir > 0f) {
+                0f
+            } else {
+                rawRemainder.coerceIn(-stepPx * 0.92f, stepPx * 0.92f)
+            }
+            return rulerCommittedPx + subStep
+        }
+    }
+
     private var swipeActive: Boolean = false
     private var swipeOffsets: IntArray = EMPTY_OFFSETS
     private var swipeSelectedStep: Int = 0
     private var swipeAnchorEnd: Int = -1
     private var swipeSelectionApplied: Boolean = false
 
+    private var spaceTrackpadActive: Boolean = false
+    private var trackpadText: String? = null
+    private var trackpadStartOffset: Int = 0
+    private var trackpadSelStart: Int = -1
+    private var trackpadSelEnd: Int = -1
+
     val isBackspaceSwipeActive: Boolean
         get() = swipeActive
+
+    val isSpaceTrackpadActive: Boolean
+        get() = spaceTrackpadActive
 
     fun commitText(ic: InputConnection?, text: String) {
         ic?.commitText(text, 1)
@@ -166,6 +273,87 @@ class InputController {
         swipeSelectedStep = 0
         swipeAnchorEnd = -1
         swipeSelectionApplied = false
+    }
+
+    fun startSpaceTrackpad(target: SpaceTrackpadTarget) {
+        spaceTrackpadActive = true
+        val snapshot = target.extractedTextSnapshot()
+        if (snapshot != null && snapshot.selectionStart >= 0 && snapshot.selectionEnd >= 0) {
+            val text = snapshot.text
+            val selStart = min(snapshot.selectionStart, snapshot.selectionEnd).coerceIn(0, text.length)
+            val selEnd = max(snapshot.selectionStart, snapshot.selectionEnd).coerceIn(selStart, text.length)
+            trackpadText = text
+            trackpadStartOffset = snapshot.startOffset
+            trackpadSelStart = selStart
+            trackpadSelEnd = selEnd
+        } else {
+            trackpadText = null
+            trackpadStartOffset = 0
+            trackpadSelStart = -1
+            trackpadSelEnd = -1
+        }
+    }
+
+    /**
+     * Moves the cursor by one grapheme cluster in [direction] (`< 0` left, `> 0` right), or
+     * collapses an active text selection toward that edge on the first step. Returns `true` only
+     * when the cursor/selection actually changed, and `false` when clamped at text boundaries.
+     */
+    fun stepSpaceTrackpad(target: SpaceTrackpadTarget, direction: Int): Boolean {
+        if (!spaceTrackpadActive || direction == 0) return false
+        val text = trackpadText
+        if (text != null && trackpadSelStart >= 0 && trackpadSelEnd >= trackpadSelStart) {
+            val newPos = if (trackpadSelStart < trackpadSelEnd) {
+                if (direction < 0) trackpadSelStart else trackpadSelEnd
+            } else {
+                val cursor = trackpadSelEnd
+                if (direction < 0) {
+                    if (cursor <= 0) return false
+                    val len = computeDeleteLength(text.subSequence(0, cursor)).coerceAtLeast(1)
+                    (cursor - len).coerceAtLeast(0)
+                } else {
+                    if (cursor >= text.length) return false
+                    val len = computeForwardClusterLength(text.subSequence(cursor, text.length)).coerceAtLeast(1)
+                    (cursor + len).coerceAtMost(text.length)
+                }
+            }
+            val absPos = trackpadStartOffset + newPos
+            if (target.setSelection(absPos, absPos)) {
+                trackpadSelStart = newPos
+                trackpadSelEnd = newPos
+                return true
+            }
+            // Editor rejected setSelection -> drop snapshot and try safe DPAD fallback
+            trackpadText = null
+            trackpadStartOffset = 0
+            trackpadSelStart = -1
+            trackpadSelEnd = -1
+        }
+
+        val hasSelection = !target.selectedText().isNullOrEmpty()
+        return if (direction < 0) {
+            if (!hasSelection && target.textBeforeCursor(2).isNullOrEmpty()) {
+                false
+            } else {
+                target.sendDpadHorizontal(moveRight = false)
+                true
+            }
+        } else {
+            if (!hasSelection && target.textAfterCursor(2).isNullOrEmpty()) {
+                false
+            } else {
+                target.sendDpadHorizontal(moveRight = true)
+                true
+            }
+        }
+    }
+
+    fun finishSpaceTrackpad() {
+        spaceTrackpadActive = false
+        trackpadText = null
+        trackpadStartOffset = 0
+        trackpadSelStart = -1
+        trackpadSelEnd = -1
     }
 
     /**
@@ -315,6 +503,39 @@ class InputController {
             }
             val lastChar = text[text.length - 1]
             return if (Character.isLowSurrogate(lastChar) && text.length >= 2) 2 else 1
+        }
+
+        fun computeForwardClusterLength(textAfterCursor: CharSequence?): Int {
+            if (textAfterCursor.isNullOrEmpty()) return 0
+            val text = textAfterCursor.toString()
+            val iterator = BreakIterator.getCharacterInstance()
+            iterator.setText(text)
+            var end = iterator.following(0)
+            // Keep ZWJ emoji sequences (e.g. 👨‍👩‍👧) atomic when stepping forward even on JDK 17/older ICU
+            while (end != BreakIterator.DONE && end < text.length) {
+                if (text[end] == '\u200D') {
+                    val afterZwj = iterator.next()
+                    if (afterZwj == BreakIterator.DONE) break
+                    end = afterZwj
+                    if (end < text.length) {
+                        val joinedEnd = iterator.next()
+                        if (joinedEnd != BreakIterator.DONE) {
+                            end = joinedEnd
+                        }
+                    }
+                } else if (end > 0 && text[end - 1] == '\u200D') {
+                    val joinedEnd = iterator.next()
+                    if (joinedEnd == BreakIterator.DONE) break
+                    end = joinedEnd
+                } else {
+                    break
+                }
+            }
+            if (end != BreakIterator.DONE && end > 0) {
+                return end
+            }
+            val firstChar = text[0]
+            return if (Character.isHighSurrogate(firstChar) && text.length >= 2) 2 else 1
         }
     }
 }

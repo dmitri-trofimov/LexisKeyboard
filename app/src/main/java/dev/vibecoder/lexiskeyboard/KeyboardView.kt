@@ -23,7 +23,9 @@ import android.view.animation.PathInterpolator
 import androidx.core.graphics.withClip
 import androidx.core.graphics.withRotation
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -56,6 +58,9 @@ class KeyboardView(
         fun onBackspaceSwipeStart(): Int
         fun onBackspaceSwipeUpdate(step: Int): Boolean
         fun onBackspaceSwipeEnd(commit: Boolean)
+        fun onSpaceTrackpadStart()
+        fun onSpaceTrackpadStep(direction: Int): Boolean
+        fun onSpaceTrackpadEnd()
         fun onStartVoiceInput()
         fun onVoiceMicTapped()
         fun onVoiceCloseTapped()
@@ -131,6 +136,11 @@ class KeyboardView(
     private var backspaceSwipeMaxSteps: Int = 0
     private var backspaceDownX: Float = 0f
     private var backspaceDownY: Float = 0f
+    private var spaceTrackpadEligible: Boolean = false
+    private var inSpaceTrackpad: Boolean = false
+    private var spaceDownX: Float = 0f
+    private var spaceDownY: Float = 0f
+    private val spaceTrackpadScroller = InputController.SpaceTrackpadScroller()
 
     private var inTopBarGesture: Boolean = false
     private var activeTopBarTarget: TopBarTarget? = null
@@ -276,6 +286,20 @@ class KeyboardView(
         style = Paint.Style.FILL
         shader = edgeFadeShader
     }
+    private val spaceEdgeFadeMatrix = Matrix()
+    private val spaceEdgeFadeShader = LinearGradient(
+        0f,
+        0f,
+        1f,
+        0f,
+        Theme.KEY_SPACE_PRESSED_BG,
+        Theme.KEY_SPACE_PRESSED_BG and 0x00FFFFFF,
+        Shader.TileMode.CLAMP,
+    )
+    private val spaceEdgeFadePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        shader = spaceEdgeFadeShader
+    }
 
     private val pulseAnimator = ValueAnimator.ofFloat(0f, (Math.PI * 2.0).toFloat()).apply {
         duration = 1_800L
@@ -396,6 +420,7 @@ class KeyboardView(
         cancelToolbarExpandAnimation(snapToState = true)
         popupOverlay.dismiss()
         val wasBackspaceSwipe = inBackspaceSwipe
+        val wasSpaceTrackpad = inSpaceTrackpad
         activePointerId = MotionEvent.INVALID_POINTER_ID
         activeKey = null
         activeVoiceTarget = null
@@ -416,8 +441,14 @@ class KeyboardView(
         inBackspaceSwipe = false
         backspaceSwipeStep = 0
         backspaceSwipeMaxSteps = 0
+        spaceTrackpadEligible = false
+        inSpaceTrackpad = false
+        spaceTrackpadScroller.reset()
         if (wasBackspaceSwipe) {
             listener.onBackspaceSwipeEnd(commit = false)
+        }
+        if (wasSpaceTrackpad) {
+            listener.onSpaceTrackpadEnd()
         }
         syncVoiceAnimator()
         invalidate()
@@ -508,7 +539,9 @@ class KeyboardView(
             )
             canvas.drawRoundRect(drawRectF, radius, radius, keyPaint)
 
-            if (key.spec.icon != KeyIcon.NONE) {
+            if (inSpaceTrackpad && pressed && key.spec.style == KeyStyle.SPACE) {
+                drawSpaceTrackpadRuler(canvas, key.drawRect, radius, d)
+            } else if (key.spec.icon != KeyIcon.NONE) {
                 iconStrokePaint.color = contentColor
                 iconFillPaint.color = contentColor
                 labelPaint.color = contentColor
@@ -538,6 +571,67 @@ class KeyboardView(
                 canvas.drawText(hint, hintX, hintY, hintPaint)
             }
         }
+    }
+
+    private fun drawSpaceTrackpadRuler(
+        canvas: Canvas,
+        rect: RectBox,
+        radius: Float,
+        d: Float,
+    ) {
+        val innerLeft = rect.left + 8f * d
+        val innerRight = rect.right - 8f * d
+        val innerTop = rect.top + 2f * d
+        val innerBottom = rect.bottom - 2f * d
+
+        if (innerRight > innerLeft + 2f * d) {
+            val stepPx = Theme.SPACE_TRACKPAD_STEP_DP * d
+            val offsetPx = spaceTrackpadScroller.visualRulerOffsetPx(lastTouchX, stepPx)
+            val centerX = rect.centerX
+            val cy = rect.centerY
+            val firstIdx = floor((innerLeft - stepPx - centerX - offsetPx) / stepPx).toInt()
+            val lastIdx = ceil((innerRight + stepPx - centerX - offsetPx) / stepPx).toInt()
+
+            canvas.withClip(innerLeft, innerTop, innerRight, innerBottom) {
+                for (k in firstIdx..lastIdx) {
+                    val x = centerX + offsetPx + k * stepPx
+                    if (x < innerLeft - 2f * d || x > innerRight + 2f * d) continue
+                    val isMajor = k.mod(5) == 0
+                    val halfH = if (isMajor) 5.5f * d else 3.1f * d
+                    iconStrokePaint.color = if (isMajor) Theme.TEXT_SPACE else Theme.TEXT_MOD
+                    iconStrokePaint.alpha = if (isMajor) 225 else 150
+                    iconStrokePaint.strokeWidth = if (isMajor) 1.5f * d else 1.2f * d
+                    drawLine(x, cy - halfH, x, cy + halfH, iconStrokePaint)
+                }
+                iconStrokePaint.alpha = 255
+
+                val fadeW = (18f * d).coerceAtMost((innerRight - innerLeft) * 0.35f)
+                if (fadeW > 1f) {
+                    spaceEdgeFadeMatrix.reset()
+                    spaceEdgeFadeMatrix.setScale(fadeW, 1f)
+                    spaceEdgeFadeMatrix.postTranslate(innerLeft, 0f)
+                    spaceEdgeFadeShader.setLocalMatrix(spaceEdgeFadeMatrix)
+                    drawRect(innerLeft, innerTop, innerLeft + fadeW, innerBottom, spaceEdgeFadePaint)
+
+                    spaceEdgeFadeMatrix.reset()
+                    spaceEdgeFadeMatrix.setScale(-fadeW, 1f)
+                    spaceEdgeFadeMatrix.postTranslate(innerRight, 0f)
+                    spaceEdgeFadeShader.setLocalMatrix(spaceEdgeFadeMatrix)
+                    drawRect(innerRight - fadeW, innerTop, innerRight, innerBottom, spaceEdgeFadePaint)
+                }
+            }
+        }
+
+        val halfStroke = 0.5f * d
+        drawRectF.set(
+            rect.left + halfStroke,
+            rect.top + halfStroke,
+            rect.right - halfStroke,
+            rect.bottom - halfStroke,
+        )
+        pillBorderPaint.strokeWidth = 1f * d
+        pillBorderPaint.alpha = 255
+        canvas.drawRoundRect(drawRectF, radius, radius, pillBorderPaint)
     }
 
     private fun resolveHintTextSizeDp(hint: String, metrics: KeyboardMetrics): Float = when (hint) {
@@ -1266,6 +1360,9 @@ class KeyboardView(
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
+                if (inSpaceTrackpad) {
+                    return true
+                }
                 // Multi-touch fast typing: commit current held key immediately before activating new key
                 val idx = event.actionIndex
                 val newY = event.getY(idx)
@@ -1295,6 +1392,8 @@ class KeyboardView(
                     }
                 } else if (inBackspaceSwipe) {
                     updateBackspaceSwipeFromTouch(x)
+                } else if (inSpaceTrackpad) {
+                    updateSpaceTrackpadFromTouch(x)
                 } else if (activeKey?.spec?.action == KeyAction.Backspace &&
                     backspaceDeferredDelete &&
                     !backspaceSwipeBlocked
@@ -1313,6 +1412,26 @@ class KeyboardView(
                             updateBackspaceSwipeFromTouch(x)
                         } else {
                             backspaceSwipeBlocked = true
+                        }
+                    }
+                } else if (spaceTrackpadEligible && activeKey?.spec?.action == KeyAction.Space) {
+                    val adx = abs(x - spaceDownX)
+                    val ady = abs(y - spaceDownY)
+                    val activationPx = spaceTrackpadActivationPx()
+                    if (adx >= activationPx && adx > ady * 1.35f) {
+                        inSpaceTrackpad = true
+                        popupOverlay.hide()
+                        listener.onSpaceTrackpadStart()
+                        val stepPx = Theme.SPACE_TRACKPAD_STEP_DP * density
+                        spaceTrackpadScroller.onActivated(spaceDownX, x, stepPx)
+                        updateSpaceTrackpadFromTouch(x)
+                    } else if (!activeActionConsumedOnDown) {
+                        val current = activeKey
+                        if (current != null && y < current.hitRect.top && ady > adx * 1.2f) {
+                            val hovered = LayoutEngine.findKeyAt(placedKeys, x, y)
+                            if (hovered != null && hovered.id != current.id) {
+                                switchHoveredKey(hovered)
+                            }
                         }
                     }
                 } else if (!activeActionConsumedOnDown) {
@@ -1790,6 +1909,9 @@ class KeyboardView(
         inLongPressPicker = false
         pickerUnlockedMove = false
         activeActionConsumedOnDown = false
+        spaceTrackpadEligible = false
+        inSpaceTrackpad = false
+        spaceTrackpadScroller.reset()
         lastTouchX = x
         lastTouchY = y
 
@@ -1832,6 +1954,12 @@ class KeyboardView(
                 activeActionConsumedOnDown = true
                 listener.onKeyAction(KeyAction.Shift)
             }
+            KeyAction.Space -> {
+                popupOverlay.hide()
+                spaceTrackpadEligible = key.spec.style == KeyStyle.SPACE && state.page != KeyboardPage.NUMPAD
+                spaceDownX = x
+                spaceDownY = y
+            }
             else -> {
                 if (key.spec.showTapPreview && key.spec.label.isNotEmpty()) {
                     popupOverlay.showTapPreview(this, key.drawRect, key.spec.label)
@@ -1846,6 +1974,7 @@ class KeyboardView(
 
     private fun switchHoveredKey(hovered: PlacedKey) {
         cancelTimers()
+        spaceTrackpadEligible = false
         activeKey = hovered
         if (hovered.spec.showTapPreview && hovered.spec.label.isNotEmpty()) {
             popupOverlay.showTapPreview(this, hovered.drawRect, hovered.spec.label)
@@ -1868,6 +1997,7 @@ class KeyboardView(
         val wasPicker = inLongPressPicker
         val wasConsumed = activeActionConsumedOnDown
         val wasBackspaceSwipe = inBackspaceSwipe
+        val wasSpaceTrackpad = inSpaceTrackpad
         val wasDeferredBackspace = backspaceDeferredDelete
         val pickedText = if (wasPicker && commit) popupOverlay.selectedText() else null
         val commitX = lastTouchX
@@ -1885,9 +2015,14 @@ class KeyboardView(
         inBackspaceSwipe = false
         backspaceSwipeStep = 0
         backspaceSwipeMaxSteps = 0
+        spaceTrackpadEligible = false
+        inSpaceTrackpad = false
+        spaceTrackpadScroller.reset()
 
         if (wasBackspaceSwipe) {
             listener.onBackspaceSwipeEnd(commit = commit)
+        } else if (wasSpaceTrackpad) {
+            listener.onSpaceTrackpadEnd()
         } else if (wasDeferredBackspace && commit) {
             listener.onBackspace(graphemeCount = 1, isRepeat = false)
         } else if (commit) {
@@ -1912,6 +2047,22 @@ class KeyboardView(
 
     private fun backspaceSwipeActivationPx(): Float =
         maxOf(touchSlopPx, Theme.BACKSPACE_SWIPE_ACTIVATION_DP * density)
+
+    private fun spaceTrackpadActivationPx(): Float =
+        maxOf(touchSlopPx, Theme.SPACE_TRACKPAD_ACTIVATION_DP * density)
+
+    private fun updateSpaceTrackpadFromTouch(x: Float) {
+        val d = density
+        val stepPx = Theme.SPACE_TRACKPAD_STEP_DP * d
+        val hystPx = Theme.SPACE_TRACKPAD_REVERSAL_HYSTERESIS_DP * d
+        val steps = spaceTrackpadScroller.update(x, stepPx, hystPx) { dir ->
+            listener.onSpaceTrackpadStep(dir)
+        }
+        if (steps > 0) {
+            performSelectionStepHaptic()
+        }
+        invalidate()
+    }
 
     private fun updateBackspaceSwipeFromTouch(x: Float) {
         val d = density
