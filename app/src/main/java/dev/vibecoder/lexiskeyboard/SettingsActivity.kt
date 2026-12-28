@@ -3,7 +3,6 @@ package dev.vibecoder.lexiskeyboard
 import android.Manifest
 import android.app.ActivityManager
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -70,7 +69,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -100,23 +98,27 @@ import androidx.compose.ui.unit.dp
 import dev.vibecoder.lexiskeyboard.ui.AppTheme
 import kotlinx.coroutines.delay
 
+private data class SettingsUiState(
+    val isImeEnabled: Boolean = false,
+    val isImeSelected: Boolean = false,
+    val suggestionsEnabled: Boolean = KeyboardSettings.DEFAULT_SUGGESTIONS_ENABLED,
+    val autoCorrectEnabled: Boolean = KeyboardSettings.DEFAULT_AUTOCORRECT_ENABLED,
+    val restoreRussianYoEnabled: Boolean = KeyboardSettings.DEFAULT_RESTORE_RUSSIAN_YO,
+    val autoCapitalizationEnabled: Boolean = KeyboardSettings.DEFAULT_AUTO_CAPITALIZATION,
+    val doubleSpacePeriodEnabled: Boolean = KeyboardSettings.DEFAULT_DOUBLE_SPACE_PERIOD,
+    val heightPreset: KeyboardHeightPreset = KeyboardSettings.DEFAULT_KEYBOARD_HEIGHT_PRESET,
+    val learnedWordsCount: Int = 0,
+    val cloudSuggestionsEnabled: Boolean = KeyboardSettings.DEFAULT_CLOUD_SUGGESTIONS_ENABLED,
+    val aiProofreadEnabled: Boolean = KeyboardSettings.DEFAULT_AI_PROOFREAD_ENABLED,
+    val voiceInputEnabled: Boolean = KeyboardSettings.DEFAULT_VOICE_INPUT_ENABLED,
+    val transcriptionMode: VoiceTranscriptionMode = KeyboardSettings.DEFAULT_VOICE_TRANSCRIPTION_MODE,
+    val geminiApiKey: String = "",
+    val hasMicPermission: Boolean = false,
+)
+
 class SettingsActivity : ComponentActivity() {
 
-    private var isImeEnabled by mutableStateOf(false)
-    private var isImeSelected by mutableStateOf(false)
-    private var suggestionsEnabled by mutableStateOf(KeyboardSettings.DEFAULT_SUGGESTIONS_ENABLED)
-    private var autoCorrectEnabled by mutableStateOf(KeyboardSettings.DEFAULT_AUTOCORRECT_ENABLED)
-    private var restoreRussianYoEnabled by mutableStateOf(KeyboardSettings.DEFAULT_RESTORE_RUSSIAN_YO)
-    private var autoCapitalizationEnabled by mutableStateOf(KeyboardSettings.DEFAULT_AUTO_CAPITALIZATION)
-    private var doubleSpacePeriodEnabled by mutableStateOf(KeyboardSettings.DEFAULT_DOUBLE_SPACE_PERIOD)
-    private var heightPreset by mutableStateOf(KeyboardSettings.DEFAULT_KEYBOARD_HEIGHT_PRESET)
-    private var learnedWordsCount by mutableIntStateOf(0)
-    private var cloudSuggestionsEnabled by mutableStateOf(KeyboardSettings.DEFAULT_CLOUD_SUGGESTIONS_ENABLED)
-    private var aiProofreadEnabled by mutableStateOf(KeyboardSettings.DEFAULT_AI_PROOFREAD_ENABLED)
-    private var voiceInputEnabled by mutableStateOf(KeyboardSettings.DEFAULT_VOICE_INPUT_ENABLED)
-    private var transcriptionMode by mutableStateOf(KeyboardSettings.DEFAULT_VOICE_TRANSCRIPTION_MODE)
-    private var geminiApiKey by mutableStateOf("")
-    private var hasMicPermission by mutableStateOf(false)
+    private var uiState by mutableStateOf(SettingsUiState())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -130,31 +132,29 @@ class SettingsActivity : ComponentActivity() {
             intent?.getBooleanExtra(EXTRA_FOCUS_API_KEY, false) == true
 
         setContent {
-            var rationaleBeforeRequest by remember { mutableStateOf(false) }
+            var rationaleBeforeRequest by rememberSaveable { mutableStateOf(false) }
             val micPermissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission(),
             ) { granted ->
-                hasMicPermission = granted || KeyboardSettings.hasMicPermission(this)
-                if (!hasMicPermission) {
+                val micOk = granted || KeyboardSettings.hasMicPermission(this)
+                uiState = uiState.copy(hasMicPermission = micOk)
+                if (!micOk) {
                     val rationaleAfter = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
                     if (!rationaleBeforeRequest && !rationaleAfter) {
-                        runCatching {
-                            startActivity(
-                                Intent(
-                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.fromParts("package", packageName, null),
-                                ),
-                            )
-                        }
+                        KeyboardSettings.openAppDetailsSettings(this)
                     }
                 }
             }
 
             AppTheme {
                 SettingsScreen(
+                    state = uiState,
                     isLauncherRoot = isLauncherRoot,
-                    isImeEnabled = isImeEnabled,
-                    isImeSelected = isImeSelected,
+                    focusApiKeyOnOpen = focusApiKeyOnOpen,
+                    onUpdate = { transform, persist ->
+                        uiState = transform(uiState)
+                        persist()
+                    },
                     onEnableImeClick = {
                         runCatching { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
                     },
@@ -162,74 +162,16 @@ class SettingsActivity : ComponentActivity() {
                         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
                         imm.showInputMethodPicker()
                     },
-                    suggestionsEnabled = suggestionsEnabled,
-                    onSuggestionsChange = { enabled ->
-                        suggestionsEnabled = enabled
-                        KeyboardSettings.setSuggestionsEnabled(this, enabled)
-                    },
-                    autoCorrectEnabled = autoCorrectEnabled,
-                    onAutoCorrectChange = { enabled ->
-                        autoCorrectEnabled = enabled
-                        KeyboardSettings.setAutoCorrectEnabled(this, enabled)
-                    },
-                    restoreRussianYoEnabled = restoreRussianYoEnabled,
-                    onRestoreRussianYoChange = { enabled ->
-                        restoreRussianYoEnabled = enabled
-                        KeyboardSettings.setRestoreRussianYoEnabled(this, enabled)
-                    },
-                    autoCapitalizationEnabled = autoCapitalizationEnabled,
-                    onAutoCapitalizationChange = { enabled ->
-                        autoCapitalizationEnabled = enabled
-                        KeyboardSettings.setAutoCapitalizationEnabled(this, enabled)
-                    },
-                    doubleSpacePeriodEnabled = doubleSpacePeriodEnabled,
-                    onDoubleSpacePeriodChange = { enabled ->
-                        doubleSpacePeriodEnabled = enabled
-                        KeyboardSettings.setDoubleSpacePeriodEnabled(this, enabled)
-                    },
-                    heightPreset = heightPreset,
-                    onHeightPresetChange = { preset ->
-                        heightPreset = preset
-                        KeyboardSettings.setKeyboardHeightPreset(this, preset)
-                    },
-                    learnedWordsCount = learnedWordsCount,
                     onClearPersonalDictionary = {
-                        PersonalDictionary.create(this).clearAll()
+                        PersonalDictionary.clearPersisted(this)
                         KeyboardSettings.notifyPersonalDictionaryCleared(this)
-                        learnedWordsCount = 0
+                        uiState = uiState.copy(learnedWordsCount = 0)
                     },
-                    cloudSuggestionsEnabled = cloudSuggestionsEnabled,
-                    onCloudSuggestionsChange = { enabled ->
-                        cloudSuggestionsEnabled = enabled
-                        KeyboardSettings.setCloudSuggestionsEnabled(this, enabled)
-                    },
-                    aiProofreadEnabled = aiProofreadEnabled,
-                    onAiProofreadChange = { enabled ->
-                        aiProofreadEnabled = enabled
-                        KeyboardSettings.setAiProofreadEnabled(this, enabled)
-                    },
-                    voiceInputEnabled = voiceInputEnabled,
-                    onVoiceInputChange = { enabled ->
-                        voiceInputEnabled = enabled
-                        KeyboardSettings.setVoiceInputEnabled(this, enabled)
-                    },
-                    transcriptionMode = transcriptionMode,
-                    onTranscriptionModeChange = { mode ->
-                        transcriptionMode = mode
-                        KeyboardSettings.setVoiceTranscriptionMode(this, mode)
-                    },
-                    geminiApiKey = geminiApiKey,
-                    onGeminiApiKeyChange = { updated ->
-                        geminiApiKey = updated
-                        KeyboardSettings.setGeminiApiKey(this, updated)
-                    },
-                    hasMicPermission = hasMicPermission,
                     onRequestMicPermission = {
                         rationaleBeforeRequest =
                             shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     },
-                    focusApiKeyOnOpen = focusApiKeyOnOpen,
                     onNavigateBack = { finish() },
                 )
             }
@@ -249,20 +191,24 @@ class SettingsActivity : ComponentActivity() {
     }
 
     private fun reloadState() {
-        refreshImeStatus()
-        suggestionsEnabled = KeyboardSettings.isSuggestionsEnabled(this)
-        autoCorrectEnabled = KeyboardSettings.isAutoCorrectEnabled(this)
-        restoreRussianYoEnabled = KeyboardSettings.isRestoreRussianYoEnabled(this)
-        autoCapitalizationEnabled = KeyboardSettings.isAutoCapitalizationEnabled(this)
-        doubleSpacePeriodEnabled = KeyboardSettings.isDoubleSpacePeriodEnabled(this)
-        heightPreset = KeyboardSettings.getKeyboardHeightPreset(this)
-        learnedWordsCount = PersonalDictionary.create(this).totalLearnedWords()
-        cloudSuggestionsEnabled = KeyboardSettings.isCloudSuggestionsEnabled(this)
-        aiProofreadEnabled = KeyboardSettings.isAiProofreadEnabled(this)
-        voiceInputEnabled = KeyboardSettings.isVoiceInputEnabled(this)
-        transcriptionMode = KeyboardSettings.getVoiceTranscriptionMode(this)
-        geminiApiKey = KeyboardSettings.getGeminiApiKey(this)
-        hasMicPermission = KeyboardSettings.hasMicPermission(this)
+        val (enabled, selected) = readImeStatus()
+        uiState = SettingsUiState(
+            isImeEnabled = enabled,
+            isImeSelected = selected,
+            suggestionsEnabled = KeyboardSettings.isSuggestionsEnabled(this),
+            autoCorrectEnabled = KeyboardSettings.isAutoCorrectEnabled(this),
+            restoreRussianYoEnabled = KeyboardSettings.isRestoreRussianYoEnabled(this),
+            autoCapitalizationEnabled = KeyboardSettings.isAutoCapitalizationEnabled(this),
+            doubleSpacePeriodEnabled = KeyboardSettings.isDoubleSpacePeriodEnabled(this),
+            heightPreset = KeyboardSettings.getKeyboardHeightPreset(this),
+            learnedWordsCount = PersonalDictionary.countLearnedWords(this),
+            cloudSuggestionsEnabled = KeyboardSettings.isCloudSuggestionsEnabled(this),
+            aiProofreadEnabled = KeyboardSettings.isAiProofreadEnabled(this),
+            voiceInputEnabled = KeyboardSettings.isVoiceInputEnabled(this),
+            transcriptionMode = KeyboardSettings.getVoiceTranscriptionMode(this),
+            geminiApiKey = KeyboardSettings.getGeminiApiKey(this),
+            hasMicPermission = KeyboardSettings.hasMicPermission(this),
+        )
     }
 
     private fun refreshTaskDescription(isLauncherRoot: Boolean) {
@@ -277,11 +223,17 @@ class SettingsActivity : ComponentActivity() {
         }
     }
 
-    private fun refreshImeStatus() {
+    private fun readImeStatus(): Pair<Boolean, Boolean> {
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-        isImeEnabled = imm.enabledInputMethodList.any { it.packageName == packageName }
+        val enabled = imm.enabledInputMethodList.any { it.packageName == packageName }
         val defaultIme = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
-        isImeSelected = defaultIme?.startsWith("$packageName/") == true
+        val selected = defaultIme?.startsWith("$packageName/") == true
+        return enabled to selected
+    }
+
+    private fun refreshImeStatus() {
+        val (enabled, selected) = readImeStatus()
+        uiState = uiState.copy(isImeEnabled = enabled, isImeSelected = selected)
     }
 
     companion object {
@@ -292,40 +244,17 @@ class SettingsActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SettingsScreen(
+    state: SettingsUiState,
     isLauncherRoot: Boolean,
-    isImeEnabled: Boolean,
-    isImeSelected: Boolean,
+    focusApiKeyOnOpen: Boolean,
+    onUpdate: (transform: (SettingsUiState) -> SettingsUiState, persist: () -> Unit) -> Unit,
     onEnableImeClick: () -> Unit,
     onSelectImeClick: () -> Unit,
-    suggestionsEnabled: Boolean,
-    onSuggestionsChange: (Boolean) -> Unit,
-    autoCorrectEnabled: Boolean,
-    onAutoCorrectChange: (Boolean) -> Unit,
-    restoreRussianYoEnabled: Boolean,
-    onRestoreRussianYoChange: (Boolean) -> Unit,
-    autoCapitalizationEnabled: Boolean,
-    onAutoCapitalizationChange: (Boolean) -> Unit,
-    doubleSpacePeriodEnabled: Boolean,
-    onDoubleSpacePeriodChange: (Boolean) -> Unit,
-    heightPreset: KeyboardHeightPreset,
-    onHeightPresetChange: (KeyboardHeightPreset) -> Unit,
-    learnedWordsCount: Int,
     onClearPersonalDictionary: () -> Unit,
-    cloudSuggestionsEnabled: Boolean,
-    onCloudSuggestionsChange: (Boolean) -> Unit,
-    aiProofreadEnabled: Boolean,
-    onAiProofreadChange: (Boolean) -> Unit,
-    voiceInputEnabled: Boolean,
-    onVoiceInputChange: (Boolean) -> Unit,
-    transcriptionMode: VoiceTranscriptionMode,
-    onTranscriptionModeChange: (VoiceTranscriptionMode) -> Unit,
-    geminiApiKey: String,
-    onGeminiApiKeyChange: (String) -> Unit,
-    hasMicPermission: Boolean,
     onRequestMicPermission: () -> Unit,
-    focusApiKeyOnOpen: Boolean,
     onNavigateBack: () -> Unit,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val scrollState = rememberScrollState()
     val fabExpanded by remember { derivedStateOf { scrollState.value == 0 } }
@@ -343,12 +272,39 @@ private fun SettingsScreen(
     val imeInsets = WindowInsets.ime
     val navInsets = WindowInsets.navigationBars
 
+    val standardMotion = remember { MotionScheme.standard() }
+    val sheetSlideProgress by animateFloatAsState(
+        targetValue = if (testSessionActive && sheetRevealed && !closingSheet) 1f else 0f,
+        animationSpec = standardMotion.defaultSpatialSpec(),
+        finishedListener = { value ->
+            if (closingSheet && value <= 0.01f) {
+                testSessionActive = false
+                closingSheet = false
+                sheetRevealed = false
+                testText = ""
+            }
+        },
+        label = "testSheetSlide",
+    )
+    val scrimAlpha by animateFloatAsState(
+        targetValue = if (testSessionActive && sheetRevealed && !closingSheet) 0.32f else 0f,
+        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+        label = "testScrimAlpha",
+    )
+
     val dismissTestPanel: () -> Unit = {
         if (testSessionActive && !closingSheet) {
-            closingSheet = true
-            sheetRevealed = false
             focusManager.clearFocus()
             keyboardController?.hide()
+            if (!sheetRevealed || sheetSlideProgress <= 0.01f) {
+                testSessionActive = false
+                closingSheet = false
+                sheetRevealed = false
+                testText = ""
+            } else {
+                closingSheet = true
+                sheetRevealed = false
+            }
         }
     }
 
@@ -377,9 +333,16 @@ private fun SettingsScreen(
             if (imePx > maxImePx) {
                 maxImePx = imePx
             } else if (maxImePx > 0 && (imePx == 0 || imePx < maxImePx - collapseThresholdPx)) {
-                closingSheet = true
-                sheetRevealed = false
                 focusManager.clearFocus()
+                if (!sheetRevealed || sheetSlideProgress <= 0.01f) {
+                    testSessionActive = false
+                    closingSheet = false
+                    sheetRevealed = false
+                    testText = ""
+                } else {
+                    closingSheet = true
+                    sheetRevealed = false
+                }
             }
         }
     }
@@ -394,31 +357,11 @@ private fun SettingsScreen(
         }
     }
 
-    val standardMotion = remember { MotionScheme.standard() }
-    val sheetSlideProgress by animateFloatAsState(
-        targetValue = if (testSessionActive && sheetRevealed && !closingSheet) 1f else 0f,
-        animationSpec = standardMotion.defaultSpatialSpec(),
-        finishedListener = { value ->
-            if (closingSheet && value <= 0.01f) {
-                testSessionActive = false
-                closingSheet = false
-                sheetRevealed = false
-                testText = ""
-            }
-        },
-        label = "testSheetSlide",
-    )
-    val scrimAlpha by animateFloatAsState(
-        targetValue = if (testSessionActive && sheetRevealed && !closingSheet) 0.32f else 0f,
-        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
-        label = "testScrimAlpha",
-    )
-
     BackHandler(enabled = testSessionActive && !closingSheet) {
         dismissTestPanel()
     }
 
-    val isKeyboardActive = isImeEnabled && isImeSelected
+    val isKeyboardActive = state.isImeEnabled && state.isImeSelected
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
@@ -488,7 +431,7 @@ private fun SettingsScreen(
             ) {
                 if (!isKeyboardActive) {
                     SetupActivationCard(
-                        isImeEnabled = isImeEnabled,
+                        isImeEnabled = state.isImeEnabled,
                         onEnableImeClick = onEnableImeClick,
                         onSelectImeClick = onSelectImeClick,
                     )
@@ -498,49 +441,73 @@ private fun SettingsScreen(
                 SectionHeader(title = stringResource(R.string.settings_section_typing))
 
                 KeyboardHeightCard(
-                    selectedPreset = heightPreset,
-                    onPresetSelected = onHeightPresetChange,
+                    selectedPreset = state.heightPreset,
+                    onPresetSelected = { preset ->
+                        onUpdate({ it.copy(heightPreset = preset) }) {
+                            KeyboardSettings.setKeyboardHeightPreset(context, preset)
+                        }
+                    },
                 )
 
                 SettingSwitchCard(
                     title = stringResource(R.string.settings_suggestions_title),
                     summary = stringResource(R.string.settings_suggestions_summary),
-                    checked = suggestionsEnabled,
-                    onCheckedChange = onSuggestionsChange,
+                    checked = state.suggestionsEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdate({ it.copy(suggestionsEnabled = enabled) }) {
+                            KeyboardSettings.setSuggestionsEnabled(context, enabled)
+                        }
+                    },
                 )
 
                 SettingSwitchCard(
                     title = stringResource(R.string.settings_autocorrect_title),
                     summary = stringResource(R.string.settings_autocorrect_summary),
-                    checked = autoCorrectEnabled,
-                    enabled = suggestionsEnabled,
-                    onCheckedChange = onAutoCorrectChange,
+                    checked = state.autoCorrectEnabled,
+                    enabled = state.suggestionsEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdate({ it.copy(autoCorrectEnabled = enabled) }) {
+                            KeyboardSettings.setAutoCorrectEnabled(context, enabled)
+                        }
+                    },
                 )
 
                 SettingSwitchCard(
                     title = stringResource(R.string.settings_restore_yo_title),
                     summary = stringResource(R.string.settings_restore_yo_summary),
-                    checked = restoreRussianYoEnabled,
-                    enabled = suggestionsEnabled,
-                    onCheckedChange = onRestoreRussianYoChange,
+                    checked = state.restoreRussianYoEnabled,
+                    enabled = state.suggestionsEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdate({ it.copy(restoreRussianYoEnabled = enabled) }) {
+                            KeyboardSettings.setRestoreRussianYoEnabled(context, enabled)
+                        }
+                    },
                 )
 
                 SettingSwitchCard(
                     title = stringResource(R.string.settings_auto_cap_title),
                     summary = stringResource(R.string.settings_auto_cap_summary),
-                    checked = autoCapitalizationEnabled,
-                    onCheckedChange = onAutoCapitalizationChange,
+                    checked = state.autoCapitalizationEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdate({ it.copy(autoCapitalizationEnabled = enabled) }) {
+                            KeyboardSettings.setAutoCapitalizationEnabled(context, enabled)
+                        }
+                    },
                 )
 
                 SettingSwitchCard(
                     title = stringResource(R.string.settings_double_space_title),
                     summary = stringResource(R.string.settings_double_space_summary),
-                    checked = doubleSpacePeriodEnabled,
-                    onCheckedChange = onDoubleSpacePeriodChange,
+                    checked = state.doubleSpacePeriodEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdate({ it.copy(doubleSpacePeriodEnabled = enabled) }) {
+                            KeyboardSettings.setDoubleSpacePeriodEnabled(context, enabled)
+                        }
+                    },
                 )
 
                 PersonalDictionaryCard(
-                    learnedWordsCount = learnedWordsCount,
+                    learnedWordsCount = state.learnedWordsCount,
                     onClearClick = onClearPersonalDictionary,
                 )
 
@@ -551,24 +518,36 @@ private fun SettingsScreen(
                 SettingSwitchCard(
                     title = stringResource(R.string.settings_cloud_suggestions_title),
                     summary = stringResource(R.string.settings_cloud_suggestions_summary),
-                    checked = cloudSuggestionsEnabled,
-                    enabled = suggestionsEnabled,
-                    onCheckedChange = onCloudSuggestionsChange,
+                    checked = state.cloudSuggestionsEnabled,
+                    enabled = state.suggestionsEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdate({ it.copy(cloudSuggestionsEnabled = enabled) }) {
+                            KeyboardSettings.setCloudSuggestionsEnabled(context, enabled)
+                        }
+                    },
                 )
 
                 SettingSwitchCard(
                     title = stringResource(R.string.settings_ai_proofread_title),
                     summary = stringResource(R.string.settings_ai_proofread_summary),
-                    checked = aiProofreadEnabled,
-                    enabled = suggestionsEnabled,
-                    onCheckedChange = onAiProofreadChange,
+                    checked = state.aiProofreadEnabled,
+                    enabled = state.suggestionsEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdate({ it.copy(aiProofreadEnabled = enabled) }) {
+                            KeyboardSettings.setAiProofreadEnabled(context, enabled)
+                        }
+                    },
                 )
 
                 SettingSwitchCard(
                     title = stringResource(R.string.settings_voice_enable_title),
                     summary = stringResource(R.string.settings_voice_enable_summary),
-                    checked = voiceInputEnabled,
-                    onCheckedChange = onVoiceInputChange,
+                    checked = state.voiceInputEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdate({ it.copy(voiceInputEnabled = enabled) }) {
+                            KeyboardSettings.setVoiceInputEnabled(context, enabled)
+                        }
+                    },
                 )
 
                 // Transcription mode (M3 Expressive Segmented Radio List exposing all options)
@@ -591,35 +570,39 @@ private fun SettingsScreen(
                         SegmentedRadioOptionCard(
                             title = stringResource(R.string.settings_voice_mode_smart),
                             summary = stringResource(R.string.settings_voice_mode_smart_summary),
-                            selected = transcriptionMode == VoiceTranscriptionMode.SMART,
+                            selected = state.transcriptionMode == VoiceTranscriptionMode.SMART,
                             isFirst = true,
                             isLast = false,
-                            onClick = { onTranscriptionModeChange(VoiceTranscriptionMode.SMART) },
+                            onClick = {
+                                onUpdate({ it.copy(transcriptionMode = VoiceTranscriptionMode.SMART) }) {
+                                    KeyboardSettings.setVoiceTranscriptionMode(context, VoiceTranscriptionMode.SMART)
+                                }
+                            },
                         )
                         SegmentedRadioOptionCard(
                             title = stringResource(R.string.settings_voice_mode_verbatim),
                             summary = stringResource(R.string.settings_voice_mode_verbatim_summary),
-                            selected = transcriptionMode == VoiceTranscriptionMode.VERBATIM,
+                            selected = state.transcriptionMode == VoiceTranscriptionMode.VERBATIM,
                             isFirst = false,
                             isLast = true,
-                            onClick = { onTranscriptionModeChange(VoiceTranscriptionMode.VERBATIM) },
+                            onClick = {
+                                onUpdate({ it.copy(transcriptionMode = VoiceTranscriptionMode.VERBATIM) }) {
+                                    KeyboardSettings.setVoiceTranscriptionMode(context, VoiceTranscriptionMode.VERBATIM)
+                                }
+                            },
                         )
                     }
                 }
 
                 // Gemini API key card (outer extraLarge 28dp - 20dp padding = 8dp inner small corner radius)
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.extraLarge,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                ) {
+                SettingsCard {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        val isConfigured = geminiApiKey.isNotBlank()
+                        val isConfigured = state.geminiApiKey.isNotBlank()
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 text = stringResource(R.string.settings_api_key_title),
@@ -640,8 +623,12 @@ private fun SettingsScreen(
                         }
 
                         OutlinedTextField(
-                            value = geminiApiKey,
-                            onValueChange = onGeminiApiKeyChange,
+                            value = state.geminiApiKey,
+                            onValueChange = { updated ->
+                                onUpdate({ it.copy(geminiApiKey = updated) }) {
+                                    KeyboardSettings.setGeminiApiKey(context, updated)
+                                }
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .focusRequester(apiKeyFocusRequester),
@@ -683,11 +670,7 @@ private fun SettingsScreen(
                 }
 
                 // Microphone permission status card
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.extraLarge,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                ) {
+                SettingsCard {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -700,7 +683,7 @@ private fun SettingsScreen(
                         ) {
                             Icon(
                                 painter = painterResource(
-                                    if (hasMicPermission) {
+                                    if (state.hasMicPermission) {
                                         R.drawable.ic_check_circle
                                     } else {
                                         R.drawable.ic_radio_unchecked
@@ -708,7 +691,7 @@ private fun SettingsScreen(
                                 ),
                                 contentDescription = null,
                                 modifier = Modifier.size(20.dp),
-                                tint = if (hasMicPermission) {
+                                tint = if (state.hasMicPermission) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -722,7 +705,7 @@ private fun SettingsScreen(
                                 )
                                 Text(
                                     text = stringResource(
-                                        if (hasMicPermission) {
+                                        if (state.hasMicPermission) {
                                             R.string.settings_mic_granted
                                         } else {
                                             R.string.settings_mic_missing
@@ -734,7 +717,7 @@ private fun SettingsScreen(
                             }
                         }
 
-                        if (!hasMicPermission) {
+                        if (!state.hasMicPermission) {
                             FilledTonalButton(
                                 onClick = onRequestMicPermission,
                                 shapes = ButtonDefaults.shapes(),
@@ -1047,6 +1030,19 @@ private fun SegmentedRadioOptionCard(
     }
 }
 
+@Composable
+private fun SettingsCard(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        content = content,
+    )
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun KeyboardHeightCard(
@@ -1058,11 +1054,7 @@ private fun KeyboardHeightCard(
         KeyboardHeightPreset.NORMAL to R.string.settings_height_normal,
         KeyboardHeightPreset.TALL to R.string.settings_height_tall,
     )
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-    ) {
+    SettingsCard {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1128,49 +1120,57 @@ private fun KeyboardHeightCard(
                         label = "heightGroupContentColor",
                     )
 
-                    Surface(
+                    Box(
                         modifier = Modifier
                             .weight(1f)
                             .minimumInteractiveComponentSize()
-                            .height(40.dp)
-                            .clip(segmentShape)
                             .selectable(
                                 selected = selected,
                                 role = Role.RadioButton,
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
                                 onClick = { onPresetSelected(preset) },
                             ),
-                        shape = segmentShape,
-                        color = containerColor,
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Row(
+                        Surface(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(
-                                space = 6.dp,
-                                alignment = Alignment.CenterHorizontally,
-                            ),
+                                .fillMaxWidth()
+                                .height(40.dp)
+                                .clip(segmentShape),
+                            shape = segmentShape,
+                            color = containerColor,
                         ) {
-                            if (selected) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_check),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                    tint = contentColor,
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(
+                                    space = 6.dp,
+                                    alignment = Alignment.CenterHorizontally,
+                                ),
+                            ) {
+                                if (selected) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_check),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = contentColor,
+                                    )
+                                }
+                                Text(
+                                    text = stringResource(labelRes),
+                                    style = if (selected) {
+                                        MaterialTheme.typography.labelLargeEmphasized
+                                    } else {
+                                        MaterialTheme.typography.labelLarge
+                                    },
+                                    color = contentColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Clip,
                                 )
                             }
-                            Text(
-                                text = stringResource(labelRes),
-                                style = if (selected) {
-                                    MaterialTheme.typography.labelLargeEmphasized
-                                } else {
-                                    MaterialTheme.typography.labelLarge
-                                },
-                                color = contentColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Clip,
-                            )
                         }
                     }
                 }
@@ -1185,11 +1185,7 @@ private fun PersonalDictionaryCard(
     learnedWordsCount: Int,
     onClearClick: () -> Unit,
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-    ) {
+    SettingsCard {
         Row(
             modifier = Modifier
                 .fillMaxWidth()

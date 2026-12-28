@@ -134,7 +134,7 @@ object AutoCapitalizer {
         return isNewline(last) || isHorizontalWhitespace(last) || isOpeningPunctuation(last)
     }
 
-    private fun isSuppressedVariation(variation: Int): Boolean = when (variation) {
+    internal fun isSuppressedVariation(variation: Int): Boolean = when (variation) {
         TYPE_TEXT_VARIATION_URI,
         TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
         TYPE_TEXT_VARIATION_PASSWORD,

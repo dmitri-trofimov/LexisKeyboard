@@ -79,7 +79,6 @@ class PredictionEngine(
         val isPrefixCompletion: Boolean,
         val isExactFoldMatch: Boolean,
         val isUnambiguousFold: Boolean,
-        val isProperNoun: Boolean,
         val langCode: Int,
     )
 
@@ -109,7 +108,7 @@ class PredictionEngine(
         recentWords: List<String>,
         computeNextWordTop: Boolean,
         includeEstonianLm: Boolean = true,
-    ): List<String> {
+    ) {
         val tail = if (recentWords.size <= 12) recentWords else recentWords.subList(recentWords.size - 12, recentWords.size)
         if (language == Language.RU) {
             val lex = ruLexicon
@@ -134,7 +133,6 @@ class PredictionEngine(
                 }
             }
         }
-        return tail
     }
 
     /**
@@ -171,22 +169,21 @@ class PredictionEngine(
             includeEstonianLm = etPrior >= 0.65f,
         )
 
-        val candidates = LinkedHashMap<String, Float>()
+        val candidates = LinkedHashMap<String, Pair<Float, Int>>()
 
-        fun addCand(word: String, score: Float) {
+        fun addCand(word: String, score: Float, langCode: Int) {
             if (word.isEmpty()) return
             val formatted = if (capitalizeNext) capitalizeFirst(word) else word
             val prev = candidates[formatted]
-            if (prev == null || score > prev) {
-                // Ensure case-insensitive dedup
+            if (prev == null || score > prev.first) {
                 val existingKey = candidates.keys.firstOrNull { it.equals(formatted, ignoreCase = true) }
                 if (existingKey != null) {
-                    if (score > (candidates[existingKey] ?: -1e9f)) {
+                    if (score > (candidates[existingKey]?.first ?: -1e9f)) {
                         candidates.remove(existingKey)
-                        candidates[formatted] = score
+                        candidates[formatted] = score to langCode
                     }
                 } else {
-                    candidates[formatted] = score
+                    candidates[formatted] = score to langCode
                 }
             }
         }
@@ -198,7 +195,7 @@ class PredictionEngine(
                 langCode = BinaryLexicon.LANG_RU,
                 recentWords = recentWords,
                 priorBias = 0f,
-                sink = ::addCand,
+                sink = { w, s -> addCand(w, s, BinaryLexicon.LANG_RU) },
             )
         } else {
             if (etPrior >= 0.65f) {
@@ -208,7 +205,7 @@ class PredictionEngine(
                     langCode = BinaryLexicon.LANG_ET,
                     recentWords = recentWords,
                     priorBias = 1.6f,
-                    sink = ::addCand,
+                    sink = { w, s -> addCand(w, s, BinaryLexicon.LANG_ET) },
                 )
                 collectNextWordsForLang(
                     lex = enLexicon,
@@ -216,7 +213,7 @@ class PredictionEngine(
                     langCode = BinaryLexicon.LANG_EN,
                     recentWords = recentWords,
                     priorBias = -1.5f,
-                    sink = ::addCand,
+                    sink = { w, s -> addCand(w, s, BinaryLexicon.LANG_EN) },
                 )
             } else {
                 collectNextWordsForLang(
@@ -225,23 +222,23 @@ class PredictionEngine(
                     langCode = BinaryLexicon.LANG_EN,
                     recentWords = recentWords,
                     priorBias = 0f,
-                    sink = ::addCand,
+                    sink = { w, s -> addCand(w, s, BinaryLexicon.LANG_EN) },
                 )
             }
         }
 
         val top3 = candidates.entries
-            .sortedByDescending { it.value }
+            .sortedByDescending { it.value.first }
             .take(3)
             .map {
                 SuggestionCandidate(
                     text = it.key,
-                    score = it.value,
-                    langCode = if (language == Language.RU) BinaryLexicon.LANG_RU else BinaryLexicon.LANG_EN,
+                    score = it.value.first,
+                    langCode = it.value.second,
                 )
             }
 
-        return arrangeYandexSlots(top3, autoCommit = null, literalTyped = null)
+        return arrangeYandexSlots(top3)
     }
 
     /**
@@ -340,40 +337,40 @@ class PredictionEngine(
             }
         }
 
-        // Also include personal dictionary prefix matches
+        // Also include personal dictionary prefix matches (including learned Estonian words on EN layout)
         val primaryLangCode = if (language == Language.RU) BinaryLexicon.LANG_RU else BinaryLexicon.LANG_EN
-        val normPrefix = PersonalDictionary.normalize(typedWord, primaryLangCode)
-        for (lw in personalDictionary.matchingPrefixWords(normPrefix, primaryLangCode, maxResults = 3)) {
-            val tailLen = (lw.normalizedKey.length - normPrefix.length).coerceAtLeast(0)
-            rawCandidates.add(
-                ScoredWord(
-                    display = applyCasing(lw.display, casing, isProperNoun = lw.display[0].isUpperCase()),
-                    score = -2.2f - tailLen * 0.25f,
-                    editCost = 0f,
-                    editOps = 0,
-                    isPrefixCompletion = tailLen > 0,
-                    isExactFoldMatch = tailLen == 0,
-                    isUnambiguousFold = false,
-                    isProperNoun = lw.display[0].isUpperCase(),
-                    langCode = primaryLangCode,
-                ),
-            )
+        fun addPersonalMatches(langCode: Int) {
+            val normPrefix = PersonalDictionary.normalize(typedWord, langCode)
+            for (lw in personalDictionary.matchingPrefixWords(normPrefix, langCode, maxResults = 3)) {
+                val tailLen = (lw.normalizedKey.length - normPrefix.length).coerceAtLeast(0)
+                rawCandidates.add(
+                    ScoredWord(
+                        display = lw.display,
+                        score = -2.2f - tailLen * 0.25f,
+                        editCost = 0f,
+                        editOps = 0,
+                        isPrefixCompletion = tailLen > 0,
+                        isExactFoldMatch = tailLen == 0,
+                        isUnambiguousFold = false,
+                        langCode = langCode,
+                    ),
+                )
+            }
+        }
+        addPersonalMatches(primaryLangCode)
+        if (language == Language.EN) {
+            addPersonalMatches(BinaryLexicon.LANG_ET)
         }
 
         if (rawCandidates.isEmpty()) return SuggestionEvaluation.EMPTY
 
-        // Deduplicate by formatted display string (keeping highest score)
-        val dedupMap = LinkedHashMap<String, ScoredWord>()
-        val formattedList = rawCandidates.map { sw ->
-            val disp = applyCasing(sw.display, casing, sw.isProperNoun)
-            sw.copy(display = disp)
-        }.sortedByDescending { it.score }
-
-        for (sw in formattedList) {
-            val key = sw.display
-            val existing = dedupMap[key]
+        // Deduplicate by formatted display string (keeping highest score), then sort once
+        val dedupMap = LinkedHashMap<String, ScoredWord>(rawCandidates.size)
+        for (sw in rawCandidates) {
+            val disp = applyCasing(sw.display, casing)
+            val existing = dedupMap[disp]
             if (existing == null || sw.score > existing.score) {
-                dedupMap[key] = sw
+                dedupMap[disp] = if (disp == sw.display) sw else sw.copy(display = disp)
             }
         }
         val ranked = dedupMap.values.sortedByDescending { it.score }
@@ -432,17 +429,17 @@ class PredictionEngine(
                 } else {
                     // EN + ET bilingual layout:
                     // Never hijack a valid English word ('too' -> 'töö', 'room' -> 'rõõm') unless sentence is clearly Estonian!
-                    if (exactEnId >= 0 && top.langCode == BinaryLexicon.LANG_ET) {
+                    if (hasExactEn && top.langCode == BinaryLexicon.LANG_ET) {
                         if (etContext < 0.65f) return@run false
-                        val enCand = ranked.firstOrNull {
-                            it.langCode == BinaryLexicon.LANG_EN && it.display.equals(typedWord, ignoreCase = true)
-                        }
-                        return@run enCand == null || (top.score - enCand.score) >= 1.6f
                     }
-                    // Intra-Estonian ambiguity ('oli' vs 'õli')
+                    // Intra-Estonian ambiguity ('oli' vs 'õli', 'tool' vs 'tööl')
                     if (hasExactEt && top.langCode == BinaryLexicon.LANG_ET && !top.isUnambiguousFold) {
                         val plainCand = ranked.firstOrNull { it.display.equals(typedWord, ignoreCase = true) }
                         return@run plainCand != null && (top.score - plainCand.score) >= 3.4f
+                    }
+                    if (hasExactEn && top.langCode == BinaryLexicon.LANG_ET) {
+                        val enCand = ranked.firstOrNull { it.display.equals(typedWord, ignoreCase = true) }
+                        return@run enCand == null || (top.score - enCand.score) >= 1.6f
                     }
                     return@run top.isUnambiguousFold || (!hasExactEn && !hasExactEt)
                 }
@@ -522,7 +519,7 @@ class PredictionEngine(
             .take(3)
             .map { SuggestionCandidate(text = it.display, score = it.score, langCode = it.langCode) }
 
-        return arrangeYandexSlots(visibleWords, autoCommit = null, literalTyped = null)
+        return arrangeYandexSlots(visibleWords)
     }
 
     /**
@@ -559,7 +556,7 @@ class PredictionEngine(
                 combined.add(loc)
             }
         }
-        return arrangeYandexSlots(combined.take(3), autoCommit = null, literalTyped = null)
+        return arrangeYandexSlots(combined.take(3))
     }
 
     private fun collectNextWordsForLang(
@@ -588,13 +585,8 @@ class PredictionEngine(
             val nTp = lex.topTrigramPhrases(prev2Id, prev1Id, idsBuf, probsBuf)
             for (i in 0 until nTp) {
                 val wid = idsBuf[i]
-                val lmBoost = if (lmState != null && wid < (lmState.topWordIds.size * 2048)) {
-                    // Mix trigram conditional logProb with neural context
-                    probsBuf[i] * 0.85f + 1.85f
-                } else {
-                    probsBuf[i] + 1.6f
-                }
-                sink(lex.word(wid), lmBoost + priorBias)
+                val trigramScore = if (lmState != null) probsBuf[i] * 0.85f + 1.85f else probsBuf[i] + 1.6f
+                sink(lex.word(wid), trigramScore + priorBias)
             }
         }
 
@@ -612,15 +604,20 @@ class PredictionEngine(
             for (i in 0 until lmState.topCount) {
                 val wid = lmState.topWordIds[i]
                 if (wid in 0 until lex.wordCount) {
-                    var sc = lmState.topLogProbs[i] + 0.45f + priorBias
+                    var sc = lmState.topLogProbs[i] + 0.45f
+                    var matchedTrigram = false
                     if (prev2Id >= 0 && prev1Id >= 0) {
                         val tp = lex.trigramPhraseLogProb(prev2Id, prev1Id, wid)
-                        if (!tp.isNaN()) sc = max(sc, tp + 2.1f + priorBias)
-                    } else if (prev1Id >= 0) {
-                        val bg = lex.bigramLogProb(prev1Id, wid)
-                        if (!bg.isNaN()) sc = max(sc, (sc + bg) * 0.55f + 0.8f + priorBias)
+                        if (!tp.isNaN()) {
+                            sc = max(sc, tp + 2.1f)
+                            matchedTrigram = true
+                        }
                     }
-                    sink(lex.word(wid), sc)
+                    if (!matchedTrigram && prev1Id >= 0) {
+                        val bg = lex.bigramLogProb(prev1Id, wid)
+                        if (!bg.isNaN()) sc = max(sc, (sc + bg) * 0.55f + 0.8f)
+                    }
+                    sink(lex.word(wid), sc + priorBias)
                 }
             }
         }
@@ -657,7 +654,7 @@ class PredictionEngine(
         // Build per-position spatial substitution cost matrix [L][alphabetLen]
         val symCosts = Array(L) { idx ->
             val tap = taps.getOrNull(idx)
-                ?: SpatialTouchModel.TapSample(typedWord[min(idx, typedWord.lastIndex)], false, -1f, -1f)
+                ?: SpatialTouchModel.TapSample(typedWord[min(idx, typedWord.lastIndex)], -1f, -1f)
             spatial.computeSymbolCosts(tap, lex)
         }
 
@@ -813,6 +810,7 @@ class PredictionEngine(
                 depth = 0,
                 prevSym = -1,
                 prevParentRow = null,
+                prevParentOps = null,
                 parentRow = initRow,
                 parentOps = initOps,
                 syms = syms,
@@ -847,23 +845,29 @@ class PredictionEngine(
 
         // Stage 2: Neural reranking ONLY on exact matches + top Stage-1 fuzzy finalists
         val evaluatedIds = HashMap<Int, ScoredWord>(stage1Map.size + 4)
+        fun materialize(c: Stage1Candidate, neural: Boolean): ScoredWord {
+            val finalScore = if (neural) {
+                fullContextScoreFor(c.wid, c.display, c.unigram) -
+                    c.editCost - c.tailPenalty + c.zeroEditBonus + c.surfaceBonus
+            } else {
+                c.quickScore
+            }
+            return ScoredWord(
+                display = c.display,
+                score = finalScore,
+                editCost = c.editCost,
+                editOps = c.editOps,
+                isPrefixCompletion = c.isPrefixCompletion,
+                isExactFoldMatch = c.isExactFoldMatch,
+                isUnambiguousFold = lex.isUnambiguousFold(c.wid),
+                langCode = lex.langCode,
+            )
+        }
         if (useNeural && stage1Map.size > NEURAL_RERANK_FUZZY_CAP) {
             val fuzzyList = ArrayList<Stage1Candidate>(stage1Map.size)
             for (c in stage1Map.values) {
                 if (c.editOps == 0) {
-                    val finalScore = fullContextScoreFor(c.wid, c.display, c.unigram) -
-                        c.editCost - c.tailPenalty + c.zeroEditBonus + c.surfaceBonus
-                    evaluatedIds[c.wid] = ScoredWord(
-                        display = c.display,
-                        score = finalScore,
-                        editCost = c.editCost,
-                        editOps = c.editOps,
-                        isPrefixCompletion = c.isPrefixCompletion,
-                        isExactFoldMatch = c.isExactFoldMatch,
-                        isUnambiguousFold = lex.isUnambiguousFold(c.wid),
-                        isProperNoun = lex.isProperNoun(c.wid),
-                        langCode = lex.langCode,
-                    )
+                    evaluatedIds[c.wid] = materialize(c, neural = true)
                 } else {
                     fuzzyList.add(c)
                 }
@@ -872,39 +876,11 @@ class PredictionEngine(
             val rerankCount = min(NEURAL_RERANK_FUZZY_CAP, fuzzyList.size)
             for (idx in 0 until rerankCount) {
                 val c = fuzzyList[idx]
-                val finalScore = fullContextScoreFor(c.wid, c.display, c.unigram) -
-                    c.editCost - c.tailPenalty + c.zeroEditBonus + c.surfaceBonus
-                evaluatedIds[c.wid] = ScoredWord(
-                    display = c.display,
-                    score = finalScore,
-                    editCost = c.editCost,
-                    editOps = c.editOps,
-                    isPrefixCompletion = c.isPrefixCompletion,
-                    isExactFoldMatch = c.isExactFoldMatch,
-                    isUnambiguousFold = lex.isUnambiguousFold(c.wid),
-                    isProperNoun = lex.isProperNoun(c.wid),
-                    langCode = lex.langCode,
-                )
+                evaluatedIds[c.wid] = materialize(c, neural = true)
             }
         } else {
             for (c in stage1Map.values) {
-                val finalScore = if (useNeural) {
-                    fullContextScoreFor(c.wid, c.display, c.unigram) -
-                        c.editCost - c.tailPenalty + c.zeroEditBonus + c.surfaceBonus
-                } else {
-                    c.quickScore
-                }
-                evaluatedIds[c.wid] = ScoredWord(
-                    display = c.display,
-                    score = finalScore,
-                    editCost = c.editCost,
-                    editOps = c.editOps,
-                    isPrefixCompletion = c.isPrefixCompletion,
-                    isExactFoldMatch = c.isExactFoldMatch,
-                    isUnambiguousFold = lex.isUnambiguousFold(c.wid),
-                    isProperNoun = lex.isProperNoun(c.wid),
-                    langCode = lex.langCode,
-                )
+                evaluatedIds[c.wid] = materialize(c, neural = useNeural)
             }
         }
 
@@ -959,7 +935,6 @@ class PredictionEngine(
             surface: String,
             tier: Int,
             tailChars: Int,
-            isProper: Boolean,
             isUnambigFold: Boolean,
             extraBias: Float = 0f,
         ): ScoredWord {
@@ -990,7 +965,6 @@ class PredictionEngine(
                 isPrefixCompletion = tailChars > 0,
                 isExactFoldMatch = tailChars == 0,
                 isUnambiguousFold = isUnambigFold,
-                isProperNoun = isProper,
                 langCode = lex.langCode,
             )
         }
@@ -1009,7 +983,6 @@ class PredictionEngine(
                         surface = dc.surface,
                         tier = dc.tier,
                         tailChars = dc.tailChars,
-                        isProper = dc.isProperNoun,
                         isUnambigFold = isUnambig,
                     ),
                 )
@@ -1037,7 +1010,6 @@ class PredictionEngine(
                                     surface = compound,
                                     tier = min(4, rc.tier),
                                     tailChars = rc.tailChars,
-                                    isProper = false,
                                     isUnambigFold = isUnambig,
                                     extraBias = -0.35f,
                                 ),
@@ -1066,7 +1038,6 @@ class PredictionEngine(
                                         surface = compound,
                                         tier = 3,
                                         tailChars = tailLen,
-                                        isProper = false,
                                         isUnambigFold = isUnambig,
                                         extraBias = -0.35f,
                                     ),
@@ -1199,6 +1170,7 @@ class PredictionEngine(
         depth: Int,
         prevSym: Int,
         prevParentRow: FloatArray?,
+        prevParentOps: IntArray?,
         parentRow: FloatArray,
         parentOps: IntArray,
         syms: IntArray,
@@ -1249,11 +1221,11 @@ class PredictionEngine(
                 }
 
                 // Adjacent transposition (e.g. "калвиату" -> "клавиатура", "привте" -> "привет", even at pos 0-1!)
-                if (j >= 2 && prevParentRow != null && prevSym >= 0 &&
+                if (j >= 2 && prevParentRow != null && prevParentOps != null && prevSym >= 0 &&
                     syms[j - 1] == prevSym && syms[j - 2] == sym
                 ) {
                     val transCost = prevParentRow[j - 2] + TRANSPOSITION_COST
-                    val transOp = min(maxEdits, (if (j - 2 == 0) 0 else parentOps[j - 2]) + 1)
+                    val transOp = prevParentOps[j - 2] + 1
                     if (transCost < bestCost) {
                         bestCost = transCost
                         bestOp = transOp
@@ -1334,6 +1306,7 @@ class PredictionEngine(
                 depth = curDepth,
                 prevSym = sym,
                 prevParentRow = parentRow,
+                prevParentOps = parentOps,
                 parentRow = curRow,
                 parentOps = curOps,
                 syms = syms,
@@ -1500,32 +1473,19 @@ class PredictionEngine(
          */
         fun arrangeYandexSlots(
             rankedTop: List<SuggestionCandidate>,
-            autoCommit: SuggestionCandidate?,
-            literalTyped: SuggestionCandidate?,
-        ): SuggestionEvaluation {
-            if (literalTyped != null && autoCommit != null) {
-                val third = rankedTop.firstOrNull { it.text != autoCommit.text }
-                val slots = if (third != null) {
-                    listOf(literalTyped, autoCommit, third)
-                } else {
-                    listOf(literalTyped, autoCommit)
-                }
-                return SuggestionEvaluation(slots, centerIndex = 1, autoCommitCandidate = autoCommit)
-            }
-            return when (rankedTop.size) {
-                0 -> SuggestionEvaluation.EMPTY
-                1 -> SuggestionEvaluation(listOf(rankedTop[0]), centerIndex = 0, autoCommitCandidate = null)
-                2 -> SuggestionEvaluation(
-                    listOf(rankedTop[1], rankedTop[0]),
-                    centerIndex = 1,
-                    autoCommitCandidate = null,
-                )
-                else -> SuggestionEvaluation(
-                    listOf(rankedTop[1], rankedTop[0], rankedTop[2]),
-                    centerIndex = 1,
-                    autoCommitCandidate = null,
-                )
-            }
+        ): SuggestionEvaluation = when (rankedTop.size) {
+            0 -> SuggestionEvaluation.EMPTY
+            1 -> SuggestionEvaluation(listOf(rankedTop[0]), centerIndex = 0, autoCommitCandidate = null)
+            2 -> SuggestionEvaluation(
+                listOf(rankedTop[1], rankedTop[0]),
+                centerIndex = 1,
+                autoCommitCandidate = null,
+            )
+            else -> SuggestionEvaluation(
+                listOf(rankedTop[1], rankedTop[0], rankedTop[2]),
+                centerIndex = 1,
+                autoCommitCandidate = null,
+            )
         }
 
         fun detectCasingStyle(typed: String): CasingStyle {
@@ -1537,12 +1497,12 @@ class PredictionEngine(
             return CasingStyle.LOWER
         }
 
-        fun applyCasing(word: String, style: CasingStyle, isProperNoun: Boolean): String {
+        fun applyCasing(word: String, style: CasingStyle): String {
             if (word.isEmpty()) return word
             return when (style) {
                 CasingStyle.ALL_CAPS -> word.uppercase(Locale.ROOT)
                 CasingStyle.INITIAL_CAP -> capitalizeFirst(word)
-                CasingStyle.LOWER -> if (isProperNoun) word else word
+                CasingStyle.LOWER -> word
             }
         }
 

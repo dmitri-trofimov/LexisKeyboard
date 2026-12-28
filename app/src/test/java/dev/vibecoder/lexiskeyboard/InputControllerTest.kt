@@ -472,4 +472,10 @@ class InputControllerTest {
         assertEquals(1, scroller.update(147f, stepPx, hystPx, ::step))
         assertEquals(1, cursor)
     }
+
+    @Test
+    fun computeDeleteLengthDoesNotOverDeletePrecedingCharOnNonEmojiZwj() {
+        // Under UAX #29 GB9, "a\u200D" is already a single cluster before "b"; deleting must keep 'x'
+        assertEquals(3, InputController.computeDeleteLength("xa\u200Db"))
+    }
 }

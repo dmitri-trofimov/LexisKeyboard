@@ -16,8 +16,6 @@ data class RectBox(
 
 data class PlacedKey(
     val id: Int,
-    val rowIndex: Int,
-    val colIndex: Int,
     val spec: KeySpec,
     val drawRect: RectBox,
     val hitRect: RectBox,
@@ -30,12 +28,11 @@ object LayoutEngine {
         totalWidthPx: Float,
         density: Float,
         metrics: KeyboardMetrics = Theme.PHONE_NORMAL_METRICS,
-        topOffsetDp: Float = metrics.topBarHeightDp,
     ): List<PlacedKey> {
         if (rows.isEmpty() || totalWidthPx <= 0f || density <= 0f) return emptyList()
 
         val placed = ArrayList<PlacedKey>(50)
-        val topOffsetPx = topOffsetDp * density
+        val topOffsetPx = metrics.topBarHeightDp * density
         val topPadPx = metrics.paddingTopDp * density
         val bottomPadPx = metrics.paddingBottomDp * density
         val rowGapPx = metrics.rowGapDp * density
@@ -101,8 +98,6 @@ object LayoutEngine {
                     placed.add(
                         PlacedKey(
                             id = nextId++,
-                            rowIndex = rIndex,
-                            colIndex = cIndex,
                             spec = keys[cIndex],
                             drawRect = RectBox(drawLefts[cIndex], drawTop, drawRights[cIndex], drawBottom),
                             hitRect = RectBox(hitLeft, hitTop, hitRight, hitBottom),
@@ -174,7 +169,6 @@ object LayoutEngine {
         val resolvedTextSizeDp: Float,
         val slotLeftsPx: FloatArray,
         val slotRightsPx: FloatArray,
-        val contentWidthPx: Float,
         val defaultScrollXPx: Float,
         val maxScrollXPx: Float,
     )
@@ -203,7 +197,7 @@ object LayoutEngine {
         val hPad = Theme.TOP_BAR_CAPSULE_HPAD_DP * density
         val divGap = Theme.TOP_BAR_CAPSULE_DIVIDER_GAP_DP * density
 
-        val count = textWidthsAtMaxPx.size.coerceAtMost(textWidthsAtMinPx.size)
+        val count = textWidthsAtMaxPx.size.coerceAtMost(textWidthsAtMinPx.size).coerceAtMost(3)
         val hasSuggestions = !clipboardPanelVisible && wordSuggestionsVisible && count > 0
         val aiPinnedLeft = hasSuggestions &&
             (aiState == AiProofreadUiState.LOADING || aiState == AiProofreadUiState.UNDO_AVAILABLE)
@@ -247,7 +241,6 @@ object LayoutEngine {
                 resolvedTextSizeDp = metrics.textSuggestionDp,
                 slotLeftsPx = EMPTY_FLOATS,
                 slotRightsPx = EMPTY_FLOATS,
-                contentWidthPx = 0f,
                 defaultScrollXPx = 0f,
                 maxScrollXPx = 0f,
             )
@@ -283,7 +276,6 @@ object LayoutEngine {
                 resolvedTextSizeDp = metrics.textSuggestionDp,
                 slotLeftsPx = EMPTY_FLOATS,
                 slotRightsPx = EMPTY_FLOATS,
-                contentWidthPx = 0f,
                 defaultScrollXPx = 0f,
                 maxScrollXPx = 0f,
             )
@@ -380,7 +372,6 @@ object LayoutEngine {
             resolvedTextSizeDp = resolvedTextSizeDp,
             slotLeftsPx = slotLefts,
             slotRightsPx = slotRights,
-            contentWidthPx = contentW,
             defaultScrollXPx = defaultScrollX,
             maxScrollXPx = maxScrollX,
         )

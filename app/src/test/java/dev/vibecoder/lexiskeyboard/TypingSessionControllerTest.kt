@@ -945,4 +945,92 @@ class TypingSessionControllerTest {
         assertTrue(controller.onBackspacePressed(editor3))
         assertEquals("helo wrld", editor3.visibleText)
     }
+
+    @Test
+    fun proofreadCancellationUndoGuardMaxTokensAndSymbolsAutocorrect() {
+        // 1. parseProofreadResponse rejects truncated MAX_TOKENS output
+        val truncatedJson = """{"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"Hello"}]}}]}"""
+        assertNull(GeminiTextAssistant.parseProofreadResponse(truncatedJson, "Hello world"))
+        val okJson = """{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Hello, world!"}]}}]}"""
+        assertEquals("Hello, world!", GeminiTextAssistant.parseProofreadResponse(okJson, "Hello world"))
+
+        // 2. Typing or cancelPendingAi cancels an in-flight proofread so it cannot stay stuck in LOADING
+        val deferredCallbacks = mutableListOf<() -> Unit>()
+        val fakeHttp = OkHttpClient.Builder()
+            .dispatcher(Dispatcher(DirectExecutorService()))
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(okJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val deferredAssistant = GeminiTextAssistant(
+            postToMain = { block -> deferredCallbacks.add(block) },
+            httpClient = fakeHttp,
+        )
+        val controller = TypingSessionController(
+            getEngine = { newEngine() },
+            assistant = deferredAssistant,
+        ).apply { apiKeyProvider = { "test-gemini-key" } }
+
+        val editor = FakeEditor("helo wrld")
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, editor)
+        assertTrue(controller.onTopLeftAiOrSettingsTapped(editor))
+        assertEquals(AiProofreadUiState.LOADING, controller.aiProofreadUiState)
+
+        // Cancelling via cancelPendingAi (e.g. onOpenSettings) resets LOADING and ignores stale response
+        controller.cancelPendingAi(editor)
+        assertEquals(AiProofreadUiState.READY, controller.aiProofreadUiState)
+        deferredCallbacks.forEach { it() }
+        deferredCallbacks.clear()
+        assertEquals("helo wrld", editor.visibleText)
+
+        // Typing a character while LOADING also cancels proofread cleanly
+        assertTrue(controller.onTopLeftAiOrSettingsTapped(editor))
+        assertEquals(AiProofreadUiState.LOADING, controller.aiProofreadUiState)
+        controller.onTextKeyCommitted("!", editor)
+        assertEquals(AiProofreadUiState.READY, controller.aiProofreadUiState)
+        deferredCallbacks.forEach { it() }
+        assertEquals("helo wrld!", editor.visibleText)
+
+        // 3. Tapping Undo (↶) does not resurrect sent/cleared text
+        val syncAssistant = GeminiTextAssistant(postToMain = { it() }, httpClient = fakeHttp)
+        val undoController = TypingSessionController(
+            getEngine = { newEngine() },
+            assistant = syncAssistant,
+        ).apply { apiKeyProvider = { "test-gemini-key" } }
+        val chatEditor = FakeEditor("helo wrld")
+        undoController.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, chatEditor)
+        assertTrue(undoController.onTopLeftAiOrSettingsTapped(chatEditor))
+        assertEquals(AiProofreadUiState.UNDO_AVAILABLE, undoController.aiProofreadUiState)
+        chatEditor.replaceAllText("") // Host app cleared input after Send
+        undoController.onTopLeftAiOrSettingsTapped(chatEditor)
+        assertEquals("", chatEditor.visibleText)
+
+        // 4. External cursor jump finishes dangling composing span; Symbols-page '!' auto-corrects composing typo
+        val symEditor = FakeEditor()
+        undoController.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, symEditor)
+        for (ch in "aitah") undoController.onTextKeyCommitted(ch.toString(), symEditor)
+        undoController.onLanguageOrPageChanged(Language.EN, KeyboardPage.SYMBOLS_1, symEditor, finalizeComposing = false)
+        undoController.onTextKeyCommitted("!", symEditor)
+        assertEquals("aitäh!", symEditor.visibleText)
+
+        undoController.onLanguageOrPageChanged(Language.EN, KeyboardPage.LETTERS, symEditor, finalizeComposing = false)
+        for (ch in "hel") undoController.onTextKeyCommitted(ch.toString(), symEditor)
+        assertEquals("hel", symEditor.composing)
+        undoController.onSelectionUpdated(
+            oldSelStart = 9,
+            oldSelEnd = 9,
+            newSelStart = 0,
+            newSelEnd = 0,
+            candidatesStart = 6,
+            candidatesEnd = 9,
+            editor = symEditor,
+        )
+        assertEquals("", symEditor.composing)
+    }
 }

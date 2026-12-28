@@ -12,7 +12,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import java.net.URLEncoder
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlin.math.sqrt
@@ -58,18 +57,8 @@ internal class LocalVoiceActivityTracker {
     private var recentActiveMask: Int = 0
     var speechConfirmed: Boolean = false
         private set
-    var lastSpeechActivityMs: Long = 0L
-        private set
 
-    fun reset() {
-        noiseFloor = INITIAL_NOISE_FLOOR
-        frameCount = 0
-        recentActiveMask = 0
-        speechConfirmed = false
-        lastSpeechActivityMs = 0L
-    }
-
-    fun onFrame(rms: Float, nowMs: Long): Boolean {
+    fun onFrame(rms: Float): Boolean {
         val clamped = rms.coerceIn(0f, 1f)
         frameCount++
 
@@ -102,9 +91,6 @@ internal class LocalVoiceActivityTracker {
         if (!speechConfirmed && activeInWindow >= ONSET_MIN_ACTIVE_FRAMES) {
             speechConfirmed = true
         }
-        if (isActive && (speechConfirmed || activeInWindow >= RECENT_ACTIVITY_MIN_FRAMES)) {
-            lastSpeechActivityMs = nowMs
-        }
         return isActive
     }
 
@@ -125,7 +111,6 @@ internal class LocalVoiceActivityTracker {
         private const val ONSET_WINDOW_FRAMES = 6
         private const val ONSET_WINDOW_MASK = (1 shl ONSET_WINDOW_FRAMES) - 1
         private const val ONSET_MIN_ACTIVE_FRAMES = 4
-        private const val RECENT_ACTIVITY_MIN_FRAMES = 2
     }
 }
 
@@ -173,6 +158,7 @@ class GeminiLiveTranscriber(
     private var hasUnfinalizedAudio: Boolean = false
     private val earlyAudioChunks = ArrayDeque<String>()
 
+    private var startedAtElapsedMs: Long = 0L
     private var readyAtElapsedMs: Long = 0L
     private var lastActivityElapsedMs: Long = 0L
     private var hadAnySpeechOrTranscript: Boolean = false
@@ -200,8 +186,10 @@ class GeminiLiveTranscriber(
             drainingStop = false
             hasUnfinalizedAudio = false
             earlyAudioChunks.clear()
+            val now = SystemClock.elapsedRealtime()
+            startedAtElapsedMs = now
             readyAtElapsedMs = 0L
-            lastActivityElapsedMs = SystemClock.elapsedRealtime()
+            lastActivityElapsedMs = now
             hadAnySpeechOrTranscript = false
         }
 
@@ -209,14 +197,15 @@ class GeminiLiveTranscriber(
         callbacks.onAmplitudeChanged(0f)
 
         val request = Request.Builder()
-            .url(buildWebSocketUrl(trimmedKey))
+            .url(WS_ENDPOINT)
+            .header("x-goog-api-key", trimmedKey)
             .build()
 
         val ws = httpClient.newWebSocket(
             request,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    val sendSetup = synchronized(lock) { token == sessionToken && activeWebSocket === webSocket }
+                    val sendSetup = synchronized(lock) { token == sessionToken }
                     if (sendSetup) {
                         webSocket.send(buildSetupJson(mode, primaryLanguage))
                     }
@@ -245,7 +234,8 @@ class GeminiLiveTranscriber(
                     if (errorKind != null) {
                         failSession(token, errorKind)
                     } else if (code == 1000) {
-                        completeDrainOrStop(token)
+                        // Post on mainHandler so any queued FinalTranscript runs first in FIFO order
+                        mainHandler.post { completeDrainOrStop(token) }
                     }
                 }
 
@@ -255,7 +245,7 @@ class GeminiLiveTranscriber(
                         drainingStop
                     }
                     if (wasDraining || code == 1000) {
-                        completeDrainOrStop(token)
+                        mainHandler.post { completeDrainOrStop(token) }
                     } else {
                         failSession(token, classifyError(httpCode = null, wsCode = code, message = reason))
                     }
@@ -302,7 +292,7 @@ class GeminiLiveTranscriber(
     fun stop(flush: Boolean) {
         var wsToDrain: WebSocket? = null
         var tokenToDrain = 0L
-        var immediateFinish = false
+        var immediateEndToken = -1L
 
         synchronized(lock) {
             if (activeWebSocket == null && activeAudioRecord == null && !drainingStop) {
@@ -328,21 +318,28 @@ class GeminiLiveTranscriber(
                 wsToDrain = ws
                 tokenToDrain = sessionToken
             } else {
-                sessionToken++
+                immediateEndToken = ++sessionToken
                 teardownLocked()
-                immediateFinish = true
             }
         }
 
-        mainHandler.post { callbacks.onAmplitudeChanged(0f) }
-
-        if (immediateFinish) {
-            mainHandler.post { callbacks.onSessionFinished() }
+        if (immediateEndToken >= 0L) {
+            mainHandler.post {
+                if (isTokenCurrent(immediateEndToken)) {
+                    callbacks.onAmplitudeChanged(0f)
+                    callbacks.onSessionFinished()
+                }
+            }
             return
         }
 
         val ws = wsToDrain ?: return
-        mainHandler.post { callbacks.onPhaseChanged(VoicePhase.FINISHING) }
+        mainHandler.post {
+            if (isTokenCurrent(tokenToDrain)) {
+                callbacks.onAmplitudeChanged(0f)
+                callbacks.onPhaseChanged(VoicePhase.FINISHING)
+            }
+        }
         val sent = runCatching { ws.send(buildAudioStreamEndJson()) }.getOrDefault(false)
         if (!sent) {
             completeDrainOrStop(tokenToDrain)
@@ -372,20 +369,22 @@ class GeminiLiveTranscriber(
         for (event in events) {
             when (event) {
                 ServerEvent.SetupComplete -> {
-                    val buffered = mutableListOf<String>()
-                    val stillActive = synchronized(lock) {
-                        if (token != sessionToken) return
-                        setupComplete = true
-                        val now = SystemClock.elapsedRealtime()
-                        readyAtElapsedMs = now
-                        lastActivityElapsedMs = now
-                        while (earlyAudioChunks.isNotEmpty()) {
-                            buffered.add(earlyAudioChunks.removeFirst())
-                        }
-                        !drainingStop
-                    }
-                    for (frameJson in buffered) {
-                        ws.send(frameJson)
+                    // Drain early chunks strictly before exposing setupComplete=true so live chunks cannot overtake them
+                    var stillActive = false
+                    while (true) {
+                        val nextFrame = synchronized(lock) {
+                            if (token != sessionToken) return
+                            val frame = earlyAudioChunks.removeFirstOrNull()
+                            if (frame == null) {
+                                setupComplete = true
+                                val now = SystemClock.elapsedRealtime()
+                                readyAtElapsedMs = now
+                                lastActivityElapsedMs = now
+                                stillActive = !drainingStop
+                            }
+                            frame
+                        } ?: break
+                        if (!ws.send(nextFrame)) break
                     }
                     if (stillActive) {
                         mainHandler.post {
@@ -435,7 +434,7 @@ class GeminiLiveTranscriber(
                         drainingStop
                     }
                     if (finishDrainNow) {
-                        completeDrainOrStop(token)
+                        mainHandler.post { completeDrainOrStop(token) }
                     }
                 }
 
@@ -505,6 +504,7 @@ class GeminiLiveTranscriber(
         }
 
         try {
+            if (!isCapturing(token)) return
             audioRecord.startRecording()
             val pcmBuffer = ByteArray(CHUNK_BYTES)
             val vad = LocalVoiceActivityTracker()
@@ -535,7 +535,7 @@ class GeminiLiveTranscriber(
 
                     val nowElapsed = SystemClock.elapsedRealtime()
                     val rms = computeNormalizedMicRms(pcmBuffer, read)
-                    val frameActive = vad.onFrame(rms, nowElapsed)
+                    val frameActive = vad.onFrame(rms)
 
                     mainHandler.post {
                         if (isCapturing(token)) {
@@ -583,12 +583,15 @@ class GeminiLiveTranscriber(
         } finally {
             synchronized(lock) {
                 if (activeAudioRecord === audioRecord) {
-                    releaseAudioRecordLocked()
-                } else {
-                    runCatching { audioRecord.stop() }
-                    runCatching { audioRecord.release() }
+                    activeAudioRecord = null
                 }
             }
+            runCatching {
+                if (audioRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    audioRecord.stop()
+                }
+            }
+            runCatching { audioRecord.release() }
         }
     }
 
@@ -661,12 +664,14 @@ class GeminiLiveTranscriber(
     private fun scheduleWatchdog(token: Long) {
         val task = object : Runnable {
             override fun run() {
+                var setupTimedOut = false
                 val shouldAutoStop = synchronized(lock) {
                     if (token != sessionToken || !capturingMic || drainingStop) {
                         return
                     }
                     val now = SystemClock.elapsedRealtime()
                     if (!setupComplete) {
+                        setupTimedOut = (now - startedAtElapsedMs) >= SETUP_TIMEOUT_MS
                         false
                     } else {
                         val sinceReady = now - readyAtElapsedMs
@@ -679,7 +684,9 @@ class GeminiLiveTranscriber(
                         sinceReady >= MAX_SESSION_DURATION_MS || sinceActivity >= silenceLimit
                     }
                 }
-                if (shouldAutoStop) {
+                if (setupTimedOut) {
+                    failSession(token, VoiceErrorKind.NETWORK)
+                } else if (shouldAutoStop) {
                     stop(flush = true)
                 } else {
                     mainHandler.postDelayed(this, WATCHDOG_INTERVAL_MS)
@@ -694,14 +701,14 @@ class GeminiLiveTranscriber(
     }
 
     private fun completeDrainOrStop(token: Long) {
-        val shouldNotify = synchronized(lock) {
+        val endToken = synchronized(lock) {
             if (token != sessionToken) return
-            sessionToken++
+            val next = ++sessionToken
             teardownLocked()
-            true
+            next
         }
-        if (shouldNotify) {
-            mainHandler.post {
+        mainHandler.post {
+            if (isTokenCurrent(endToken)) {
                 callbacks.onAmplitudeChanged(0f)
                 callbacks.onSessionFinished()
             }
@@ -709,14 +716,14 @@ class GeminiLiveTranscriber(
     }
 
     private fun failSession(token: Long, kind: VoiceErrorKind) {
-        val shouldNotify = synchronized(lock) {
+        val endToken = synchronized(lock) {
             if (token != sessionToken) return
-            sessionToken++
+            val next = ++sessionToken
             teardownLocked()
-            true
+            next
         }
-        if (shouldNotify) {
-            mainHandler.post {
+        mainHandler.post {
+            if (isTokenCurrent(endToken)) {
                 callbacks.onAmplitudeChanged(0f)
                 callbacks.onPhaseChanged(VoicePhase.ERROR, kind)
             }
@@ -754,17 +761,13 @@ class GeminiLiveTranscriber(
     private fun stopMicLocked() {
         captureThread?.interrupt()
         captureThread = null
-        releaseAudioRecordLocked()
-    }
-
-    private fun releaseAudioRecordLocked() {
+        // Only stop() here to unblock read(); capture thread's finally owns release() safely
         activeAudioRecord?.let { rec ->
             runCatching {
                 if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                     rec.stop()
                 }
             }
-            runCatching { rec.release() }
         }
         activeAudioRecord = null
     }
@@ -780,6 +783,7 @@ class GeminiLiveTranscriber(
         // Buffer up to 2.0 s (50 x 40 ms) while WS + setupComplete completes
         internal const val MAX_BUFFERED_CHUNKS = 50
 
+        private const val SETUP_TIMEOUT_MS = 10_000L
         private const val DRAIN_TIMEOUT_MS = 650L
         private const val WATCHDOG_INTERVAL_MS = 500L
         private const val INITIAL_SILENCE_TIMEOUT_MS = 10_000L
@@ -789,16 +793,12 @@ class GeminiLiveTranscriber(
         private const val SILENCE_CHECK_EVERY_CHUNKS = 4
 
         private val sharedHttpClient: OkHttpClient by lazy {
-            OkHttpClient.Builder()
+            GeminiTextAssistant.sharedHttpClient.newBuilder()
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(0, TimeUnit.MILLISECONDS)
+                .callTimeout(0, TimeUnit.MILLISECONDS)
                 .pingInterval(20, TimeUnit.SECONDS)
                 .build()
-        }
-
-        internal fun buildWebSocketUrl(apiKey: String): String {
-            val encodedKey = URLEncoder.encode(apiKey.trim(), "UTF-8")
-            return "$WS_ENDPOINT?key=$encodedKey"
         }
 
         internal fun buildSetupJson(

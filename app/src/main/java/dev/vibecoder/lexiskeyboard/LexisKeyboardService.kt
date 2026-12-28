@@ -40,9 +40,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         },
     )
     private val geminiTextAssistant = GeminiTextAssistant()
-    @Volatile
     private var predictionEngine: PredictionEngine? = null
-    @Volatile
     private var serviceDestroyed: Boolean = false
     private var userUnlocked: Boolean = true
     private var preferenceListenerRegistered: Boolean = false
@@ -64,6 +62,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     private var inlineBarView: InlineAutofillBarView? = null
     private var pendingInflatedChips: List<InflatedInlineChip>? = null
     private var pendingEnterAfterVoiceStop: Boolean = false
+    private var pendingStartVoiceAfterPermission: Boolean = false
     private var lastSelectionStart: Int = -1
     private var lastSelectionEnd: Int = -1
 
@@ -146,8 +145,8 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                 if (!ic.getSelectedText(0).isNullOrEmpty()) {
                     ic.commitText("", 1)
                 }
-                val bLen = ic.getTextBeforeCursor(GeminiTextAssistant.MAX_PROOFREAD_CHARS, 0)?.length ?: 0
-                val aLen = ic.getTextAfterCursor(GeminiTextAssistant.MAX_PROOFREAD_CHARS, 0)?.length ?: 0
+                val bLen = ic.getTextBeforeCursor(MAX_REPLACE_ALL_CHARS, 0)?.length ?: 0
+                val aLen = ic.getTextAfterCursor(MAX_REPLACE_ALL_CHARS, 0)?.length ?: 0
                 if (bLen > 0 || aLen > 0) {
                     ic.deleteSurroundingText(bLen, aLen)
                 }
@@ -249,7 +248,9 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when (key) {
             KeyboardSettings.KEY_AUTO_CAPITALIZATION -> {
-                state.setAutoCapitalizationEnabled(KeyboardSettings.isAutoCapitalizationEnabled(this))
+                val enabled = KeyboardSettings.isAutoCapitalizationEnabled(this)
+                state.setAutoCapitalizationEnabled(enabled)
+                typingController.autoCapitalizationEnabled = enabled
                 syncAutoCapsFromConnection(forceRefresh = true)
             }
             KeyboardSettings.KEY_VOICE_INPUT_ENABLED -> {
@@ -369,6 +370,8 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         MicPermissionActivity.onPermissionGranted = {
             if (isInputViewShown && state.isVoiceInputAvailable) {
                 onStartVoiceInput()
+            } else if (state.isVoiceInputAvailable) {
+                pendingStartVoiceAfterPermission = true
             }
         }
     }
@@ -453,7 +456,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         if (!userUnlocked && KeyboardSettings.isUserUnlocked(this)) {
             onUserUnlockedIfNeeded()
         }
-        if (!restarting && state.voiceUiState.visible) {
+        if (state.voiceUiState.visible) {
             abortVoiceSession()
         }
         val inType = editorInfo?.inputType ?: 0
@@ -483,6 +486,12 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         syncFromSystemClipboard(isChangeEvent = false)
         syncAutoCapsFromConnection(forceRefresh = false)
         keyboardView?.resetTouchState()
+        if (pendingStartVoiceAfterPermission) {
+            pendingStartVoiceAfterPermission = false
+            if (state.isVoiceInputAvailable) {
+                onStartVoiceInput()
+            }
+        }
         syncTypingAndTopBarUi()
         keyboardView?.refreshLayout()
         scheduleQuickPasteExpiryIfNeeded()
@@ -611,7 +620,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             } else {
                 pendingInflatedChips = chips.takeIf { it.isNotEmpty() }
             }
-            keyboardView?.onClipboardStateChanged()
+            keyboardView?.onTypingUiChanged()
         }
 
         for (index in 0 until count) {
@@ -693,7 +702,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             abortVoiceSession()
         }
         typingController.finalizeActiveComposingIfAny(typingEditorAccessor)
-        geminiTextAssistant.cancelAll()
+        typingController.cancelPendingAi(typingEditorAccessor)
         state.hideClipboardPanel()
         keyboardView?.resetTouchState()
         syncTypingAndTopBarUi()
@@ -891,52 +900,30 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                 syncTypingAndTopBarUi()
                 keyboardView?.refreshLayout()
             }
-            KeyAction.SwitchToSymbols1 -> {
-                state.onSwitchPage(KeyboardPage.SYMBOLS_1)
-                typingController.onLanguageOrPageChanged(
-                    language = state.language,
-                    page = state.page,
-                    editor = typingEditorAccessor,
-                    finalizeComposing = false,
-                )
-                syncTypingAndTopBarUi()
-                keyboardView?.refreshLayout()
-            }
-            KeyAction.SwitchToSymbols2 -> {
-                state.onSwitchPage(KeyboardPage.SYMBOLS_2)
-                typingController.onLanguageOrPageChanged(
-                    language = state.language,
-                    page = state.page,
-                    editor = typingEditorAccessor,
-                    finalizeComposing = false,
-                )
-                syncTypingAndTopBarUi()
-                keyboardView?.refreshLayout()
-            }
-            KeyAction.SwitchToLetters -> {
-                state.onSwitchPage(KeyboardPage.LETTERS)
-                typingController.onLanguageOrPageChanged(
-                    language = state.language,
-                    page = state.page,
-                    editor = typingEditorAccessor,
-                    finalizeComposing = false,
-                )
-                syncAutoCapsFromConnection(forceRefresh = false)
-                syncTypingAndTopBarUi()
-                keyboardView?.refreshLayout()
-            }
-            KeyAction.SwitchToNumpad -> {
-                state.onSwitchPage(KeyboardPage.NUMPAD)
-                typingController.onLanguageOrPageChanged(
-                    language = state.language,
-                    page = state.page,
-                    editor = typingEditorAccessor,
-                    finalizeComposing = true,
-                )
-                syncTypingAndTopBarUi()
-                keyboardView?.refreshLayout()
-            }
+            KeyAction.SwitchToSymbols1 -> switchPage(KeyboardPage.SYMBOLS_1, finalizeComposing = false, syncCaps = false)
+            KeyAction.SwitchToSymbols2 -> switchPage(KeyboardPage.SYMBOLS_2, finalizeComposing = false, syncCaps = false)
+            KeyAction.SwitchToLetters -> switchPage(KeyboardPage.LETTERS, finalizeComposing = false, syncCaps = true)
+            KeyAction.SwitchToNumpad -> switchPage(KeyboardPage.NUMPAD, finalizeComposing = true, syncCaps = false)
         }
+    }
+
+    private fun switchPage(
+        page: KeyboardPage,
+        finalizeComposing: Boolean,
+        syncCaps: Boolean,
+    ) {
+        state.onSwitchPage(page)
+        typingController.onLanguageOrPageChanged(
+            language = state.language,
+            page = state.page,
+            editor = typingEditorAccessor,
+            finalizeComposing = finalizeComposing,
+        )
+        if (syncCaps) {
+            syncAutoCapsFromConnection(forceRefresh = false)
+        }
+        syncTypingAndTopBarUi()
+        keyboardView?.refreshLayout()
     }
 
     override fun onCommitText(text: String) {
@@ -984,11 +971,14 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     private fun commitDirectTextAndUpdateAutoCaps(text: String) {
-        inputController.commitText(currentInputConnection, text)
+        currentInputConnection?.commitText(text, 1)
         updateAutoCapsAfterCommittedSuffix(text)
     }
 
-    private fun evaluateAutoCapsForUpcomingCommit(committedSuffix: String): Boolean {
+    private fun shouldCapitalizeAfterCommit(
+        committedSuffix: String,
+        allowCursorCapsFallback: Boolean,
+    ): Boolean {
         val effectiveModes = AutoCapitalizer.effectiveCapsMode(state.inputType)
         if (!state.autoCapitalizationEnabled || effectiveModes == 0 || state.page == KeyboardPage.NUMPAD) {
             return false
@@ -997,43 +987,27 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         if (committedSuffix.endsWith("\n")) return true
         if (!AutoCapitalizer.mayTriggerBoundaryAfterCommit(committedSuffix)) return false
         val ic = currentInputConnection ?: return false
-        val beforeNow = ic.getTextBeforeCursor(AutoCapitalizer.MAX_LOOKBACK_CHARS, 0) ?: return false
-        return evaluatePrefix(
-            text = beforeNow,
-            truncated = beforeNow.length >= AutoCapitalizer.MAX_LOOKBACK_CHARS,
-            effectiveModes = effectiveModes,
-        )
+        val beforeNow = ic.getTextBeforeCursor(AutoCapitalizer.MAX_LOOKBACK_CHARS, 0)
+        return if (beforeNow != null) {
+            evaluatePrefix(
+                text = beforeNow,
+                truncated = beforeNow.length >= AutoCapitalizer.MAX_LOOKBACK_CHARS,
+                effectiveModes = effectiveModes,
+            )
+        } else if (allowCursorCapsFallback) {
+            ic.getCursorCapsMode(effectiveModes) != 0
+        } else {
+            false
+        }
     }
 
-    private fun updateAutoCapsAfterCommittedSuffix(text: String) {
-        val ic = currentInputConnection
-        val effectiveModes = AutoCapitalizer.effectiveCapsMode(state.inputType)
-        val shouldCheckBoundary = state.autoCapitalizationEnabled &&
-            effectiveModes != 0 &&
-            state.page != KeyboardPage.NUMPAD &&
-            AutoCapitalizer.mayTriggerBoundaryAfterCommit(text)
+    private fun evaluateAutoCapsForUpcomingCommit(committedSuffix: String): Boolean =
+        shouldCapitalizeAfterCommit(committedSuffix, allowCursorCapsFallback = false)
 
+    private fun updateAutoCapsAfterCommittedSuffix(text: String) {
         val prevShift = state.shiftState
         state.onCharacterCommitted()
-
-        val shouldCap = when {
-            !state.autoCapitalizationEnabled || effectiveModes == 0 || state.page == KeyboardPage.NUMPAD -> false
-            (effectiveModes and AutoCapitalizer.TYPE_TEXT_FLAG_CAP_CHARACTERS) != 0 -> true
-            text.endsWith("\n") -> true
-            shouldCheckBoundary -> {
-                val beforeNow = ic?.getTextBeforeCursor(AutoCapitalizer.MAX_LOOKBACK_CHARS, 0)
-                if (beforeNow != null) {
-                    evaluatePrefix(
-                        text = beforeNow,
-                        truncated = beforeNow.length >= AutoCapitalizer.MAX_LOOKBACK_CHARS,
-                        effectiveModes = effectiveModes,
-                    )
-                } else {
-                    ic?.getCursorCapsMode(effectiveModes)?.let { it != 0 } ?: false
-                }
-            }
-            else -> false
-        }
+        val shouldCap = shouldCapitalizeAfterCommit(text, allowCursorCapsFallback = true)
         state.applyAutoCaps(shouldCap)
         if (state.shiftState != prevShift) {
             keyboardView?.refreshLayout()
@@ -1139,16 +1113,12 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         typingController.refreshProofreadAvailability(typingEditorAccessor)
         syncTypingAndTopBarUi()
         if (committedNewline) {
-            val prevShift = state.shiftState
             state.onTextModified()
             val effectiveModes = AutoCapitalizer.effectiveCapsMode(state.inputType)
             val shouldCap = state.autoCapitalizationEnabled &&
                 effectiveModes != 0 &&
                 state.page != KeyboardPage.NUMPAD
-            state.applyAutoCaps(shouldCap)
-            if (state.shiftState != prevShift) {
-                keyboardView?.refreshLayout()
-            }
+            applyAutoCapsState(shouldCap, forceRefresh = true)
         }
     }
 
@@ -1286,23 +1256,19 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         typingController.suggestionsEnabled = KeyboardSettings.isSuggestionsEnabled(this)
         typingController.autoCorrectEnabled = KeyboardSettings.isAutoCorrectEnabled(this)
         typingController.restoreRussianYoEnabled = KeyboardSettings.isRestoreRussianYoEnabled(this)
+        typingController.autoCapitalizationEnabled = KeyboardSettings.isAutoCapitalizationEnabled(this)
         typingController.doubleSpacePeriodEnabled = KeyboardSettings.isDoubleSpacePeriodEnabled(this)
         typingController.cloudSuggestionsEnabled = KeyboardSettings.isCloudSuggestionsEnabled(this)
         typingController.aiProofreadEnabled = KeyboardSettings.isAiProofreadEnabled(this)
     }
 
     private fun syncTypingAndTopBarUi() {
-        val prevHasLeftAi = state.aiProofreadUiState != AiProofreadUiState.HIDDEN
         state.updateTypingUi(
             evaluation = typingController.currentEvaluation,
             hasComposing = typingController.hasActiveComposing,
             proofreadState = typingController.aiProofreadUiState,
         )
-        val nextHasLeftAi = state.aiProofreadUiState != AiProofreadUiState.HIDDEN
         syncInlineStripState()
-        if (prevHasLeftAi != nextHasLeftAi && inlineBarView?.visibility == View.VISIBLE) {
-            imeRootView?.requestLayout()
-        }
         keyboardView?.onTypingUiChanged()
     }
 
@@ -1312,7 +1278,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             inlineBarView?.clearSuggestions()
         }
-        keyboardView?.onClipboardStateChanged()
+        keyboardView?.onTypingUiChanged()
     }
 
     private fun syncInlineStripState() {
@@ -1323,7 +1289,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     private fun syncTopBarUi() {
         syncInlineStripState()
-        keyboardView?.onClipboardStateChanged()
+        keyboardView?.onTypingUiChanged()
     }
 
     private fun hasTextMimeType(desc: ClipDescription): Boolean =
@@ -1354,24 +1320,19 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
+    private fun applyAutoCapsState(shouldCap: Boolean, forceRefresh: Boolean) {
+        val prevShift = state.shiftState
+        state.applyAutoCaps(shouldCap)
+        if (forceRefresh && state.shiftState != prevShift) {
+            keyboardView?.refreshLayout()
+        }
+    }
+
     private fun syncAutoCapsFromConnection(forceRefresh: Boolean) {
         val effectiveModes = AutoCapitalizer.effectiveCapsMode(state.inputType)
-        if (!state.autoCapitalizationEnabled || effectiveModes == 0 || state.page == KeyboardPage.NUMPAD) {
-            val prevShift = state.shiftState
-            state.applyAutoCaps(false)
-            if (forceRefresh && state.shiftState != prevShift) {
-                keyboardView?.refreshLayout()
-            }
-            return
-        }
-
         val ic = currentInputConnection
-        if (ic == null) {
-            val prevShift = state.shiftState
-            state.applyAutoCaps(false)
-            if (forceRefresh && state.shiftState != prevShift) {
-                keyboardView?.refreshLayout()
-            }
+        if (!state.autoCapitalizationEnabled || effectiveModes == 0 || state.page == KeyboardPage.NUMPAD || ic == null) {
+            applyAutoCapsState(false, forceRefresh)
             return
         }
 
@@ -1383,11 +1344,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                 forceRefresh = forceRefresh,
             )
         } else {
-            val prevShift = state.shiftState
-            state.applyAutoCaps(ic.getCursorCapsMode(effectiveModes) != 0)
-            if (forceRefresh && state.shiftState != prevShift) {
-                keyboardView?.refreshLayout()
-            }
+            applyAutoCapsState(ic.getCursorCapsMode(effectiveModes) != 0, forceRefresh)
         }
     }
 
@@ -1405,11 +1362,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         } else {
             evaluatePrefix(prefix, truncated, effectiveModes)
         }
-        val prevShift = state.shiftState
-        state.applyAutoCaps(shouldCap)
-        if (forceRefresh && state.shiftState != prevShift) {
-            keyboardView?.refreshLayout()
-        }
+        applyAutoCapsState(shouldCap, forceRefresh)
     }
 
     private fun evaluatePrefix(
@@ -1445,5 +1398,6 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     companion object {
         private const val EXTRA_IS_SENSITIVE_KEY = "android.content.extra.IS_SENSITIVE"
+        private const val MAX_REPLACE_ALL_CHARS = GeminiTextAssistant.MAX_PROOFREAD_CHARS * 4
     }
 }

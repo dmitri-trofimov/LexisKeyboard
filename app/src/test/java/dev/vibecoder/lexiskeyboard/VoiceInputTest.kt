@@ -270,19 +270,34 @@ class VoiceInputTest {
 
         val vad = LocalVoiceActivityTracker()
         // Warmup quiet background + single isolated click must NOT confirm speech
-        vad.onFrame(0.015f, nowMs = 40L)
-        vad.onFrame(0.016f, nowMs = 80L)
-        vad.onFrame(0.45f, nowMs = 120L) // isolated tap/click
-        vad.onFrame(0.015f, nowMs = 160L)
-        vad.onFrame(0.015f, nowMs = 200L)
+        vad.onFrame(0.015f)
+        vad.onFrame(0.016f)
+        vad.onFrame(0.45f) // isolated tap/click
+        vad.onFrame(0.015f)
+        vad.onFrame(0.015f)
         assertFalse(vad.speechConfirmed)
 
         // 4 sustained speech frames (~160 ms) confirm speech deterministically
-        vad.onFrame(0.25f, nowMs = 240L)
-        vad.onFrame(0.28f, nowMs = 280L)
-        vad.onFrame(0.22f, nowMs = 320L)
-        vad.onFrame(0.30f, nowMs = 360L)
+        vad.onFrame(0.25f)
+        vad.onFrame(0.28f)
+        vad.onFrame(0.22f)
+        vad.onFrame(0.30f)
         assertTrue(vad.speechConfirmed)
-        assertEquals(360L, vad.lastSpeechActivityMs)
+    }
+
+    @Test
+    fun delayedCommitSelectionEchoDoesNotCorruptNextUtteranceSpacing() {
+        val controller = VoiceInputController()
+        val editor = FakeEditorSink()
+
+        controller.onFinalTranscript(editor, "First line\n")
+        // Utterance 2 begins composing before Android delivers Utterance 1's (-1, -1) selection echo
+        controller.onInterimTranscript(editor, "Second")
+        assertEquals("Second", editor.composingText)
+
+        controller.onExternalCursorResetIfNoComposing(candidatesStart = -1, candidatesEnd = -1)
+        controller.onInterimTranscript(editor, "Second line")
+        assertEquals("Second line", editor.composingText)
+        assertEquals("First line\nSecond line", editor.fullVisibleText)
     }
 }

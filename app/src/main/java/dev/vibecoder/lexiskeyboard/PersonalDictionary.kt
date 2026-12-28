@@ -16,15 +16,13 @@ import org.json.JSONObject
  * local Estonian addresses.
  */
 class PersonalDictionary(
-    backingPrefs: SharedPreferences? = null,
+    private var backingPrefs: SharedPreferences? = null,
 ) {
-    @Volatile
-    private var backingPrefs: SharedPreferences? = backingPrefs
     data class LearnedWord(
         val display: String,
         val normalizedKey: String,
         val langCode: Int,
-        var count: Int,
+        val count: Int,
     )
 
     private val wordsByLang = Array(3) { LinkedHashMap<String, LearnedWord>() }
@@ -213,6 +211,8 @@ class PersonalDictionary(
                     }
                 }
             }
+        }
+        runCatching {
             val rawStage = prefs.getString(KEY_STAGING_WORDS_JSON, null)
             if (!rawStage.isNullOrBlank()) {
                 val arr = JSONArray(rawStage)
@@ -225,6 +225,8 @@ class PersonalDictionary(
                     }
                 }
             }
+        }
+        runCatching {
             val rawBg = prefs.getString(KEY_PERSONAL_BIGRAMS_JSON, null)
             if (!rawBg.isNullOrBlank()) {
                 val arr = JSONArray(rawBg)
@@ -307,11 +309,16 @@ class PersonalDictionary(
                             .put("l", lang),
                     )
                 }
-                if (snap.generation == clearGeneration) {
-                    prefs.edit {
-                        putString(KEY_LEARNED_WORDS_JSON, wArr.toString())
-                        putString(KEY_STAGING_WORDS_JSON, sArr.toString())
-                        putString(KEY_PERSONAL_BIGRAMS_JSON, bArr.toString())
+                val wJson = wArr.toString()
+                val sJson = sArr.toString()
+                val bJson = bArr.toString()
+                synchronized(this) {
+                    if (snap.generation == clearGeneration) {
+                        prefs.edit {
+                            putString(KEY_LEARNED_WORDS_JSON, wJson)
+                            putString(KEY_STAGING_WORDS_JSON, sJson)
+                            putString(KEY_PERSONAL_BIGRAMS_JSON, bJson)
+                        }
                     }
                 }
             }
@@ -339,6 +346,28 @@ class PersonalDictionary(
                 null
             }
             return PersonalDictionary(prefs)
+        }
+
+        fun countLearnedWords(context: Context): Int {
+            if (!KeyboardSettings.isUserUnlocked(context)) return 0
+            val prefs = runCatching {
+                context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            }.getOrNull() ?: return 0
+            val raw = prefs.getString(KEY_LEARNED_WORDS_JSON, null)
+            if (raw.isNullOrBlank()) return 0
+            return runCatching { JSONArray(raw).length() }.getOrDefault(0)
+        }
+
+        fun clearPersisted(context: Context) {
+            if (!KeyboardSettings.isUserUnlocked(context)) return
+            val prefs = runCatching {
+                context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            }.getOrNull() ?: return
+            prefs.edit {
+                remove(KEY_LEARNED_WORDS_JSON)
+                remove(KEY_STAGING_WORDS_JSON)
+                remove(KEY_PERSONAL_BIGRAMS_JSON)
+            }
         }
 
         fun normalize(word: String, langCode: Int): String {

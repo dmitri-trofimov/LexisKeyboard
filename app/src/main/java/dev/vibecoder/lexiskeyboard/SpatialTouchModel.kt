@@ -12,19 +12,17 @@ import kotlin.math.min
  * touch `(x, y)` to neighboring key centers.
  */
 class SpatialTouchModel(
-    val language: Language,
+    language: Language,
 ) {
     data class KeyCenter(
         val baseChar: Char,
         val centerX: Float,
         val centerY: Float,
-        val width: Float,
         val height: Float,
     )
 
     data class TapSample(
         val typedChar: Char,
-        val wasUpperCase: Boolean,
         /** Normalized touch X in `[0, REF_WIDTH]`, or `-1f` if synthesized without touch coords. */
         val normX: Float,
         /** Normalized touch Y in `[0, REF_HEIGHT]`, or `-1f` if synthesized without touch coords. */
@@ -48,7 +46,6 @@ class SpatialTouchModel(
                         baseChar = ch,
                         centerX = pk.drawRect.centerX,
                         centerY = pk.drawRect.centerY,
-                        width = pk.drawRect.width,
                         height = pk.drawRect.height,
                     ),
                 )
@@ -72,7 +69,6 @@ class SpatialTouchModel(
         if (typedText.length != 1) return null
         val rawCh = typedText[0]
         if (!rawCh.isLetter() && rawCh != '\'') return null
-        val isUpper = rawCh.isUpperCase()
         if (touchXPx >= 0f && touchYPx >= 0f && viewWidthPx > 0f && density > 0f) {
             val scaleX = REF_WIDTH / viewWidthPx
             val normX = touchXPx * scaleX
@@ -82,9 +78,9 @@ class SpatialTouchModel(
             } else {
                 touchYPx / density
             }
-            return TapSample(rawCh, isUpper, normX, normY)
+            return TapSample(rawCh, normX, normY)
         }
-        return TapSample(rawCh, isUpper, -1f, -1f)
+        return TapSample(rawCh, -1f, -1f)
     }
 
     /**
@@ -139,7 +135,9 @@ class SpatialTouchModel(
     fun tapCenterDistance(tap: TapSample): Float {
         if (tap.normX < 0f || tap.normY < 0f) return -1f
         val base = tap.typedChar.lowercaseChar()
-        val kc = byChar[base] ?: byChar[if (base == 'ё') 'е' else base] ?: return -1f
+        val kc = byChar[base]
+            ?: (if (base == 'ё') byChar['е'] else byChar[BinaryLexicon.foldChar(base, BinaryLexicon.LANG_ET)])
+            ?: return -1f
         val dx = (tap.normX - kc.centerX) / avgKeyWidth
         val dy = (tap.normY - kc.centerY) / (kc.height * 0.92f)
         return hypot(dx, dy)

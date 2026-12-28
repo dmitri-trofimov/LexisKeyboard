@@ -22,11 +22,13 @@ class VoiceInputController(
     )
 
     private var utteranceContext: BeforeContext? = null
+    private var pendingFinalCommitEcho: Boolean = false
     var hasActiveComposing: Boolean = false
         private set
 
     fun reset() {
         utteranceContext = null
+        pendingFinalCommitEcho = false
         hasActiveComposing = false
     }
 
@@ -56,6 +58,7 @@ class VoiceInputController(
             if (hasActiveComposing) {
                 sink.finishComposingText()
                 reset()
+                pendingFinalCommitEcho = true
                 onTextCommitted()
             }
             return
@@ -64,6 +67,7 @@ class VoiceInputController(
         val formatted = formatInsertion(ctx, cleaned)
         sink.commitText(formatted)
         reset()
+        pendingFinalCommitEcho = true
         onTextCommitted()
     }
 
@@ -74,11 +78,20 @@ class VoiceInputController(
         }
         sink?.finishComposingText()
         reset()
+        pendingFinalCommitEcho = true
         onTextCommitted()
     }
 
     fun onExternalCursorResetIfNoComposing(candidatesStart: Int, candidatesEnd: Int) {
-        if (hasActiveComposing && candidatesStart < 0 && candidatesEnd < 0) {
+        if (candidatesStart >= 0 || candidatesEnd >= 0) {
+            pendingFinalCommitEcho = false
+            return
+        }
+        if (pendingFinalCommitEcho) {
+            pendingFinalCommitEcho = false
+            return
+        }
+        if (hasActiveComposing) {
             reset()
         }
     }
@@ -105,17 +118,8 @@ class VoiceInputController(
             '.', ',', '!', '?', ':', ';', '…', ')', ']', '}', '»', '”',
         )
 
-        fun cleanTranscript(raw: String): String {
-            var start = 0
-            var end = raw.length
-            while (start < end && (raw[start] == ' ' || raw[start] == '\t' || raw[start] == '\r')) {
-                start++
-            }
-            while (end > start && (raw[end - 1] == ' ' || raw[end - 1] == '\t' || raw[end - 1] == '\r')) {
-                end--
-            }
-            return if (start == 0 && end == raw.length) raw else raw.substring(start, end)
-        }
+        fun cleanTranscript(raw: String): String =
+            raw.trim { it == ' ' || it == '\t' || it == '\r' }
 
         fun shouldPrependSpace(beforeCursor: CharSequence?, incoming: String): Boolean {
             if (beforeCursor.isNullOrEmpty() || incoming.isEmpty()) return false

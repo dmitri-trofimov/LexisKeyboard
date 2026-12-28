@@ -65,33 +65,24 @@ class InlineAutofillController {
         const val MAX_SUGGESTION_COUNT: Int = 8
 
         // Standard Android UiVersions v1 wire Bundle keys (AOSP androidx.autofill.inline.v1)
-        const val KEY_INLINE_UI_VERSIONS: String = "androidx.autofill.inline.ui.version:key"
         const val INLINE_UI_VERSION_1: String = "androidx.autofill.inline.ui.version:v1"
-        const val KEY_STYLE_V1: String = "style_v1"
-        const val KEY_VIEW_STYLE: String = "view_style"
-        const val KEY_TEXT_VIEW_STYLE: String = "text_view_style"
-        const val KEY_IMAGE_VIEW_STYLE: String = "image_view_style"
-
-        const val KEY_CHIP_STYLE: String = "chip_style"
-        const val KEY_TITLE_STYLE: String = "title_style"
-        const val KEY_SUBTITLE_STYLE: String = "subtitle_style"
-        const val KEY_START_ICON_STYLE: String = "start_icon_style"
-        const val KEY_END_ICON_STYLE: String = "end_icon_style"
-        const val KEY_SINGLE_ICON_CHIP_STYLE: String = "single_icon_chip_style"
-        const val KEY_SINGLE_ICON_CHIP_ICON_STYLE: String = "single_icon_chip_icon_style"
-
-        const val KEY_BACKGROUND: String = "background"
-        const val KEY_PADDING: String = "padding"
-        const val KEY_LAYOUT_MARGIN: String = "layout_margin"
-        const val KEY_TEXT_COLOR: String = "text_color"
-        const val KEY_TEXT_SIZE: String = "text_size"
-        const val KEY_TEXT_SIZE_UNIT: String = "text_size_unit"
-        const val KEY_TEXT_FONT_FAMILY: String = "text_font_family"
-        const val KEY_TEXT_FONT_STYLE: String = "text_font_style"
-        const val KEY_IMAGE_SCALE_TYPE: String = "image_scale_type"
-        const val KEY_IMAGE_MAX_WIDTH: String = "image_max_width"
-        const val KEY_IMAGE_MAX_HEIGHT: String = "image_max_height"
-        const val KEY_IMAGE_TINT_LIST: String = "image_tint_list"
+        private const val KEY_INLINE_UI_VERSIONS: String = "androidx.autofill.inline.ui.version:key"
+        private const val KEY_STYLE_V1: String = "style_v1"
+        private const val KEY_VIEW_STYLE: String = "view_style"
+        private const val KEY_TEXT_VIEW_STYLE: String = "text_view_style"
+        private const val KEY_IMAGE_VIEW_STYLE: String = "image_view_style"
+        private const val KEY_BACKGROUND: String = "background"
+        private const val KEY_PADDING: String = "padding"
+        private const val KEY_LAYOUT_MARGIN: String = "layout_margin"
+        private const val KEY_TEXT_COLOR: String = "text_color"
+        private const val KEY_TEXT_SIZE: String = "text_size"
+        private const val KEY_TEXT_SIZE_UNIT: String = "text_size_unit"
+        private const val KEY_TEXT_FONT_FAMILY: String = "text_font_family"
+        private const val KEY_TEXT_FONT_STYLE: String = "text_font_style"
+        private const val KEY_IMAGE_SCALE_TYPE: String = "image_scale_type"
+        private const val KEY_IMAGE_MAX_WIDTH: String = "image_max_width"
+        private const val KEY_IMAGE_MAX_HEIGHT: String = "image_max_height"
+        private const val KEY_IMAGE_TINT_LIST: String = "image_tint_list"
 
         fun supportsVersionV1(advertisedVersions: List<String>?): Boolean =
             advertisedVersions != null && INLINE_UI_VERSION_1 in advertisedVersions
@@ -171,80 +162,40 @@ class InlineAutofillController {
         ): Bundle {
             fun dp(value: Float): Int = (value * density).roundToInt()
 
-            val chipStyle = Bundle().apply {
+            fun viewStyle(bgRes: Int, padH: Float) = Bundle().apply {
                 putBoolean(KEY_VIEW_STYLE, true)
-                putParcelable(
-                    KEY_BACKGROUND,
-                    Icon.createWithResource(context, R.drawable.bg_inline_autofill_chip),
-                )
-                putIntArray(KEY_PADDING, intArrayOf(dp(11f), 0, dp(11f), 0))
+                putParcelable(KEY_BACKGROUND, Icon.createWithResource(context, bgRes))
+                putIntArray(KEY_PADDING, intArrayOf(dp(padH), 0, dp(padH), 0))
             }
 
-            val singleIconChipStyle = Bundle().apply {
-                putBoolean(KEY_VIEW_STYLE, true)
-                putParcelable(
-                    KEY_BACKGROUND,
-                    Icon.createWithResource(context, R.drawable.bg_inline_autofill_icon_chip),
-                )
-                putIntArray(KEY_PADDING, intArrayOf(dp(6f), 0, dp(6f), 0))
-            }
-
-            val singleIconStyle = Bundle().apply {
+            fun imageStyle(sizeDp: Float, tint: Int, marginStartDp: Float = 0f, marginEndDp: Float = 0f) = Bundle().apply {
                 putBoolean(KEY_IMAGE_VIEW_STYLE, true)
-                putInt(KEY_IMAGE_MAX_WIDTH, dp(18f))
-                putInt(KEY_IMAGE_MAX_HEIGHT, dp(18f))
+                putInt(KEY_IMAGE_MAX_WIDTH, dp(sizeDp))
+                putInt(KEY_IMAGE_MAX_HEIGHT, dp(sizeDp))
                 putString(KEY_IMAGE_SCALE_TYPE, ImageView.ScaleType.FIT_CENTER.name)
-                putIntArray(KEY_LAYOUT_MARGIN, intArrayOf(0, 0, 0, 0))
-                putParcelable(KEY_IMAGE_TINT_LIST, ColorStateList.valueOf(Theme.TEXT_MOD))
+                putIntArray(KEY_LAYOUT_MARGIN, intArrayOf(dp(marginStartDp), 0, dp(marginEndDp), 0))
+                putParcelable(KEY_IMAGE_TINT_LIST, ColorStateList.valueOf(tint))
             }
 
-            val startIconStyle = Bundle().apply {
-                putBoolean(KEY_IMAGE_VIEW_STYLE, true)
-                putInt(KEY_IMAGE_MAX_WIDTH, dp(18f))
-                putInt(KEY_IMAGE_MAX_HEIGHT, dp(18f))
-                putString(KEY_IMAGE_SCALE_TYPE, ImageView.ScaleType.FIT_CENTER.name)
-                putIntArray(KEY_LAYOUT_MARGIN, intArrayOf(0, 0, dp(2f), 0))
-                putParcelable(KEY_IMAGE_TINT_LIST, ColorStateList.valueOf(Theme.TEXT_SPACE))
-            }
-
-            val titleStyle = Bundle().apply {
+            fun textStyle(color: Int, sizeDp: Float, marginStartDp: Float, marginEndDp: Float) = Bundle().apply {
                 putBoolean(KEY_TEXT_VIEW_STYLE, true)
-                putInt(KEY_TEXT_COLOR, Theme.TEXT_PRIMARY)
+                putInt(KEY_TEXT_COLOR, color)
                 putInt(KEY_TEXT_SIZE_UNIT, TypedValue.COMPLEX_UNIT_DIP)
-                putFloat(KEY_TEXT_SIZE, 13.5f)
+                putFloat(KEY_TEXT_SIZE, sizeDp)
                 putString(KEY_TEXT_FONT_FAMILY, "sans-serif")
                 putInt(KEY_TEXT_FONT_STYLE, Typeface.NORMAL)
-                putIntArray(KEY_LAYOUT_MARGIN, intArrayOf(dp(3f), 0, dp(3f), 0))
-            }
-
-            val subtitleStyle = Bundle().apply {
-                putBoolean(KEY_TEXT_VIEW_STYLE, true)
-                putInt(KEY_TEXT_COLOR, Theme.TEXT_MOD)
-                putInt(KEY_TEXT_SIZE_UNIT, TypedValue.COMPLEX_UNIT_DIP)
-                putFloat(KEY_TEXT_SIZE, 12.0f)
-                putString(KEY_TEXT_FONT_FAMILY, "sans-serif")
-                putInt(KEY_TEXT_FONT_STYLE, Typeface.NORMAL)
-                putIntArray(KEY_LAYOUT_MARGIN, intArrayOf(dp(2f), 0, dp(3f), 0))
-            }
-
-            val endIconStyle = Bundle().apply {
-                putBoolean(KEY_IMAGE_VIEW_STYLE, true)
-                putInt(KEY_IMAGE_MAX_WIDTH, dp(16f))
-                putInt(KEY_IMAGE_MAX_HEIGHT, dp(16f))
-                putString(KEY_IMAGE_SCALE_TYPE, ImageView.ScaleType.FIT_CENTER.name)
-                putIntArray(KEY_LAYOUT_MARGIN, intArrayOf(dp(2f), 0, 0, 0))
-                putParcelable(KEY_IMAGE_TINT_LIST, ColorStateList.valueOf(Theme.TEXT_MOD))
+                putIntArray(KEY_LAYOUT_MARGIN, intArrayOf(dp(marginStartDp), 0, dp(marginEndDp), 0))
             }
 
             val styleV1 = Bundle().apply {
                 putBoolean(KEY_STYLE_V1, true)
-                putBundle(KEY_CHIP_STYLE, chipStyle)
-                putBundle(KEY_SINGLE_ICON_CHIP_STYLE, singleIconChipStyle)
-                putBundle(KEY_SINGLE_ICON_CHIP_ICON_STYLE, singleIconStyle)
-                putBundle(KEY_START_ICON_STYLE, startIconStyle)
-                putBundle(KEY_TITLE_STYLE, titleStyle)
-                putBundle(KEY_SUBTITLE_STYLE, subtitleStyle)
-                putBundle(KEY_END_ICON_STYLE, endIconStyle)
+                putBundle("chip_style", viewStyle(R.drawable.bg_inline_autofill_chip, 11f))
+                putBundle("single_icon_chip_style", viewStyle(R.drawable.bg_inline_autofill_icon_chip, 6f))
+                putBundle("single_icon_chip_icon_style", imageStyle(18f, Theme.TEXT_MOD))
+                putBundle("start_icon_style", imageStyle(18f, Theme.TEXT_SPACE, marginEndDp = 2f))
+                putBundle("title_style", textStyle(Theme.TEXT_PRIMARY, 13.5f, 3f, 3f))
+                putBundle("subtitle_style", textStyle(Theme.TEXT_MOD, 12.0f, 2f, 3f))
+                putBundle("end_icon_style", imageStyle(16f, Theme.TEXT_MOD, marginStartDp = 2f))
             }
 
             return Bundle().apply {

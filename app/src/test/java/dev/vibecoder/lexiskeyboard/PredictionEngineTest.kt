@@ -61,7 +61,7 @@ class PredictionEngineTest {
         val spatial = engine.spatialModelFor(lang)
         return typed.map { ch ->
             spatial.createTap(ch.toString())
-                ?: SpatialTouchModel.TapSample(ch, ch.isUpperCase(), -1f, -1f)
+                ?: SpatialTouchModel.TapSample(ch, -1f, -1f)
         }
     }
 
@@ -402,7 +402,7 @@ class PredictionEngineTest {
         fun exactCenterTaps(word: String): List<SpatialTouchModel.TapSample> =
             word.map { ch ->
                 val pk = placed.getValue(ch.lowercaseChar())
-                SpatialTouchModel.TapSample(ch, ch.isUpperCase(), pk.drawRect.centerX, pk.drawRect.centerY)
+                SpatialTouchModel.TapSample(ch, pk.drawRect.centerX, pk.drawRect.centerY)
             }
 
         // Deliberate center-tapped natural Russian-sounding neologism/surname 1 edit away from a real word
@@ -433,5 +433,30 @@ class PredictionEngineTest {
             restoreRussianYoEnabled = true,
         )
         assertEquals("привет", transEval.autoCommitCandidate?.text)
+    }
+
+    @Test
+    fun truncatedBinaryAssetsFailFastAndPersonalEstonianWordsSuggestOnEnglishLayout() {
+        // Truncated LEX1 / MLM1 buffers must fail in constructor, not lazily mid-typing
+        val shortBuf = java.nio.ByteBuffer.allocate(16)
+        assertTrue(runCatching { BinaryLexicon(shortBuf) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { QuantizedMiniLm(shortBuf) }.exceptionOrNull() is IllegalArgumentException)
+
+        // Personal Estonian words learned under LANG_ET must surface during EN layout prefix typing
+        val personal = PersonalDictionary(backingPrefs = null)
+        personal.learnWord("Õunakook", BinaryLexicon.LANG_ET, increment = 4)
+        val engine = newEngine(personal)
+        val eval = engine.evaluateComposing(
+            language = Language.EN,
+            typedWord = "ounako",
+            taps = tapsFor(engine, Language.EN, "ounako"),
+            recentWords = emptyList(),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+        )
+        assertTrue(
+            "Expected learned Estonian personal word 'Õunakook' in slots, got ${eval.slots.map { it.text }}",
+            eval.slots.any { it.text.equals("Õunakook", ignoreCase = true) },
+        )
     }
 }

@@ -3,7 +3,6 @@ package dev.vibecoder.lexiskeyboard
 data class ClipboardEntry(
     val id: Long,
     val text: String,
-    val timestampMs: Long,
 )
 
 class ClipboardController(
@@ -82,7 +81,6 @@ class ClipboardController(
             ClipboardEntry(
                 id = entryId,
                 text = storedText,
-                timestampMs = effectiveTimestamp,
             ),
         )
         while (history.size > maxHistoryItems) {

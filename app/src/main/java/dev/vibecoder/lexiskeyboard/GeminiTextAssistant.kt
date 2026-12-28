@@ -4,7 +4,6 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import java.io.IOException
-import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import okhttp3.Call
 import okhttp3.Callback
@@ -31,36 +30,113 @@ class GeminiTextAssistant(
     private val postToMain: (() -> Unit) -> Unit = defaultMainPoster(),
     private val httpClient: OkHttpClient = sharedHttpClient,
 ) {
-    private val lock = Any()
-    private var continuationToken: Long = 0L
-    private var activeContinuationCall: Call? = null
+    private class CallSlot {
+        val lock = Any()
+        var token: Long = 0L
+        var activeCall: Call? = null
 
-    private var proofreadToken: Long = 0L
-    private var activeProofreadCall: Call? = null
-
-    fun cancelContinuations() {
-        val toCancel: Call?
-        synchronized(lock) {
-            continuationToken++
-            toCancel = activeContinuationCall
-            activeContinuationCall = null
+        fun cancel() {
+            val toCancel: Call?
+            synchronized(lock) {
+                token++
+                toCancel = activeCall
+                activeCall = null
+            }
+            toCancel?.cancel()
         }
-        toCancel?.cancel()
     }
 
-    fun cancelProofread() {
-        val toCancel: Call?
-        synchronized(lock) {
-            proofreadToken++
-            toCancel = activeProofreadCall
-            activeProofreadCall = null
-        }
-        toCancel?.cancel()
-    }
+    private val continuationSlot = CallSlot()
+    private val proofreadSlot = CallSlot()
+
+    fun cancelContinuations() = continuationSlot.cancel()
+
+    fun cancelProofread() = proofreadSlot.cancel()
 
     fun cancelAll() {
         cancelContinuations()
         cancelProofread()
+    }
+
+    private fun enqueueGenerateContent(
+        slot: CallSlot,
+        model: String,
+        apiKey: String,
+        bodyJson: String,
+        logLabel: String,
+        onResponseBody: (String?) -> Unit,
+        onFailureOnUi: (() -> Unit)? = null,
+    ) {
+        val token: Long
+        val prevCall: Call?
+        synchronized(slot.lock) {
+            token = ++slot.token
+            prevCall = slot.activeCall
+            slot.activeCall = null
+        }
+        prevCall?.cancel()
+
+        val request = Request.Builder()
+            .url(buildGenerateContentUrl(model))
+            .header("x-goog-api-key", apiKey)
+            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val call = httpClient.newCall(request)
+        synchronized(slot.lock) {
+            if (token != slot.token) {
+                call.cancel()
+                return
+            }
+            slot.activeCall = call
+        }
+
+        call.enqueue(
+            object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    runCatching { Log.w(TAG, "$logLabel failed: ${e.message}") }
+                    val notify = synchronized(slot.lock) {
+                        if (slot.activeCall === call) {
+                            slot.activeCall = null
+                        }
+                        token == slot.token && !call.isCanceled()
+                    }
+                    if (notify && onFailureOnUi != null) {
+                        postToMain {
+                            if (synchronized(slot.lock) { token == slot.token }) {
+                                onFailureOnUi()
+                            }
+                        }
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val code = response.code
+                    val rawBody = response.use { resp ->
+                        if (!resp.isSuccessful) {
+                            val err = resp.body?.string()?.take(300).orEmpty()
+                            runCatching { Log.w(TAG, "$logLabel HTTP $code: $err") }
+                            null
+                        } else {
+                            resp.body?.string()
+                        }
+                    }
+                    val stillValid = synchronized(slot.lock) {
+                        if (slot.activeCall === call) {
+                            slot.activeCall = null
+                        }
+                        token == slot.token
+                    }
+                    if (!stillValid) return
+
+                    postToMain {
+                        if (synchronized(slot.lock) { token == slot.token }) {
+                            onResponseBody(rawBody)
+                        }
+                    }
+                }
+            },
+        )
     }
 
     /**
@@ -76,69 +152,16 @@ class GeminiTextAssistant(
         val cleanContext = contextBeforeCursor.takeLast(MAX_CONTINUATION_CONTEXT_CHARS).trim()
         if (trimmedKey.isEmpty() || cleanContext.length < 3) return
 
-        val token: Long
-        val prevCall: Call?
-        synchronized(lock) {
-            token = ++continuationToken
-            prevCall = activeContinuationCall
-            activeContinuationCall = null
-        }
-        prevCall?.cancel()
-
-        val bodyJson = buildContinuationRequestJson(cleanContext, language)
-        val request = Request.Builder()
-            .url(buildGenerateContentUrl(CONTINUATION_MODEL, trimmedKey))
-            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-
-        val call = httpClient.newCall(request)
-        synchronized(lock) {
-            if (token != continuationToken) {
-                call.cancel()
-                return
-            }
-            activeContinuationCall = call
-        }
-
-        call.enqueue(
-            object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    runCatching { Log.w(TAG, "Cloud continuation failed: ${e.message}") }
-                    synchronized(lock) {
-                        if (activeContinuationCall === call) {
-                            activeContinuationCall = null
-                        }
-                    }
-                }
-
-                override fun onResponse(call: Call, response: Response) {
-                    val code = response.code
-                    val rawBody = response.use { resp ->
-                        if (!resp.isSuccessful) {
-                            val err = resp.body?.string()?.take(200).orEmpty()
-                            runCatching { Log.w(TAG, "Cloud continuation HTTP $code: $err") }
-                            null
-                        } else {
-                            resp.body?.string()
-                        }
-                    }
-                    val stillValid = synchronized(lock) {
-                        if (activeContinuationCall === call) {
-                            activeContinuationCall = null
-                        }
-                        token == continuationToken
-                    }
-                    if (!stillValid || rawBody.isNullOrBlank()) return
-
+        enqueueGenerateContent(
+            slot = continuationSlot,
+            model = CONTINUATION_MODEL,
+            apiKey = trimmedKey,
+            bodyJson = buildContinuationRequestJson(cleanContext, language),
+            logLabel = "Cloud continuation",
+            onResponseBody = { rawBody ->
+                if (!rawBody.isNullOrBlank()) {
                     val parsed = parseContinuationsResponse(rawBody, cleanContext)
-                    if (parsed.isEmpty()) return
-
-                    postToMain {
-                        val validOnUi = synchronized(lock) { token == continuationToken }
-                        if (validOnUi) {
-                            onResult(parsed)
-                        }
-                    }
+                    if (parsed.isNotEmpty()) onResult(parsed)
                 }
             },
         )
@@ -161,76 +184,17 @@ class GeminiTextAssistant(
             return
         }
 
-        val token: Long
-        val prevCall: Call?
-        synchronized(lock) {
-            token = ++proofreadToken
-            prevCall = activeProofreadCall
-            activeProofreadCall = null
-        }
-        prevCall?.cancel()
-
-        val bodyJson = buildProofreadRequestJson(fullText, languageHint)
-        val request = Request.Builder()
-            .url(buildGenerateContentUrl(PROOFREAD_MODEL, trimmedKey))
-            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-
-        val call = httpClient.newCall(request)
-        synchronized(lock) {
-            if (token != proofreadToken) {
-                call.cancel()
-                return
-            }
-            activeProofreadCall = call
-        }
-
-        call.enqueue(
-            object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    runCatching { Log.w(TAG, "AI proofread failed: ${e.message}") }
-                    val notify = synchronized(lock) {
-                        if (activeProofreadCall === call) {
-                            activeProofreadCall = null
-                        }
-                        token == proofreadToken && !call.isCanceled()
-                    }
-                    if (notify) {
-                        postToMain(onError)
-                    }
-                }
-
-                override fun onResponse(call: Call, response: Response) {
-                    val code = response.code
-                    val rawBody = response.use { resp ->
-                        if (!resp.isSuccessful) {
-                            val err = resp.body?.string()?.take(300).orEmpty()
-                            runCatching { Log.w(TAG, "AI proofread HTTP $code: $err") }
-                            null
-                        } else {
-                            resp.body?.string()
-                        }
-                    }
-                    val stillValid = synchronized(lock) {
-                        if (activeProofreadCall === call) {
-                            activeProofreadCall = null
-                        }
-                        token == proofreadToken
-                    }
-                    if (!stillValid) return
-
-                    val corrected = rawBody?.let { parseProofreadResponse(it, fullText) }
-                    postToMain {
-                        val validOnUi = synchronized(lock) { token == proofreadToken }
-                        if (!validOnUi) return@postToMain
-                        if (!corrected.isNullOrEmpty()) {
-                            onSuccess(corrected)
-                        } else {
-                            onError()
-                        }
-                    }
-                }
+        enqueueGenerateContent(
+            slot = proofreadSlot,
+            model = PROOFREAD_MODEL,
+            apiKey = trimmedKey,
+            bodyJson = buildProofreadRequestJson(fullText, languageHint),
+            logLabel = "AI proofread",
+            onResponseBody = { rawBody ->
+                val corrected = rawBody?.let { parseProofreadResponse(it, fullText) }
+                if (!corrected.isNullOrEmpty()) onSuccess(corrected) else onError()
             },
+            onFailureOnUi = onError,
         )
     }
 
@@ -247,7 +211,7 @@ class GeminiTextAssistant(
         const val MAX_CONTINUATION_CONTEXT_CHARS: Int = 240
         const val MAX_PROOFREAD_CHARS: Int = 4_000
 
-        private val sharedHttpClient: OkHttpClient by lazy {
+        internal val sharedHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .connectTimeout(4, TimeUnit.SECONDS)
                 .readTimeout(8, TimeUnit.SECONDS)
@@ -264,9 +228,39 @@ class GeminiTextAssistant(
             }
         }
 
-        internal fun buildGenerateContentUrl(model: String, apiKey: String): String =
-            "$GENERATE_ENDPOINT_BASE$model:generateContent?key=" +
-                URLEncoder.encode(apiKey.trim(), "UTF-8")
+        internal fun buildGenerateContentUrl(model: String): String =
+            "$GENERATE_ENDPOINT_BASE$model:generateContent"
+
+        private fun buildGenerateRequestJson(
+            systemText: String,
+            userText: String,
+            temperature: Double,
+            maxOutputTokens: Int,
+            responseMimeType: String? = null,
+        ): String {
+            val genConfig = JSONObject()
+                .put("temperature", temperature)
+                .put("maxOutputTokens", maxOutputTokens)
+                .put("thinkingConfig", JSONObject().put("thinkingLevel", THINKING_LEVEL_MINIMAL))
+            if (responseMimeType != null) {
+                genConfig.put("responseMimeType", responseMimeType)
+            }
+            return JSONObject()
+                .put(
+                    "systemInstruction",
+                    JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemText))),
+                )
+                .put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("parts", JSONArray().put(JSONObject().put("text", userText))),
+                    ),
+                )
+                .put("generationConfig", genConfig)
+                .toString()
+        }
 
         internal fun buildContinuationRequestJson(context: String, language: Language): String {
             val langHint = if (language == Language.RU) {
@@ -279,35 +273,13 @@ class GeminiTextAssistant(
                 "1-word or short 2-word continuations in $langHint. " +
                 "Return ONLY a JSON array of 3 strings, e.g. [\"word1\", \"word2\", \"word3\"]. " +
                 "Never repeat the last word already typed, never include leading/trailing spaces, and never return standalone punctuation."
-
-            val root = JSONObject()
-                .put(
-                    "systemInstruction",
-                    JSONObject().put(
-                        "parts",
-                        JSONArray().put(JSONObject().put("text", systemText)),
-                    ),
-                )
-                .put(
-                    "contents",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("role", "user")
-                            .put("parts", JSONArray().put(JSONObject().put("text", context))),
-                    ),
-                )
-                .put(
-                    "generationConfig",
-                    JSONObject()
-                        .put("temperature", 0.35)
-                        .put("maxOutputTokens", 64)
-                        .put("responseMimeType", "application/json")
-                        .put(
-                            "thinkingConfig",
-                            JSONObject().put("thinkingLevel", THINKING_LEVEL_MINIMAL),
-                        ),
-                )
-            return root.toString()
+            return buildGenerateRequestJson(
+                systemText = systemText,
+                userText = context,
+                temperature = 0.35,
+                maxOutputTokens = 64,
+                responseMimeType = "application/json",
+            )
         }
 
         internal fun buildProofreadRequestJson(fullText: String, languageHint: Language): String {
@@ -322,34 +294,12 @@ class GeminiTextAssistant(
                 "Strictly preserve the original language (NEVER translate), tone, line breaks, emojis, URLs, and meaning. " +
                 "If the text is already correct, return it unchanged. " +
                 "Output ONLY the corrected text itself with no quotes, markdown fences, or explanations."
-
-            val root = JSONObject()
-                .put(
-                    "systemInstruction",
-                    JSONObject().put(
-                        "parts",
-                        JSONArray().put(JSONObject().put("text", systemText)),
-                    ),
-                )
-                .put(
-                    "contents",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("role", "user")
-                            .put("parts", JSONArray().put(JSONObject().put("text", fullText))),
-                    ),
-                )
-                .put(
-                    "generationConfig",
-                    JSONObject()
-                        .put("temperature", 0.1)
-                        .put("maxOutputTokens", 2048)
-                        .put(
-                            "thinkingConfig",
-                            JSONObject().put("thinkingLevel", THINKING_LEVEL_MINIMAL),
-                        ),
-                )
-            return root.toString()
+            return buildGenerateRequestJson(
+                systemText = systemText,
+                userText = fullText,
+                temperature = 0.1,
+                maxOutputTokens = 4096,
+            )
         }
 
         internal fun parseContinuationsResponse(rawJson: String, contextBeforeCursor: String): List<String> =
@@ -380,7 +330,7 @@ class GeminiTextAssistant(
 
         internal fun parseProofreadResponse(rawJson: String, originalText: String): String? =
             runCatching {
-                var text = extractFirstCandidateText(rawJson) ?: return null
+                var text = extractFirstCandidateText(rawJson, requireStopFinish = true) ?: return null
                 text = stripCodeFences(text)
                 if (!originalText.endsWith("\n") && !originalText.endsWith("\r")) {
                     text = text.trimEnd('\n', '\r')
@@ -393,11 +343,19 @@ class GeminiTextAssistant(
                 text.takeIf { it.isNotBlank() }
             }.getOrNull()
 
-        private fun extractFirstCandidateText(rawJson: String): String? {
+        private fun extractFirstCandidateText(
+            rawJson: String,
+            requireStopFinish: Boolean = false,
+        ): String? {
             val root = JSONObject(rawJson)
             val candidates = root.optJSONArray("candidates") ?: return null
             if (candidates.length() == 0) return null
-            val content = candidates.optJSONObject(0)?.optJSONObject("content") ?: return null
+            val first = candidates.optJSONObject(0) ?: return null
+            if (requireStopFinish) {
+                val finishReason = first.optString("finishReason", "")
+                if (finishReason.isNotEmpty() && finishReason != "STOP") return null
+            }
+            val content = first.optJSONObject("content") ?: return null
             val parts = content.optJSONArray("parts") ?: return null
             val sb = StringBuilder()
             for (i in 0 until parts.length()) {

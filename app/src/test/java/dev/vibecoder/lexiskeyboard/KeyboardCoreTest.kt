@@ -793,6 +793,26 @@ class KeyboardCoreTest {
             assertTrue("Expected near-zero spatial center distance for '$probe' on tablet Tall, got $dist", dist in 0f..0.12f)
         }
     }
+
+    @Test
+    fun resolveTopBarLayoutClampsOverThreeSuggestionsSafely() {
+        val widths = floatArrayOf(60f, 70f, 80f, 90f, 100f)
+        val res = LayoutEngine.resolveTopBarLayout(
+            totalWidthPx = 1080f,
+            density = 2.625f,
+            wordSuggestionsVisible = true,
+            inlineAutofillVisible = false,
+            clipboardPanelVisible = false,
+            quickPasteAvailable = false,
+            voiceInputAvailable = true,
+            aiState = AiProofreadUiState.HIDDEN,
+            centerIndex = 1,
+            textWidthsAtMaxPx = widths,
+            textWidthsAtMinPx = widths,
+        )
+        assertEquals(3, res.slotLeftsPx.size)
+        assertEquals(3, res.slotRightsPx.size)
+    }
 }
 
 private val KeyboardState.Companion.IME_ACTION_NONE_FALLBACK: Int

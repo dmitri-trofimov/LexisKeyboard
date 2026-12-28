@@ -11,7 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.View
-import android.view.animation.LinearInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.widget.PopupWindow
 import androidx.core.graphics.withClip
 import kotlin.math.floor
@@ -35,7 +35,7 @@ class KeyPopupOverlay(private val context: Context) {
     private var contentVisible: Boolean = false
     private val idleDismissRunnable = Runnable {
         if (!contentVisible && popupWindow.isShowing) {
-            popupWindow.dismiss()
+            runCatching { popupWindow.dismiss() }
             lastWindowW = 0
             lastWindowH = 0
         }
@@ -60,17 +60,12 @@ class KeyPopupOverlay(private val context: Context) {
     private var hasCurrentAnchorRect: Boolean = false
     private val animStartRect = RectF()
     private val animTargetRect = RectF()
-    private var expandProgress: Float = 1f
 
     private val expandAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = PICKER_UNFURL_DURATION_MS
-        interpolator = LinearInterpolator()
+        interpolator = DecelerateInterpolator(1.5f)
         addUpdateListener { anim ->
-            val t = anim.animatedValue as Float
-            val inv = 1f - t
-            // Cubic ease-out: fast initial launch from the pressed key, smooth settle
-            expandProgress = 1f - inv * inv * inv
-            popupView.setExpandProgress(expandProgress)
+            popupView.setExpandProgress(anim.animatedValue as Float)
         }
     }
 
@@ -79,14 +74,10 @@ class KeyPopupOverlay(private val context: Context) {
     val isShowing: Boolean
         get() = contentVisible && popupWindow.isShowing
 
-    val isShowingPicker: Boolean
-        get() = contentVisible && popupWindow.isShowing && resolvedLayout != null
-
     fun showTapPreview(anchor: View, keyRect: RectBox, label: String) {
         if (!anchor.isAttachedToWindow || anchor.windowToken == null || anchor.width <= 0) return
         mainHandler.removeCallbacks(idleDismissRunnable)
         expandAnimator.cancel()
-        expandProgress = 1f
         resolvedLayout = null
 
         val d = density
@@ -103,7 +94,10 @@ class KeyPopupOverlay(private val context: Context) {
         hasCurrentAnchorRect = true
         contentVisible = true
 
-        ensureFullWidthOverlayWindow(anchor)
+        if (!ensureFullWidthOverlayWindow(anchor)) {
+            contentVisible = false
+            return
+        }
         popupView.configurePreview(
             label = label,
             boxInAnchor = currentAnchorRect,
@@ -164,8 +158,11 @@ class KeyPopupOverlay(private val context: Context) {
         hasCurrentAnchorRect = true
         contentVisible = true
 
-        ensureFullWidthOverlayWindow(anchor)
-        expandProgress = 0f
+        if (!ensureFullWidthOverlayWindow(anchor)) {
+            contentVisible = false
+            resolvedLayout = null
+            return
+        }
         popupView.configurePicker(
             pickerRows = layout.rows,
             defaultRow = layout.defaultRow,
@@ -211,7 +208,6 @@ class KeyPopupOverlay(private val context: Context) {
      */
     fun hide() {
         expandAnimator.cancel()
-        expandProgress = 1f
         resolvedLayout = null
         hasCurrentAnchorRect = false
         if (contentVisible) {
@@ -228,13 +224,12 @@ class KeyPopupOverlay(private val context: Context) {
     fun dismiss() {
         mainHandler.removeCallbacks(idleDismissRunnable)
         expandAnimator.cancel()
-        expandProgress = 1f
         resolvedLayout = null
         hasCurrentAnchorRect = false
         contentVisible = false
         popupView.clear()
         if (popupWindow.isShowing) {
-            popupWindow.dismiss()
+            runCatching { popupWindow.dismiss() }
         }
         lastWindowW = 0
         lastWindowH = 0
@@ -246,7 +241,7 @@ class KeyPopupOverlay(private val context: Context) {
      * held so Android's WindowManager never interpolates asymmetric top-left `(x, y)` relocations
      * when morphing a key's tap-preview bubble into a multi-column picker.
      */
-    private fun ensureFullWidthOverlayWindow(anchor: View) {
+    private fun ensureFullWidthOverlayWindow(anchor: View): Boolean {
         val headroom = (TOP_HEADROOM_DP * density).roundToInt()
         windowTopHeadroomPx = headroom
 
@@ -256,19 +251,23 @@ class KeyPopupOverlay(private val context: Context) {
         val winW = anchor.width
         val winH = (anchor.height + headroom).coerceAtLeast(1)
 
-        if (popupWindow.isShowing) {
-            if (winX != lastWindowX || winY != lastWindowY || winW != lastWindowW || winH != lastWindowH) {
-                popupWindow.update(winX, winY, winW, winH)
+        val ok = runCatching {
+            if (popupWindow.isShowing) {
+                if (winX != lastWindowX || winY != lastWindowY || winW != lastWindowW || winH != lastWindowH) {
+                    popupWindow.update(winX, winY, winW, winH)
+                }
+            } else {
+                popupWindow.width = winW
+                popupWindow.height = winH
+                popupWindow.showAtLocation(anchor, Gravity.NO_GRAVITY, winX, winY)
             }
-        } else {
-            popupWindow.width = winW
-            popupWindow.height = winH
-            popupWindow.showAtLocation(anchor, Gravity.NO_GRAVITY, winX, winY)
-        }
+        }.isSuccess
+        if (!ok) return false
         lastWindowX = winX
         lastWindowY = winY
         lastWindowW = winW
         lastWindowH = winH
+        return true
     }
 
     private fun notifyShowingIfChanged() {
@@ -313,6 +312,7 @@ class KeyPopupOverlay(private val context: Context) {
         private val shadowRect = RectF()
         private val cellRect = RectF()
         private val clipPath = Path()
+        private val fm = Paint.FontMetrics()
 
         private var previewLabel: String? = null
         private var rows: List<List<String>>? = null
@@ -406,7 +406,7 @@ class KeyPopupOverlay(private val context: Context) {
             val cellCornerRadius = 6f * d
             borderPaint.strokeWidth = 1f * d
 
-            val fm = textPaint.fontMetrics
+            textPaint.getFontMetrics(fm)
             val baselineShift = -(fm.ascent + fm.descent) * 0.5f
 
             val label = previewLabel

@@ -60,7 +60,7 @@ class ImeRootView(
 
         val bar = inlineBarView
         if (bar != null && bar.visibility != View.GONE) {
-            val strip = computeIdleCenterStrip(desiredWidth.toFloat(), density, metrics)
+            val strip = LayoutEngine.computeTopBarAutofillStrip(desiredWidth.toFloat(), density, metrics)
             val stripW = (strip.right.roundToInt() - strip.left.roundToInt()).coerceAtLeast(0)
             val stripH = (strip.bottom.roundToInt() - strip.top.roundToInt()).coerceAtLeast(0)
             bar.measure(
@@ -81,7 +81,7 @@ class ImeRootView(
         if (bar != null && bar.visibility != View.GONE) {
             val density = resources.displayMetrics.density
             val metrics = Theme.resolveMetrics(context, state.heightPreset)
-            val strip = computeIdleCenterStrip(w.toFloat(), density, metrics)
+            val strip = LayoutEngine.computeTopBarAutofillStrip(w.toFloat(), density, metrics)
             bar.layout(
                 strip.left.roundToInt(),
                 strip.top.roundToInt(),
@@ -90,17 +90,6 @@ class ImeRootView(
             )
         }
     }
-
-    private fun computeIdleCenterStrip(
-        widthPx: Float,
-        density: Float,
-        metrics: KeyboardMetrics,
-    ): RectBox =
-        LayoutEngine.computeTopBarAutofillStrip(
-            totalWidthPx = widthPx,
-            density = density,
-            metrics = metrics,
-        )
 
     override fun onConfigurationChanged(newConfig: Configuration?) {
         super.onConfigurationChanged(newConfig)
@@ -165,6 +154,7 @@ class InlineAutofillBarView(
 
     private val scrollableInlineViews = ArrayList<InlineContentView>(InlineAutofillController.MAX_SUGGESTION_COUNT)
     private val pinnedInlineViews = ArrayList<InlineContentView>(2)
+    private val tempClipRect = Rect()
     private var popupShowing: Boolean = false
 
     init {
@@ -204,33 +194,17 @@ class InlineAutofillBarView(
 
         val rowItems = if (dockPinned) unpinned else chips
         for ((index, chip) in rowItems.withIndex()) {
-            chip.view.setZOrderedOnTop(!popupShowing)
-            val origLp = chip.view.layoutParams
-            val chipW = origLp?.width?.takeIf { it > 0 } ?: LayoutParams.WRAP_CONTENT
-            val chipH = origLp?.height?.takeIf { it > 0 } ?: pillHeightPx
-            val lp = LayoutParams(chipW, chipH).apply {
-                if (index > 0) marginStart = gapPx
-            }
-            scrollRow.addView(chip.view, lp)
-            scrollableInlineViews.add(chip.view)
+            addInlineChip(chip.view, scrollRow, scrollableInlineViews, pillHeightPx, if (index > 0) gapPx else 0)
         }
 
-        val pasteLp = LayoutParams(LayoutParams.WRAP_CONTENT, pillHeightPx).apply {
+        val pasteLp = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             if (rowItems.isNotEmpty()) marginStart = gapPx
         }
         scrollRow.addView(pasteChipView, pasteLp)
 
         if (dockPinned) {
             for (chip in pinned) {
-                chip.view.setZOrderedOnTop(!popupShowing)
-                val origLp = chip.view.layoutParams
-                val chipW = origLp?.width?.takeIf { it > 0 } ?: LayoutParams.WRAP_CONTENT
-                val chipH = origLp?.height?.takeIf { it > 0 } ?: pillHeightPx
-                val lp = LayoutParams(chipW, chipH).apply {
-                    marginStart = gapPx
-                }
-                pinnedRow.addView(chip.view, lp)
-                pinnedInlineViews.add(chip.view)
+                addInlineChip(chip.view, pinnedRow, pinnedInlineViews, pillHeightPx, gapPx)
             }
             pinnedRow.visibility = View.VISIBLE
         } else {
@@ -262,12 +236,7 @@ class InlineAutofillBarView(
         ) && (scrollableInlineViews.isNotEmpty() || pinnedInlineViews.isNotEmpty())
 
         if (!shouldShow) {
-            for (v in scrollableInlineViews) {
-                v.setZOrderedOnTop(false)
-            }
-            for (v in pinnedInlineViews) {
-                v.setZOrderedOnTop(false)
-            }
+            clearAllZOrder()
             if (visibility != View.GONE) {
                 visibility = View.GONE
                 (parent as? View)?.requestLayout()
@@ -295,23 +264,49 @@ class InlineAutofillBarView(
         updateInlineClipBounds()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration?) {
+        super.onConfigurationChanged(newConfig)
+        val gapPx = (CHIP_GAP_DP * density).roundToInt()
+        for (i in 1 until scrollRow.childCount) {
+            (scrollRow.getChildAt(i).layoutParams as? LayoutParams)?.marginStart = gapPx
+        }
+        for (i in 0 until pinnedRow.childCount) {
+            (pinnedRow.getChildAt(i).layoutParams as? LayoutParams)?.marginStart = gapPx
+        }
+        pasteChipView.requestLayout()
+        requestLayout()
+    }
+
     override fun onDetachedFromWindow() {
-        for (v in scrollableInlineViews) {
-            v.setZOrderedOnTop(false)
-        }
-        for (v in pinnedInlineViews) {
-            v.setZOrderedOnTop(false)
-        }
+        clearAllZOrder()
         super.onDetachedFromWindow()
     }
 
+    private fun addInlineChip(
+        view: InlineContentView,
+        container: LinearLayout,
+        targetList: MutableList<InlineContentView>,
+        pillHeightPx: Int,
+        marginStartPx: Int,
+    ) {
+        view.setZOrderedOnTop(!popupShowing)
+        val origLp = view.layoutParams
+        val chipW = origLp?.width?.takeIf { it > 0 } ?: LayoutParams.WRAP_CONTENT
+        val chipH = origLp?.height?.takeIf { it > 0 } ?: pillHeightPx
+        val lp = LayoutParams(chipW, chipH).apply {
+            if (marginStartPx > 0) marginStart = marginStartPx
+        }
+        container.addView(view, lp)
+        targetList.add(view)
+    }
+
+    private fun clearAllZOrder() {
+        for (v in scrollableInlineViews) v.setZOrderedOnTop(false)
+        for (v in pinnedInlineViews) v.setZOrderedOnTop(false)
+    }
+
     private fun detachAllInlineViews() {
-        for (v in scrollableInlineViews) {
-            v.setZOrderedOnTop(false)
-        }
-        for (v in pinnedInlineViews) {
-            v.setZOrderedOnTop(false)
-        }
+        clearAllZOrder()
         scrollableInlineViews.clear()
         pinnedInlineViews.clear()
         scrollRow.removeAllViews()
@@ -336,7 +331,8 @@ class InlineAutofillBarView(
                 if (view.visibility != View.VISIBLE) {
                     view.visibility = View.VISIBLE
                 }
-                view.clipBounds = Rect(slice.clipLeftPx, 0, slice.clipRightPx, view.height)
+                tempClipRect.set(slice.clipLeftPx, 0, slice.clipRightPx, view.height)
+                view.clipBounds = tempClipRect
             } else {
                 view.clipBounds = EMPTY_RECT
                 if (view.visibility != View.INVISIBLE) {
@@ -351,10 +347,11 @@ class InlineAutofillBarView(
             if (view.visibility != View.VISIBLE) {
                 view.visibility = View.VISIBLE
             }
-            view.clipBounds = if (view.width > 0 && view.height > 0) {
-                Rect(0, 0, view.width, view.height)
+            if (view.width > 0 && view.height > 0) {
+                tempClipRect.set(0, 0, view.width, view.height)
+                view.clipBounds = tempClipRect
             } else {
-                EMPTY_RECT
+                view.clipBounds = EMPTY_RECT
             }
         }
     }
@@ -389,7 +386,9 @@ class InlineAutofillBarView(
         }
         private val drawRectF = RectF()
         private val iconPath = Path()
+        private val fm = Paint.FontMetrics()
         private var cachedLabel: String = ""
+        private var cachedTextSizePx: Float = 0f
 
         init {
             isClickable = true
@@ -427,7 +426,8 @@ class InlineAutofillBarView(
             val metrics = Theme.resolveMetrics(context, state.heightPreset)
             val label = labelProvider()
             cachedLabel = label
-            textPaint.textSize = metrics.textTopBarChipDp * d
+            cachedTextSizePx = metrics.textTopBarChipDp * d
+            textPaint.textSize = cachedTextSizePx
             val textW = textPaint.measureText(label)
             val hPad = 12.5f * d
             val iconSpan = 13.5f * d
@@ -469,9 +469,12 @@ class InlineAutofillBarView(
                 rectF = drawRectF,
             )
 
-            val metrics = Theme.resolveMetrics(context, state.heightPreset)
-            textPaint.textSize = metrics.textTopBarChipDp * d
-            val fm = textPaint.fontMetrics
+            textPaint.textSize = if (cachedTextSizePx > 0f) {
+                cachedTextSizePx
+            } else {
+                Theme.resolveMetrics(context, state.heightPreset).textTopBarChipDp * d
+            }
+            textPaint.getFontMetrics(fm)
             val baseline = cy - (fm.ascent + fm.descent) * 0.5f
             val textX = 12.5f * d + 13.5f * d + 5.5f * d
             canvas.drawText(cachedLabel, textX, baseline, textPaint)

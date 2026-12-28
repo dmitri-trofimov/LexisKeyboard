@@ -98,8 +98,6 @@ object Theme {
     // Phone Normal reference geometry in dp (derived from 1080x2340 @ 420 dpi = 2.625 px/dp -> 411.43 dp wide)
     const val TOP_BAR_HEIGHT_DP: Float = 43.43f
     const val TOP_BAR_PILL_HEIGHT_DP: Float = 34.0f
-    const val TOP_BAR_VISUAL_TOP_DP: Float = 7.0f
-    const val TOP_BAR_VISUAL_CENTER_Y_DP: Float = 24.0f
     const val TOP_BAR_SLOT_WIDTH_DP: Float = 44.0f
     const val TOP_BAR_CAPSULE_TOOL_WIDTH_DP: Float = 41.0f
     const val TOP_BAR_CAPSULE_TOGGLE_WIDTH_DP: Float = 38.0f

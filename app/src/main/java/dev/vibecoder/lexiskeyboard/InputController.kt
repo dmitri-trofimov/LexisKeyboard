@@ -144,10 +144,6 @@ class InputController {
     val isSpaceTrackpadActive: Boolean
         get() = spaceTrackpadActive
 
-    fun commitText(ic: InputConnection?, text: String) {
-        ic?.commitText(text, 1)
-    }
-
     /**
      * Deletes [graphemeCount] grapheme clusters (or the active selection) backward and returns
      * the predicted text prefix before the cursor after deletion, or null if the connection could
@@ -309,11 +305,13 @@ class InputController {
                 val cursor = trackpadSelEnd
                 if (direction < 0) {
                     if (cursor <= 0) return false
-                    val len = computeDeleteLength(text.subSequence(0, cursor)).coerceAtLeast(1)
+                    val winStart = (cursor - TRACKPAD_CLUSTER_WINDOW_CHARS).coerceAtLeast(0)
+                    val len = computeDeleteLength(text.subSequence(winStart, cursor)).coerceAtLeast(1)
                     (cursor - len).coerceAtLeast(0)
                 } else {
                     if (cursor >= text.length) return false
-                    val len = computeForwardClusterLength(text.subSequence(cursor, text.length)).coerceAtLeast(1)
+                    val winEnd = (cursor + TRACKPAD_CLUSTER_WINDOW_CHARS).coerceAtMost(text.length)
+                    val len = computeForwardClusterLength(text.subSequence(cursor, winEnd)).coerceAtLeast(1)
                     (cursor + len).coerceAtMost(text.length)
                 }
             }
@@ -379,6 +377,7 @@ class InputController {
 
     companion object {
         const val MAX_SWIPE_LOOKBACK_CHARS: Int = 512
+        private const val TRACKPAD_CLUSTER_WINDOW_CHARS: Int = 64
         private val EMPTY_OFFSETS = IntArray(0)
         private val ZERO_OFFSET = intArrayOf(0)
 
@@ -488,10 +487,12 @@ class InputController {
             var start = iterator.previous()
             // Ensure ZWJ emoji sequences (e.g. 👨‍👩‍👧) delete as a single cluster even on older ICU/JDK 17
             while (start != BreakIterator.DONE && start > 0 && text[start - 1] == '\u200D') {
+                val prevStart = start
                 val beforeZwj = iterator.previous()
                 if (beforeZwj == BreakIterator.DONE) break
                 start = beforeZwj
-                if (start > 0) {
+                // Only consume an additional cluster when ZWJ was isolated as its own 1-char cluster
+                if (prevStart - beforeZwj == 1 && start > 0) {
                     val joinedClusterStart = iterator.previous()
                     if (joinedClusterStart != BreakIterator.DONE) {
                         start = joinedClusterStart

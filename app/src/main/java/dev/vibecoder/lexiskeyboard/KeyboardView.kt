@@ -9,10 +9,12 @@ import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.Build
+import android.os.SystemClock
 import android.text.TextPaint
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -25,8 +27,10 @@ import androidx.core.graphics.withRotation
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.hypot
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -102,11 +106,18 @@ class KeyboardView(
 
     private val density: Float
         get() = resources.displayMetrics.density
-    private fun currentMetrics(): KeyboardMetrics =
-        Theme.resolveMetrics(context, state.heightPreset)
+    private var cachedMetrics: KeyboardMetrics = Theme.resolveMetrics(context, state.heightPreset)
+    private fun currentMetrics(): KeyboardMetrics {
+        if (cachedMetrics.preset != state.heightPreset) {
+            cachedMetrics = Theme.resolveMetrics(context, state.heightPreset)
+        }
+        return cachedMetrics
+    }
+    private fun refreshCachedMetrics(): KeyboardMetrics =
+        Theme.resolveMetrics(context, state.heightPreset).also { cachedMetrics = it }
     private val cornerRadiusPx: Float
         get() = currentMetrics().keyCornerRadiusDp * density
-    private val touchSlopPx: Float = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private var touchSlopPx: Float = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val popupOverlay = KeyPopupOverlay(context)
 
     var onPopupShowingChanged: ((Boolean) -> Unit)?
@@ -166,7 +177,6 @@ class KeyboardView(
     private var suggestionLastMoveX: Float = 0f
     private var lastSuggestionKey: String = ""
     private var lastStripWidthForScrollPx: Int = 0
-    private var topBarBoundsDirty: Boolean = true
     private var aiPulseRadians: Float = 0f
 
     private var inClipboardPanelGesture: Boolean = false
@@ -182,8 +192,14 @@ class KeyboardView(
     private var clipboardListBottom: Float = 0f
 
     private var activeVoiceTarget: VoiceTarget? = null
-    private var smoothedVoiceAmp: Float = 0f
+    private var innerVoiceAmp: Float = 0f
+    private var outerVoiceAmp: Float = 0f
+    private var lastPulseFrameMs: Long = 0L
     private var breathRadians: Float = 0f
+    private var cachedVoicePhase: VoicePhase? = null
+    private var cachedVoiceError: VoiceErrorKind? = null
+    private var cachedVoiceStatusText: String = ""
+    private var cachedVoiceHintText: String? = null
 
     private val voiceCloseRect = RectF()
     private val voiceBackspaceRect = RectF()
@@ -232,6 +248,8 @@ class KeyboardView(
     private val capsuleRectF = RectF()
     private val capsuleClipPath = Path()
     private val iconPath = Path()
+    private val fm = Paint.FontMetrics()
+    private val shaderMatrix = Matrix()
     private val capsuleBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         color = Theme.SUGGESTION_DIVIDER
@@ -240,7 +258,6 @@ class KeyboardView(
         style = Paint.Style.FILL
         color = 0x55000000
     }
-    private val overlayBackdropMatrix = Matrix()
     private val overlayBackdropShader = LinearGradient(
         0f,
         0f,
@@ -258,7 +275,6 @@ class KeyboardView(
         style = Paint.Style.FILL
         shader = overlayBackdropShader
     }
-    private val capsulePocketFadeMatrix = Matrix()
     private val capsulePocketFadeShader = LinearGradient(
         0f,
         0f,
@@ -272,7 +288,6 @@ class KeyboardView(
         style = Paint.Style.FILL
         shader = capsulePocketFadeShader
     }
-    private val edgeFadeMatrix = Matrix()
     private val edgeFadeShader = LinearGradient(
         0f,
         0f,
@@ -286,7 +301,6 @@ class KeyboardView(
         style = Paint.Style.FILL
         shader = edgeFadeShader
     }
-    private val spaceEdgeFadeMatrix = Matrix()
     private val spaceEdgeFadeShader = LinearGradient(
         0f,
         0f,
@@ -301,15 +315,65 @@ class KeyboardView(
         shader = spaceEdgeFadeShader
     }
 
+    private val voiceGlowShader = RadialGradient(
+        0f,
+        0f,
+        1f,
+        intArrayOf(
+            0xE06B94FF.toInt(),
+            0xBF4169E1.toInt(),
+            0x664169E1,
+            Theme.VOICE_HALO_OUTER,
+            Theme.KEY_ENTER_BG and 0x00FFFFFF,
+        ),
+        floatArrayOf(0f, 0.46f, 0.68f, 0.84f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    private val voiceGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
+        style = Paint.Style.FILL
+        shader = voiceGlowShader
+    }
+    // Feathered soft-edged radial wave crest that rides outward on speech bursts without hard rings
+    private val voiceWaveShader = RadialGradient(
+        0f,
+        0f,
+        1f,
+        intArrayOf(
+            Theme.KEY_ENTER_BG and 0x00FFFFFF,
+            Theme.KEY_ENTER_BG and 0x00FFFFFF,
+            0x6B7AA2FF,
+            Theme.VOICE_HALO_OUTER,
+            Theme.KEY_ENTER_BG and 0x00FFFFFF,
+        ),
+        floatArrayOf(0f, 0.56f, 0.78f, 0.90f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    private val voiceWavePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
+        style = Paint.Style.FILL
+        shader = voiceWaveShader
+    }
+
     private val pulseAnimator = ValueAnimator.ofFloat(0f, (Math.PI * 2.0).toFloat()).apply {
         duration = 1_800L
         repeatCount = ValueAnimator.INFINITE
         interpolator = LinearInterpolator()
         addUpdateListener { anim ->
             breathRadians = anim.animatedValue as Float
-            val targetAmp = state.voiceUiState.amplitude
-            val factor = if (targetAmp > smoothedVoiceAmp) 0.45f else 0.16f
-            smoothedVoiceAmp += (targetAmp - smoothedVoiceAmp) * factor
+            val nowMs = SystemClock.uptimeMillis()
+            val dtMs = if (lastPulseFrameMs > 0L) (nowMs - lastPulseFrameMs).toFloat().coerceIn(1f, 64f) else 16f
+            lastPulseFrameMs = nowMs
+
+            // Expressive pow(0.70) curve + dt-independent asymmetric envelopes:
+            // snappy inner core dips cleanly between words while outer aura trails softly
+            val normCeiling = if (currentMetrics().isTablet) 0.14f else 0.24f
+            val gated = ((state.voiceUiState.amplitude - 0.010f) / normCeiling).coerceIn(0f, 1f)
+            val targetAmp = gated.pow(0.70f)
+            val innerTau = if (targetAmp > innerVoiceAmp) 45f else 155f
+            innerVoiceAmp += (targetAmp - innerVoiceAmp) * (1f - exp(-dtMs / innerTau))
+
+            val outerTarget = maxOf(targetAmp, innerVoiceAmp)
+            val outerTau = if (outerTarget > outerVoiceAmp) 85f else 420f
+            outerVoiceAmp += (outerTarget - outerVoiceAmp) * (1f - exp(-dtMs / outerTau))
             invalidate()
         }
     }
@@ -366,10 +430,9 @@ class KeyboardView(
     fun refreshLayout() {
         val w = width.toFloat()
         val h = height.toFloat()
-        topBarBoundsDirty = true
+        val m = refreshCachedMetrics()
         if (w > 0f) {
             val d = density
-            val m = currentMetrics()
             placedKeys = LayoutEngine.computeKeys(
                 rows = state.currentRows(m, w / d),
                 totalWidthPx = w,
@@ -389,19 +452,7 @@ class KeyboardView(
         invalidate()
     }
 
-    fun onClipboardStateChanged() {
-        topBarBoundsDirty = true
-        if (width > 0) {
-            computeTopBarBounds(width.toFloat())
-            computeClipboardPanelBounds(width.toFloat(), height.toFloat())
-        }
-        syncToolbarExpandAnimation(animate = true)
-        syncAiAnimator()
-        invalidate()
-    }
-
     fun onTypingUiChanged() {
-        topBarBoundsDirty = true
         if (width > 0) {
             computeTopBarBounds(width.toFloat())
         }
@@ -415,23 +466,9 @@ class KeyboardView(
         invalidate()
     }
 
-    fun resetTouchState() {
-        cancelTimers()
-        cancelToolbarExpandAnimation(snapToState = true)
-        popupOverlay.dismiss()
-        val wasBackspaceSwipe = inBackspaceSwipe
-        val wasSpaceTrackpad = inSpaceTrackpad
+    private fun clearKeyGestureState() {
         activePointerId = MotionEvent.INVALID_POINTER_ID
         activeKey = null
-        activeVoiceTarget = null
-        inTopBarGesture = false
-        activeTopBarTarget = null
-        isScrollingSuggestions = false
-        canScrollSuggestionGesture = false
-        inClipboardPanelGesture = false
-        activeClipboardTarget = null
-        activeClipboardCardIndex = -1
-        isScrollingClipboard = false
         activeActionConsumedOnDown = false
         inLongPressPicker = false
         pickerUnlockedMove = false
@@ -444,6 +481,24 @@ class KeyboardView(
         spaceTrackpadEligible = false
         inSpaceTrackpad = false
         spaceTrackpadScroller.reset()
+    }
+
+    fun resetTouchState() {
+        cancelTimers()
+        cancelToolbarExpandAnimation()
+        popupOverlay.dismiss()
+        val wasBackspaceSwipe = inBackspaceSwipe
+        val wasSpaceTrackpad = inSpaceTrackpad
+        clearKeyGestureState()
+        activeVoiceTarget = null
+        inTopBarGesture = false
+        activeTopBarTarget = null
+        isScrollingSuggestions = false
+        canScrollSuggestionGesture = false
+        inClipboardPanelGesture = false
+        activeClipboardTarget = null
+        activeClipboardCardIndex = -1
+        isScrollingClipboard = false
         if (wasBackspaceSwipe) {
             listener.onBackspaceSwipeEnd(commit = false)
         }
@@ -456,7 +511,7 @@ class KeyboardView(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val desiredWidth = MeasureSpec.getSize(widthMeasureSpec)
-        val desiredHeight = (currentMetrics().totalHeightDp * density).roundToInt()
+        val desiredHeight = (refreshCachedMetrics().totalHeightDp * density).roundToInt()
         setMeasuredDimension(desiredWidth, resolveSize(desiredHeight, heightMeasureSpec))
     }
 
@@ -466,7 +521,7 @@ class KeyboardView(
             val wf = w.toFloat()
             val hf = h.toFloat()
             val d = density
-            val m = currentMetrics()
+            val m = refreshCachedMetrics()
             placedKeys = LayoutEngine.computeKeys(
                 rows = state.currentRows(m, wf / d),
                 totalWidthPx = wf,
@@ -481,6 +536,8 @@ class KeyboardView(
 
     override fun onConfigurationChanged(newConfig: Configuration?) {
         super.onConfigurationChanged(newConfig)
+        touchSlopPx = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+        cachedVoicePhase = null
         requestLayout()
         refreshLayout()
     }
@@ -494,7 +551,7 @@ class KeyboardView(
     override fun onDetachedFromWindow() {
         pulseAnimator.cancel()
         aiPulseAnimator.cancel()
-        cancelToolbarExpandAnimation(snapToState = true)
+        cancelToolbarExpandAnimation()
         super.onDetachedFromWindow()
         resetTouchState()
     }
@@ -508,9 +565,6 @@ class KeyboardView(
             return
         }
 
-        if (width > 0 && topBarBoundsDirty) {
-            computeTopBarBounds(width.toFloat())
-        }
         drawTopBar(canvas)
 
         if (state.clipboardPanelVisible) {
@@ -549,7 +603,7 @@ class KeyboardView(
             } else if (key.spec.label.isNotEmpty()) {
                 labelPaint.color = contentColor
                 labelPaint.textSize = (key.spec.textSizeDp ?: m.textLetterLowerDp) * d
-                val fm = labelPaint.fontMetrics
+                labelPaint.getFontMetrics(fm)
                 val labelVerticalOffset = if (
                     key.spec.style == KeyStyle.CHARACTER &&
                     state.page == KeyboardPage.LETTERS &&
@@ -607,17 +661,8 @@ class KeyboardView(
 
                 val fadeW = (18f * d).coerceAtMost((innerRight - innerLeft) * 0.35f)
                 if (fadeW > 1f) {
-                    spaceEdgeFadeMatrix.reset()
-                    spaceEdgeFadeMatrix.setScale(fadeW, 1f)
-                    spaceEdgeFadeMatrix.postTranslate(innerLeft, 0f)
-                    spaceEdgeFadeShader.setLocalMatrix(spaceEdgeFadeMatrix)
-                    drawRect(innerLeft, innerTop, innerLeft + fadeW, innerBottom, spaceEdgeFadePaint)
-
-                    spaceEdgeFadeMatrix.reset()
-                    spaceEdgeFadeMatrix.setScale(-fadeW, 1f)
-                    spaceEdgeFadeMatrix.postTranslate(innerRight, 0f)
-                    spaceEdgeFadeShader.setLocalMatrix(spaceEdgeFadeMatrix)
-                    drawRect(innerRight - fadeW, innerTop, innerRight, innerBottom, spaceEdgeFadePaint)
+                    drawHorizontalShader(this, spaceEdgeFadeShader, spaceEdgeFadePaint, innerLeft, innerTop, innerLeft + fadeW, innerBottom, fadeW, innerLeft)
+                    drawHorizontalShader(this, spaceEdgeFadeShader, spaceEdgeFadePaint, innerRight - fadeW, innerTop, innerRight, innerBottom, -fadeW, innerRight)
                 }
             }
         }
@@ -646,8 +691,24 @@ class KeyboardView(
         else -> metrics.hintBaselineDefaultDp
     }
 
+    private fun drawHorizontalShader(
+        canvas: Canvas,
+        shader: LinearGradient,
+        paint: Paint,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        scaleX: Float,
+        translateX: Float,
+    ) {
+        shaderMatrix.setScale(scaleX, 1f)
+        shaderMatrix.postTranslate(translateX, 0f)
+        shader.setLocalMatrix(shaderMatrix)
+        canvas.drawRect(left, top, right, bottom, paint)
+    }
+
     private fun computeTopBarBounds(w: Float) {
-        topBarBoundsDirty = false
         val d = density
         val m = currentMetrics()
         val barH = m.topBarHeightDp * d
@@ -830,7 +891,7 @@ class KeyboardView(
                     scale = 0.90f,
                     color = Theme.TEXT_SPACE,
                 )
-                val fm = leftTextPaint.fontMetrics
+                leftTextPaint.getFontMetrics(fm)
                 val baseline = pillCy - (fm.ascent + fm.descent) * 0.5f
                 val textX = topBarPasteRect.left + 12.5f * d + 13.5f * d + 5.5f * d
                 canvas.drawText(label, textX, baseline, leftTextPaint)
@@ -862,12 +923,8 @@ class KeyboardView(
         if (layout.isCollapsible && p > 0.01f) {
             val backdropLeft = (capLeft - 20f * d).coerceAtLeast(0f)
             val backdropSpan = (width.toFloat() - backdropLeft).coerceAtLeast(1f)
-            overlayBackdropMatrix.reset()
-            overlayBackdropMatrix.setScale(backdropSpan, 1f)
-            overlayBackdropMatrix.postTranslate(backdropLeft, 0f)
-            overlayBackdropShader.setLocalMatrix(overlayBackdropMatrix)
             overlayBackdropPaint.alpha = (255f * p).roundToInt().coerceIn(0, 255)
-            canvas.drawRect(backdropLeft, 0f, width.toFloat(), barH, overlayBackdropPaint)
+            drawHorizontalShader(canvas, overlayBackdropShader, overlayBackdropPaint, backdropLeft, 0f, width.toFloat(), barH, backdropSpan, backdropLeft)
 
             capsuleRectF.set(
                 capLeft - 2.2f * d,
@@ -919,16 +976,13 @@ class KeyboardView(
                                 keyPaint.alpha = alpha
                                 drawCircle(cx, capCy, capHighlightR, keyPaint)
                             }
-                            drawSettingsGearGlyph(
+                            drawSettingsGearIcon(
                                 canvas = this,
                                 cx = cx,
                                 cy = capCy,
-                                density = d,
                                 scale = 1.04f * iconPopScale,
                                 color = Theme.TEXT_MOD,
                                 alpha = alpha,
-                                strokePaint = iconStrokePaint,
-                                path = iconPath,
                             )
                         }
                         ToolbarTool.AI_PROOFREAD -> {
@@ -993,12 +1047,8 @@ class KeyboardView(
                     val fadeW = (15f * d).coerceAtMost((pocketEdgeX - capLeft).coerceAtLeast(0f))
                     if (fadeW > 1f) {
                         val fadeLeft = pocketEdgeX - fadeW
-                        capsulePocketFadeMatrix.reset()
-                        capsulePocketFadeMatrix.setScale(fadeW, 1f)
-                        capsulePocketFadeMatrix.postTranslate(fadeLeft, 0f)
-                        capsulePocketFadeShader.setLocalMatrix(capsulePocketFadeMatrix)
                         capsulePocketFadePaint.alpha = (255f * pocketFadeStrength).roundToInt().coerceIn(0, 255)
-                        drawRect(fadeLeft, capTop, pocketEdgeX, capBottom, capsulePocketFadePaint)
+                        drawHorizontalShader(this, capsulePocketFadeShader, capsulePocketFadePaint, fadeLeft, capTop, pocketEdgeX, capBottom, fadeW, fadeLeft)
                     }
                 }
 
@@ -1025,7 +1075,6 @@ class KeyboardView(
                         canvas = this,
                         cx = toggleCx,
                         cy = capCy,
-                        pointsLeft = true,
                         color = Theme.TEXT_MOD,
                     )
                 }
@@ -1225,8 +1274,8 @@ class KeyboardView(
         if (entries.isNotEmpty()) {
             labelPaint.color = Theme.TEXT_HINT
             labelPaint.textSize = 12.2f * d
-            val countFm = labelPaint.fontMetrics
-            val countBaseline = clipboardCloseRect.centerY() - (countFm.ascent + countFm.descent) * 0.5f
+            labelPaint.getFontMetrics(fm)
+            val countBaseline = clipboardCloseRect.centerY() - (fm.ascent + fm.descent) * 0.5f
             canvas.drawText(
                 "${entries.size} / ${ClipboardController.MAX_HISTORY_ITEMS}",
                 w * 0.5f,
@@ -1241,7 +1290,7 @@ class KeyboardView(
             canvas.drawRoundRect(clipboardClearRect, btnRadius, btnRadius, keyPaint)
             labelPaint.color = Theme.TEXT_MOD
             labelPaint.textSize = 14.2f * d
-            val fm = labelPaint.fontMetrics
+            labelPaint.getFontMetrics(fm)
             val baseline = clipboardClearRect.centerY() - (fm.ascent + fm.descent) * 0.5f
             canvas.drawText(
                 state.language.clearLabel,
@@ -1264,7 +1313,7 @@ class KeyboardView(
         val snippet = formatClipboardPreview(rawText)
         leftTextPaint.color = Theme.TEXT_PRIMARY
         leftTextPaint.textSize = m.textClipboardItemDp * d
-        val fm = leftTextPaint.fontMetrics
+        leftTextPaint.getFontMetrics(fm)
         val textCenterOffset = -(fm.ascent + fm.descent) * 0.5f
 
         val firstCount = leftTextPaint.breakText(snippet, true, maxWidth, null)
@@ -1360,7 +1409,7 @@ class KeyboardView(
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
-                if (inSpaceTrackpad) {
+                if (inSpaceTrackpad || inBackspaceSwipe || inLongPressPicker) {
                     return true
                 }
                 // Multi-touch fast typing: commit current held key immediately before activating new key
@@ -1466,13 +1515,10 @@ class KeyboardView(
     }
 
     private fun handleTopBarTouch(event: MotionEvent): Boolean {
-        if (width > 0 && topBarBoundsDirty) {
-            computeTopBarBounds(width.toFloat())
-        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 cancelTimers()
-                popupOverlay.dismiss()
+                popupOverlay.hide()
                 inTopBarGesture = true
                 isScrollingSuggestions = false
                 activePointerId = event.getPointerId(0)
@@ -1582,11 +1628,18 @@ class KeyboardView(
 
         // Tools inside the right-anchored capsule (active when idle or when expanded)
         val capsuleToolsInteractive = !layout.isCollapsible || state.toolbarExpanded
-        if (capsuleToolsInteractive) {
+        if (capsuleToolsInteractive && layout.capsuleTools.isNotEmpty()) {
             for (placed in layout.capsuleTools) {
                 if (placed.rect.contains(rightEdgeClampedX, clampedY)) {
                     return toolTargetFor(placed.tool)
                 }
+            }
+            // Cover rounded capsule caps & divider gap so edge taps never miss or dismiss
+            val capLeft = layout.capsuleExpandedRect.left
+            val capRight = if (layout.isCollapsible && toggleBox != null) toggleBox.left else width.toFloat()
+            if (x >= capLeft && x <= capRight) {
+                val first = layout.capsuleTools.first()
+                return toolTargetFor(if (x < first.rect.left) first.tool else layout.capsuleTools.last().tool)
             }
         }
 
@@ -1713,7 +1766,7 @@ class KeyboardView(
                 suggestionTextPaint.alpha = alphaInt
                 suggestionTextPaint.textSize = textSizePx
 
-                val fm = suggestionTextPaint.fontMetrics
+                suggestionTextPaint.getFontMetrics(fm)
                 val baseline = visualCy - (fm.ascent + fm.descent) * 0.5f
                 drawText(cand.text, (slotLeft + slotRight) * 0.5f, baseline, suggestionTextPaint)
 
@@ -1734,18 +1787,10 @@ class KeyboardView(
                 .coerceAtMost((stripRight - stripLeft) * 0.3f)
             if (fadeW > 1f) {
                 if (suggestionScrollX > 0.5f || parallaxPx < -0.5f) {
-                    edgeFadeMatrix.reset()
-                    edgeFadeMatrix.setScale(fadeW, 1f)
-                    edgeFadeMatrix.postTranslate(stripLeft, 0f)
-                    edgeFadeShader.setLocalMatrix(edgeFadeMatrix)
-                    drawRect(stripLeft, 0f, stripLeft + fadeW, barH, edgeFadePaint)
+                    drawHorizontalShader(this, edgeFadeShader, edgeFadePaint, stripLeft, 0f, stripLeft + fadeW, barH, fadeW, stripLeft)
                 }
                 if (suggestionScrollX < layout.maxScrollXPx - 0.5f) {
-                    edgeFadeMatrix.reset()
-                    edgeFadeMatrix.setScale(-fadeW, 1f)
-                    edgeFadeMatrix.postTranslate(stripRight, 0f)
-                    edgeFadeShader.setLocalMatrix(edgeFadeMatrix)
-                    drawRect(stripRight - fadeW, 0f, stripRight, barH, edgeFadePaint)
+                    drawHorizontalShader(this, edgeFadeShader, edgeFadePaint, stripRight - fadeW, 0f, stripRight, barH, -fadeW, stripRight)
                 }
             }
         }
@@ -1791,6 +1836,7 @@ class KeyboardView(
                     abs(y - clipboardTouchDownY) > touchSlopPx
                 ) {
                     isScrollingClipboard = true
+                    clipboardLastMoveY = y
                     activeClipboardTarget = null
                     activeClipboardCardIndex = -1
                 }
@@ -2004,20 +2050,7 @@ class KeyboardView(
         val commitY = lastTouchY
 
         popupOverlay.hide()
-        activePointerId = MotionEvent.INVALID_POINTER_ID
-        activeKey = null
-        activeActionConsumedOnDown = false
-        inLongPressPicker = false
-        pickerUnlockedMove = false
-        backspaceRepeatCount = 0
-        backspaceDeferredDelete = false
-        backspaceSwipeBlocked = false
-        inBackspaceSwipe = false
-        backspaceSwipeStep = 0
-        backspaceSwipeMaxSteps = 0
-        spaceTrackpadEligible = false
-        inSpaceTrackpad = false
-        spaceTrackpadScroller.reset()
+        clearKeyGestureState()
 
         if (wasBackspaceSwipe) {
             listener.onBackspaceSwipeEnd(commit = commit)
@@ -2192,7 +2225,7 @@ class KeyboardView(
 
         voiceMicCx = w * 0.5f
         voiceMicCy = (topY + 58f * d) * 0.5f
-        voiceMicRadius = 33f * d
+        voiceMicRadius = (if (m.isTablet) 38f else 33f) * d
     }
 
     private fun findVoiceTargetAt(x: Float, y: Float): VoiceTarget? {
@@ -2236,55 +2269,95 @@ class KeyboardView(
         val ui = state.voiceUiState
         val radius = cornerRadiusPx
 
-        // Status title & secondary hint
-        val statusText = resolveVoiceStatusText(ui)
+        // Status title & secondary hint (cached per phase/error so pulseAnimator does 0 string lookups)
+        if (cachedVoicePhase != ui.phase || cachedVoiceError != ui.errorKind) {
+            cachedVoicePhase = ui.phase
+            cachedVoiceError = ui.errorKind
+            cachedVoiceStatusText = resolveVoiceStatusText(ui)
+            cachedVoiceHintText = when (ui.phase) {
+                VoicePhase.CONNECTING, VoicePhase.LISTENING ->
+                    resources.getString(R.string.voice_hint_tap_to_stop)
+                VoicePhase.ERROR ->
+                    resources.getString(R.string.voice_hint_tap_to_retry)
+                VoicePhase.FINISHING, VoicePhase.IDLE -> null
+            }
+        }
         labelPaint.color = if (ui.phase == VoicePhase.ERROR) {
             Theme.VOICE_ERROR_TEXT
         } else {
             Theme.TEXT_PRIMARY
         }
         labelPaint.textSize = 16.5f * d
-        canvas.drawText(statusText, width * 0.5f, 34f * d, labelPaint)
+        canvas.drawText(cachedVoiceStatusText, width * 0.5f, 34f * d, labelPaint)
 
-        val hintText = when (ui.phase) {
-            VoicePhase.CONNECTING, VoicePhase.LISTENING ->
-                resources.getString(R.string.voice_hint_tap_to_stop)
-            VoicePhase.ERROR ->
-                resources.getString(R.string.voice_hint_tap_to_retry)
-            VoicePhase.FINISHING, VoicePhase.IDLE -> null
-        }
+        val hintText = cachedVoiceHintText
         if (hintText != null) {
             labelPaint.color = Theme.TEXT_HINT
             labelPaint.textSize = 12.8f * d
             canvas.drawText(hintText, width * 0.5f, 54f * d, labelPaint)
         }
 
-        // Animated RMS + idle breathing halos while active
-        if (ui.phase == VoicePhase.CONNECTING ||
+        // Smooth radial voice glow: wide trailing aura + feathered sonic wave crest + snappy inner bloom
+        val isVoiceActive = ui.phase == VoicePhase.CONNECTING ||
             ui.phase == VoicePhase.LISTENING ||
             ui.phase == VoicePhase.FINISHING
-        ) {
-            val breath = 0.05f * (0.5f + 0.5f * sin(breathRadians))
-            val level = (smoothedVoiceAmp + breath).coerceIn(0f, 1f)
-            keyPaint.color = Theme.VOICE_HALO_OUTER
-            canvas.drawCircle(voiceMicCx, voiceMicCy, voiceMicRadius + (7f + 24f * level) * d, keyPaint)
-            keyPaint.color = Theme.VOICE_HALO_INNER
-            canvas.drawCircle(voiceMicCx, voiceMicCy, voiceMicRadius + (3f + 13f * level) * d, keyPaint)
+        val isTablet = currentMetrics().isTablet
+        if (isVoiceActive) {
+            val breath = 0.07f * (0.5f + 0.5f * sin(breathRadians))
+            val outerLevel = (outerVoiceAmp + breath).coerceIn(0f, 1f)
+            val innerLevel = (innerVoiceAmp + breath * 0.6f).coerceIn(0f, 1f)
+            val outerTravel = if (isTablet) 54f else 48f
+            val innerTravel = if (isTablet) 32f else 27f
+
+            drawRadialVoiceLayer(
+                canvas = canvas,
+                shader = voiceGlowShader,
+                paint = voiceGlowPaint,
+                radius = voiceMicRadius + (14f + outerTravel * outerLevel) * d,
+                alpha = (95f + 160f * outerLevel).roundToInt().coerceIn(0, 255),
+            )
+            if (outerVoiceAmp > 0.02f) {
+                // Soft feathered wave crest expands smoothly with speech energy and dissolves in pauses
+                val waveRadius = voiceMicRadius + (10f + (outerTravel + 6f) * outerVoiceAmp) * d
+                val waveAlpha = (210f * outerVoiceAmp * (1f - 0.25f * outerVoiceAmp))
+                    .roundToInt()
+                    .coerceIn(0, 255)
+                drawRadialVoiceLayer(
+                    canvas = canvas,
+                    shader = voiceWaveShader,
+                    paint = voiceWavePaint,
+                    radius = waveRadius,
+                    alpha = waveAlpha,
+                )
+            }
+            drawRadialVoiceLayer(
+                canvas = canvas,
+                shader = voiceGlowShader,
+                paint = voiceGlowPaint,
+                radius = voiceMicRadius + (7f + innerTravel * innerLevel) * d,
+                alpha = (145f + 110f * innerLevel).roundToInt().coerceIn(0, 255),
+            )
         }
 
-        // Center microphone circle
+        // Center microphone circle with subtle elastic voice swell
         val micPressed = activeVoiceTarget == VoiceTarget.MIC
         keyPaint.color = if (ui.phase == VoicePhase.ERROR) {
             if (micPressed) Theme.KEY_CHAR_PRESSED_BG else Theme.KEY_CHAR_BG
         } else {
             if (micPressed) Theme.KEY_ENTER_PRESSED_BG else Theme.KEY_ENTER_BG
         }
-        canvas.drawCircle(voiceMicCx, voiceMicCy, voiceMicRadius, keyPaint)
+        val maxBtnSwell = if (isTablet) 4.0f else 3.2f
+        val activeMicRadius = if (isVoiceActive) {
+            voiceMicRadius + (maxBtnSwell * innerVoiceAmp) * d
+        } else {
+            voiceMicRadius
+        }
+        canvas.drawCircle(voiceMicCx, voiceMicCy, activeMicRadius, keyPaint)
         drawMicrophoneIcon(
             canvas = canvas,
             cx = voiceMicCx,
             cy = voiceMicCy,
-            scale = 1.75f,
+            scale = if (isTablet) 2.0f else 1.75f,
             color = Theme.TEXT_ENTER,
         )
 
@@ -2322,6 +2395,20 @@ class KeyboardView(
         drawEnterIcon(canvas, voiceEnterRect.centerX(), voiceEnterRect.centerY(), state.enterAction, iconSc)
     }
 
+    private fun drawRadialVoiceLayer(
+        canvas: Canvas,
+        shader: RadialGradient,
+        paint: Paint,
+        radius: Float,
+        alpha: Int,
+    ) {
+        shaderMatrix.setScale(radius, radius)
+        shaderMatrix.postTranslate(voiceMicCx, voiceMicCy)
+        shader.setLocalMatrix(shaderMatrix)
+        paint.alpha = alpha
+        canvas.drawCircle(voiceMicCx, voiceMicCy, radius, paint)
+    }
+
     private fun resolveVoiceStatusText(ui: VoiceUiState): String = when (ui.phase) {
         VoicePhase.CONNECTING -> resources.getString(R.string.voice_status_connecting)
         VoicePhase.LISTENING, VoicePhase.IDLE -> resources.getString(R.string.voice_status_listening)
@@ -2344,13 +2431,16 @@ class KeyboardView(
                 ui.phase == VoicePhase.FINISHING)
         if (shouldAnimate) {
             if (!pulseAnimator.isStarted) {
+                lastPulseFrameMs = 0L
                 pulseAnimator.start()
             }
         } else {
             if (pulseAnimator.isStarted) {
                 pulseAnimator.cancel()
             }
-            smoothedVoiceAmp = 0f
+            lastPulseFrameMs = 0L
+            innerVoiceAmp = 0f
+            outerVoiceAmp = 0f
         }
     }
 
@@ -2408,17 +2498,15 @@ class KeyboardView(
         }
     }
 
-    private fun cancelToolbarExpandAnimation(snapToState: Boolean) {
+    private fun cancelToolbarExpandAnimation() {
         toolbarExpandAnimator?.cancel()
         toolbarExpandAnimator = null
-        if (snapToState) {
-            val collapsible = currentTopBarLayout?.isCollapsible == true
-            val desired = collapsible && state.toolbarExpanded
-            toolbarExpandTarget = desired
-            val snapped = if (desired) 1f else 0f
-            toolbarExpandProgress = snapped
-            chevronRotateProgress = snapped
-        }
+        val collapsible = currentTopBarLayout?.isCollapsible == true
+        val desired = collapsible && state.toolbarExpanded
+        toolbarExpandTarget = desired
+        val snapped = if (desired) 1f else 0f
+        toolbarExpandProgress = snapped
+        chevronRotateProgress = snapped
     }
 
     private fun syncAiAnimator() {
@@ -2475,7 +2563,6 @@ class KeyboardView(
         canvas: Canvas,
         cx: Float,
         cy: Float,
-        pointsLeft: Boolean,
         color: Int,
     ) {
         val s = density
@@ -2484,16 +2571,43 @@ class KeyboardView(
         val halfH = 6.2f * s
         val dx = 3.1f * s
         iconPath.reset()
-        if (pointsLeft) {
-            iconPath.moveTo(cx + dx, cy - halfH)
-            iconPath.lineTo(cx - dx, cy)
-            iconPath.lineTo(cx + dx, cy + halfH)
-        } else {
-            iconPath.moveTo(cx - dx, cy - halfH)
-            iconPath.lineTo(cx + dx, cy)
-            iconPath.lineTo(cx - dx, cy + halfH)
-        }
+        iconPath.moveTo(cx + dx, cy - halfH)
+        iconPath.lineTo(cx - dx, cy)
+        iconPath.lineTo(cx + dx, cy + halfH)
         canvas.drawPath(iconPath, iconStrokePaint)
+    }
+
+    private fun drawSettingsGearIcon(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        scale: Float,
+        color: Int,
+        alpha: Int = 255,
+    ) {
+        val s = density * scale
+        iconStrokePaint.color = color
+        if (alpha < 255) iconStrokePaint.alpha = alpha
+        iconStrokePaint.strokeWidth = (1.65f * s).coerceAtLeast(1.05f * density)
+
+        val teeth = 8
+        val step = (Math.PI * 2.0 / teeth).toFloat()
+        val rInner = 7.0f * s
+        val rOuter = 9.4f * s
+
+        iconPath.reset()
+        for (i in 0 until teeth) {
+            val base = i * step
+            val x0 = cx + rInner * cos(base)
+            val y0 = cy + rInner * sin(base)
+            if (i == 0) iconPath.moveTo(x0, y0) else iconPath.lineTo(x0, y0)
+            iconPath.lineTo(cx + rOuter * cos(base + step * 0.17f), cy + rOuter * sin(base + step * 0.17f))
+            iconPath.lineTo(cx + rOuter * cos(base + step * 0.50f), cy + rOuter * sin(base + step * 0.50f))
+            iconPath.lineTo(cx + rInner * cos(base + step * 0.67f), cy + rInner * sin(base + step * 0.67f))
+        }
+        iconPath.close()
+        canvas.drawPath(iconPath, iconStrokePaint)
+        canvas.drawCircle(cx, cy, 3.1f * s, iconStrokePaint)
     }
 
     private fun drawAiSparklesIcon(
@@ -2504,17 +2618,23 @@ class KeyboardView(
         color: Int,
         alpha: Int = 255,
     ) {
-        drawAiSparklesGlyph(
-            canvas = canvas,
-            cx = cx,
-            cy = cy,
-            density = density,
-            scale = scale,
-            color = color,
-            alpha = alpha,
-            fillPaint = iconFillPaint,
-            path = iconPath,
-        )
+        val s = density * scale
+        iconFillPaint.color = color
+        if (alpha < 255) iconFillPaint.alpha = alpha
+        drawFourPointStar(canvas, cx - 2.0f * s, cy + 1.2f * s, 7.4f * s, 2.0f * s)
+        drawFourPointStar(canvas, cx + 6.0f * s, cy - 5.6f * s, 3.5f * s, 0.95f * s)
+        canvas.drawCircle(cx + 5.6f * s, cy + 5.6f * s, 1.05f * s, iconFillPaint)
+    }
+
+    private fun drawFourPointStar(canvas: Canvas, cx: Float, cy: Float, outerR: Float, innerR: Float) {
+        iconPath.reset()
+        iconPath.moveTo(cx, cy - outerR)
+        iconPath.quadTo(cx + innerR * 0.45f, cy - innerR * 0.45f, cx + outerR, cy)
+        iconPath.quadTo(cx + innerR * 0.45f, cy + innerR * 0.45f, cx, cy + outerR)
+        iconPath.quadTo(cx - innerR * 0.45f, cy + innerR * 0.45f, cx - outerR, cy)
+        iconPath.quadTo(cx - innerR * 0.45f, cy - innerR * 0.45f, cx, cy - outerR)
+        iconPath.close()
+        canvas.drawPath(iconPath, iconFillPaint)
     }
 
     private fun drawUndoArrowIcon(
@@ -2547,18 +2667,47 @@ class KeyboardView(
         color: Int,
         alpha: Int = 255,
     ) {
-        drawClipboardGlyph(
-            canvas = canvas,
-            cx = cx,
-            cy = cy,
-            density = density,
-            scale = scale,
-            color = color,
-            alpha = alpha,
-            strokePaint = iconStrokePaint,
-            path = iconPath,
-            rectF = drawRectF,
-        )
+        val s = density * scale
+        iconStrokePaint.color = color
+        iconStrokePaint.alpha = alpha
+        iconStrokePaint.strokeWidth = 1.65f * s
+
+        val left = cx - 7.2f * s
+        val right = cx + 5.0f * s
+        val top = cy - 6.3f * s
+        val bottom = cy + 7.7f * s
+        val corner = 1.7f * s
+        val tabLeft = cx - 4.1f * s
+        val tabRight = cx + 1.9f * s
+
+        iconPath.reset()
+        iconPath.moveTo(tabLeft, top)
+        iconPath.lineTo(left + corner, top)
+        iconPath.quadTo(left, top, left, top + corner)
+        iconPath.lineTo(left, bottom - corner)
+        iconPath.quadTo(left, bottom, left + corner, bottom)
+        iconPath.lineTo(cx - 1.6f * s, bottom)
+        canvas.drawPath(iconPath, iconStrokePaint)
+
+        iconPath.reset()
+        iconPath.moveTo(tabRight, top)
+        iconPath.lineTo(right - corner, top)
+        iconPath.quadTo(right, top, right, top + corner)
+        iconPath.lineTo(right, cy - 1.5f * s)
+        canvas.drawPath(iconPath, iconStrokePaint)
+
+        drawRectF.set(tabLeft, cy - 8.1f * s, tabRight, cy - 4.8f * s)
+        canvas.drawRoundRect(drawRectF, 1.2f * s, 1.2f * s, iconStrokePaint)
+
+        val clockCx = cx + 3.9f * s
+        val clockCy = cy + 4.2f * s
+        canvas.drawCircle(clockCx, clockCy, 4.25f * s, iconStrokePaint)
+
+        iconPath.reset()
+        iconPath.moveTo(clockCx, clockCy - 2.15f * s)
+        iconPath.lineTo(clockCx, clockCy + 0.1f * s)
+        iconPath.lineTo(clockCx + 1.65f * s, clockCy + 1.05f * s)
+        canvas.drawPath(iconPath, iconStrokePaint)
     }
 
     private fun drawPasteIcon(
@@ -2628,8 +2777,7 @@ class KeyboardView(
         canvas.drawRoundRect(drawRectF, 2.4f * s, 2.4f * s, iconStrokePaint)
 
         val dotR = 1.15f * s
-        val cols = floatArrayOf(-6.6f, -2.2f, 2.2f, 6.6f)
-        for (dx in cols) {
+        for (dx in KEYBOARD_RETURN_DOT_COLS) {
             canvas.drawCircle(cx + dx * s, cy - 3.0f * s, dotR, iconFillPaint)
             canvas.drawCircle(cx + dx * s, cy + 0.3f * s, dotR, iconFillPaint)
         }
@@ -2773,7 +2921,7 @@ class KeyboardView(
     private fun drawNumpad1234Icon(canvas: Canvas, cx: Float, cy: Float, scale: Float = 1f) {
         val s = density * scale
         labelPaint.textSize = 15.0f * s
-        val fm = labelPaint.fontMetrics
+        labelPaint.getFontMetrics(fm)
         val baselineShift = -(fm.ascent + fm.descent) * 0.5f
         val dx = 7.0f * s
         val dy = 8.0f * s
@@ -2787,150 +2935,7 @@ class KeyboardView(
         private const val CLIPBOARD_CARD_HEIGHT_DP: Float = 48.0f
         private const val CLIPBOARD_CARD_GAP_DP: Float = 6.0f
         private val EMPTY_FLOAT_ARRAY = FloatArray(0)
-
-        internal fun drawSettingsGearGlyph(
-            canvas: Canvas,
-            cx: Float,
-            cy: Float,
-            density: Float,
-            scale: Float,
-            color: Int,
-            alpha: Int = 255,
-            strokePaint: Paint,
-            path: Path,
-        ) {
-            val s = density * scale
-            strokePaint.color = color
-            if (alpha < 255) strokePaint.alpha = alpha
-            strokePaint.strokeWidth = (1.65f * s).coerceAtLeast(1.05f * density)
-
-            val teeth = 8
-            val step = (Math.PI * 2.0 / teeth).toFloat()
-            val rInner = 7.0f * s
-            val rOuter = 9.4f * s
-
-            path.reset()
-            for (i in 0 until teeth) {
-                val base = i * step
-                val a0 = base
-                val a1 = base + step * 0.17f
-                val a2 = base + step * 0.50f
-                val a3 = base + step * 0.67f
-
-                val x0 = cx + rInner * cos(a0)
-                val y0 = cy + rInner * sin(a0)
-                if (i == 0) {
-                    path.moveTo(x0, y0)
-                } else {
-                    path.lineTo(x0, y0)
-                }
-                path.lineTo(cx + rOuter * cos(a1), cy + rOuter * sin(a1))
-                path.lineTo(cx + rOuter * cos(a2), cy + rOuter * sin(a2))
-                path.lineTo(cx + rInner * cos(a3), cy + rInner * sin(a3))
-            }
-            path.close()
-            canvas.drawPath(path, strokePaint)
-            canvas.drawCircle(cx, cy, 3.1f * s, strokePaint)
-        }
-
-        internal fun drawAiSparklesGlyph(
-            canvas: Canvas,
-            cx: Float,
-            cy: Float,
-            density: Float,
-            scale: Float,
-            color: Int,
-            alpha: Int = 255,
-            fillPaint: Paint,
-            path: Path,
-        ) {
-            val s = density * scale
-            fillPaint.color = color
-            if (alpha < 255) fillPaint.alpha = alpha
-
-            drawFourPointStarPath(canvas, cx - 2.0f * s, cy + 1.2f * s, 7.4f * s, 2.0f * s, fillPaint, path)
-            drawFourPointStarPath(canvas, cx + 6.0f * s, cy - 5.6f * s, 3.5f * s, 0.95f * s, fillPaint, path)
-            canvas.drawCircle(cx + 5.6f * s, cy + 5.6f * s, 1.05f * s, fillPaint)
-        }
-
-        private fun drawFourPointStarPath(
-            canvas: Canvas,
-            cx: Float,
-            cy: Float,
-            outerR: Float,
-            innerR: Float,
-            fillPaint: Paint,
-            path: Path,
-        ) {
-            path.reset()
-            path.moveTo(cx, cy - outerR)
-            path.quadTo(cx + innerR * 0.45f, cy - innerR * 0.45f, cx + outerR, cy)
-            path.quadTo(cx + innerR * 0.45f, cy + innerR * 0.45f, cx, cy + outerR)
-            path.quadTo(cx - innerR * 0.45f, cy + innerR * 0.45f, cx - outerR, cy)
-            path.quadTo(cx - innerR * 0.45f, cy - innerR * 0.45f, cx, cy - outerR)
-            path.close()
-            canvas.drawPath(path, fillPaint)
-        }
-
-        internal fun drawClipboardGlyph(
-            canvas: Canvas,
-            cx: Float,
-            cy: Float,
-            density: Float,
-            scale: Float,
-            color: Int,
-            alpha: Int = 255,
-            strokePaint: Paint,
-            path: Path,
-            rectF: RectF,
-        ) {
-            val s = density * scale
-            strokePaint.color = color
-            strokePaint.alpha = alpha
-            strokePaint.strokeWidth = 1.65f * s
-
-            val left = cx - 7.2f * s
-            val right = cx + 5.0f * s
-            val top = cy - 6.3f * s
-            val bottom = cy + 7.7f * s
-            val corner = 1.7f * s
-            val tabLeft = cx - 4.1f * s
-            val tabRight = cx + 1.9f * s
-
-            // Left & bottom-left board outline (cut cleanly around bottom-right clock badge)
-            path.reset()
-            path.moveTo(tabLeft, top)
-            path.lineTo(left + corner, top)
-            path.quadTo(left, top, left, top + corner)
-            path.lineTo(left, bottom - corner)
-            path.quadTo(left, bottom, left + corner, bottom)
-            path.lineTo(cx - 1.6f * s, bottom)
-            canvas.drawPath(path, strokePaint)
-
-            // Upper-right board outline
-            path.reset()
-            path.moveTo(tabRight, top)
-            path.lineTo(right - corner, top)
-            path.quadTo(right, top, right, top + corner)
-            path.lineTo(right, cy - 1.5f * s)
-            canvas.drawPath(path, strokePaint)
-
-            // Top clipboard clip tab
-            rectF.set(tabLeft, cy - 8.1f * s, tabRight, cy - 4.8f * s)
-            canvas.drawRoundRect(rectF, 1.2f * s, 1.2f * s, strokePaint)
-
-            // Bottom-right circular clock badge (Clipboard History)
-            val clockCx = cx + 3.9f * s
-            val clockCy = cy + 4.2f * s
-            val clockR = 4.25f * s
-            canvas.drawCircle(clockCx, clockCy, clockR, strokePaint)
-
-            path.reset()
-            path.moveTo(clockCx, clockCy - 2.15f * s)
-            path.lineTo(clockCx, clockCy + 0.1f * s)
-            path.lineTo(clockCx + 1.65f * s, clockCy + 1.05f * s)
-            canvas.drawPath(path, strokePaint)
-        }
+        private val KEYBOARD_RETURN_DOT_COLS = floatArrayOf(-6.6f, -2.2f, 2.2f, 6.6f)
 
         internal fun drawPasteGlyph(
             canvas: Canvas,
@@ -2940,22 +2945,6 @@ class KeyboardView(
             scale: Float,
             color: Int,
             alpha: Int = 255,
-            strokePaint: Paint,
-            path: Path,
-            rectF: RectF,
-        ) {
-            // Classic clean Material content_paste clipboard (empty interior)
-            drawClipboardBoardOutline(canvas, cx, cy, density, scale, color, alpha, strokePaint, path, rectF)
-        }
-
-        private fun drawClipboardBoardOutline(
-            canvas: Canvas,
-            cx: Float,
-            cy: Float,
-            density: Float,
-            scale: Float,
-            color: Int,
-            alpha: Int,
             strokePaint: Paint,
             path: Path,
             rectF: RectF,

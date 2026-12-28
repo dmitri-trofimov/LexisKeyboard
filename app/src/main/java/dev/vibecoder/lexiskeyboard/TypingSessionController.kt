@@ -57,6 +57,7 @@ class TypingSessionController(
     var suggestionsEnabled: Boolean = KeyboardSettings.DEFAULT_SUGGESTIONS_ENABLED
     var autoCorrectEnabled: Boolean = KeyboardSettings.DEFAULT_AUTOCORRECT_ENABLED
     var restoreRussianYoEnabled: Boolean = KeyboardSettings.DEFAULT_RESTORE_RUSSIAN_YO
+    var autoCapitalizationEnabled: Boolean = KeyboardSettings.DEFAULT_AUTO_CAPITALIZATION
     var doubleSpacePeriodEnabled: Boolean = KeyboardSettings.DEFAULT_DOUBLE_SPACE_PERIOD
     var cloudSuggestionsEnabled: Boolean = KeyboardSettings.DEFAULT_CLOUD_SUGGESTIONS_ENABLED
     var aiProofreadEnabled: Boolean = KeyboardSettings.DEFAULT_AI_PROOFREAD_ENABLED
@@ -80,7 +81,6 @@ class TypingSessionController(
     private var undoAutocorrect: UndoAutocorrectState? = null
     private var proofreadUndo: ProofreadUndoSnapshot? = null
     private var isProofreadingInFlight: Boolean = false
-    private var internalMutationGeneration: Int = 0
     private var expectedInternalCommitTail: String? = null
     private var pendingPreComposingCommitEcho: Boolean = false
     private var pendingCloudContext: String = ""
@@ -131,6 +131,11 @@ class TypingSessionController(
         cancelPendingCloudAndProofread()
         clearTransientState()
         aiProofreadUiState = AiProofreadUiState.HIDDEN
+    }
+
+    fun cancelPendingAi(editor: EditorAccessor?) {
+        cancelPendingCloudAndProofread()
+        refreshProofreadAvailability(editor)
     }
 
     fun onLanguageOrPageChanged(
@@ -198,12 +203,18 @@ class TypingSessionController(
         viewHeightPx: Float = 0f,
         topBarHeightPx: Float = 0f,
     ): String {
-        cancelContinuationsOnly()
+        cancelPendingCloudAndProofread()
         clearProofreadUndoIfAny()
         if (editor == null || text.isEmpty()) return text
 
-        if (!isFieldEligibleForPredictions || currentPage != KeyboardPage.LETTERS && !isMidWordConnector(text)) {
+        if (!isFieldEligibleForPredictions) {
             finalizeActiveComposingIfAny(editor)
+            commitNonWordText(text, editor)
+            refreshProofreadAvailability(editor)
+            return text
+        }
+
+        if (currentPage != KeyboardPage.LETTERS && !isMidWordConnector(text)) {
             commitNonWordText(text, editor)
             refreshProofreadAvailability(editor)
             return text
@@ -228,7 +239,6 @@ class TypingSessionController(
         if (composingWord.isEmpty() && editor.selectedText().isNullOrEmpty()) {
             val after = editor.textAfterCursor(2)?.toString().orEmpty()
             if (startsWithWordChar(after)) {
-                internalMutationGeneration++
                 recordInternalCommitTail(text)
                 editor.commitText(text)
                 currentEvaluation = SuggestionEvaluation.EMPTY
@@ -249,7 +259,6 @@ class TypingSessionController(
                 cacheComposingPrefix(prefixBefore, after, editor)
                 populateComposingFromExistingWord(existingWord)
                 appendTextToComposing(text, engine, touchXPx, touchYPx, viewWidthPx, density, viewHeightPx, topBarHeightPx)
-                internalMutationGeneration++
                 editor.beginBatchEdit()
                 editor.deleteSurroundingText(existingWord.length, 0)
                 editor.setComposingText(composingWord.toString())
@@ -257,12 +266,10 @@ class TypingSessionController(
             } else {
                 cacheComposingPrefix(rawBefore, after, editor)
                 appendTextToComposing(text, engine, touchXPx, touchYPx, viewWidthPx, density, viewHeightPx, topBarHeightPx)
-                internalMutationGeneration++
                 editor.setComposingText(composingWord.toString())
             }
         } else {
             appendTextToComposing(text, engine, touchXPx, touchYPx, viewWidthPx, density, viewHeightPx, topBarHeightPx)
-            internalMutationGeneration++
             editor.setComposingText(composingWord.toString())
         }
 
@@ -279,7 +286,7 @@ class TypingSessionController(
         editor: EditorAccessor?,
         shouldCapitalizeNextEvaluator: (committedSuffix: String) -> Boolean,
     ): String {
-        cancelContinuationsOnly()
+        cancelPendingCloudAndProofread()
         clearProofreadUndoIfAny()
         if (editor == null) return " "
 
@@ -311,7 +318,6 @@ class TypingSessionController(
             )
 
             val spanToCommit = "$finalWord "
-            internalMutationGeneration++
             recordInternalCommitTail(spanToCommit)
             editor.beginBatchEdit()
             editor.commitText(spanToCommit)
@@ -372,7 +378,6 @@ class TypingSessionController(
                 before[before.length - 1] == ' ' &&
                 before[before.length - 2].isLetterOrDigit()
             ) {
-                internalMutationGeneration++
                 recordInternalCommitTail(". ")
                 editor.beginBatchEdit()
                 editor.deleteSurroundingText(1, 0)
@@ -386,7 +391,6 @@ class TypingSessionController(
         }
 
         phantomSpacePending = false
-        internalMutationGeneration++
         recordInternalCommitTail(" ")
         editor.commitText(" ")
         refreshIdleSuggestions(editor, scheduleCloud = true)
@@ -405,7 +409,7 @@ class TypingSessionController(
     ): String? {
         if (editor == null) return null
         val cand = currentEvaluation.slots.getOrNull(slotIndex) ?: return null
-        cancelContinuationsOnly()
+        cancelPendingCloudAndProofread()
         clearProofreadUndoIfAny()
 
         val engine = getEngine()
@@ -422,7 +426,6 @@ class TypingSessionController(
         }
         val committedSpan = "$wordToCommit "
 
-        internalMutationGeneration++
         recordInternalCommitTail(committedSpan)
         editor.beginBatchEdit()
         editor.commitText(committedSpan)
@@ -475,7 +478,7 @@ class TypingSessionController(
      * present. Returns `true` if handled here, or `false` if normal grapheme deletion should run.
      */
     fun onBackspacePressed(editor: EditorAccessor?): Boolean {
-        cancelContinuationsOnly()
+        cancelPendingCloudAndProofread()
         if (editor == null) return false
 
         // 1. One-tap undo of `✨` AI proofread
@@ -484,7 +487,6 @@ class TypingSessionController(
             proofreadUndo = null
             val currentFull = editor.fullFieldText()
             if (currentFull == null || currentFull == snap.replacedFullText) {
-                internalMutationGeneration++
                 recordInternalCommitTail(snap.originalFullText)
                 editor.replaceAllText(snap.originalFullText)
                 clearComposingBuffersOnly()
@@ -500,7 +502,6 @@ class TypingSessionController(
             undoAutocorrect = null
             val before = editor.textBeforeCursor(undo.committedSpan.length)?.toString()
             if (before == undo.committedSpan) {
-                internalMutationGeneration++
                 editor.beginBatchEdit()
                 editor.deleteSurroundingText(undo.committedSpan.length, 0)
                 if (undo.trailingPunct.isEmpty()) {
@@ -544,7 +545,6 @@ class TypingSessionController(
             suppressedAutocorrectWord = null
             learnSuppressedWordOnSpace = false
             phantomSpacePending = false
-            internalMutationGeneration++
             if (composingWord.isEmpty()) {
                 clearComposingBuffersOnly()
                 expectedInternalCommitTail = null
@@ -582,7 +582,6 @@ class TypingSessionController(
                         suppressedAutocorrectWord = trailingWord
                         learnSuppressedWordOnSpace = false
                         phantomSpacePending = false
-                        internalMutationGeneration++
                         editor.beginBatchEdit()
                         editor.deleteSurroundingText(delLen + trailingWord.length, 0)
                         editor.setComposingText(trailingWord)
@@ -606,7 +605,7 @@ class TypingSessionController(
      * graphemes still to be deleted directly from the editor (`0` if fully handled here).
      */
     fun onBackspaceRepeat(editor: EditorAccessor?, graphemeCount: Int): Int {
-        cancelContinuationsOnly()
+        cancelPendingCloudAndProofread()
         clearProofreadUndoIfAny()
         undoAutocorrect = null
         phantomSpacePending = false
@@ -630,7 +629,6 @@ class TypingSessionController(
             }
             suppressedAutocorrectWord = null
             learnSuppressedWordOnSpace = false
-            internalMutationGeneration++
             if (composingWord.isEmpty()) {
                 clearComposingBuffersOnly()
                 expectedInternalCommitTail = null
@@ -658,7 +656,7 @@ class TypingSessionController(
     }
 
     fun onEnterOrExternalInsertion(editor: EditorAccessor?, finalizeFirst: Boolean = true) {
-        cancelContinuationsOnly()
+        cancelPendingCloudAndProofread()
         clearProofreadUndoIfAny()
         if (finalizeFirst) {
             finalizeActiveComposingIfAny(editor)
@@ -730,6 +728,9 @@ class TypingSessionController(
             }
             pendingPreComposingCommitEcho = false
             cancelContinuationsOnly()
+            if (hasComposingInEditor) {
+                editor?.finishComposingText()
+            }
             clearComposingBuffersOnly()
             phantomSpacePending = false
             undoAutocorrect = null
@@ -749,7 +750,14 @@ class TypingSessionController(
                 }
             }
             expectedInternalCommitTail = null
-            if (newSelStart != newSelEnd || kotlin.math.abs(newSelStart - oldSelStart) > 1) {
+            val snap = proofreadUndo
+            if (snap != null) {
+                val currentFull = editor?.fullFieldText()
+                if (currentFull != null && currentFull != snap.replacedFullText) {
+                    proofreadUndo = null
+                }
+            }
+            if (newSelStart != newSelEnd || kotlin.math.abs(newSelStart - oldSelStart) > 1 || snap != null && proofreadUndo == null) {
                 cancelContinuationsOnly()
                 phantomSpacePending = false
                 undoAutocorrect = null
@@ -778,11 +786,13 @@ class TypingSessionController(
                 val snap = proofreadUndo
                 proofreadUndo = null
                 if (snap != null && editor != null) {
-                    internalMutationGeneration++
-                    recordInternalCommitTail(snap.originalFullText)
-                    editor.replaceAllText(snap.originalFullText)
-                    clearComposingBuffersOnly()
-                    refreshIdleSuggestions(editor, scheduleCloud = false)
+                    val currentFull = editor.fullFieldText()
+                    if (currentFull == null || currentFull == snap.replacedFullText) {
+                        recordInternalCommitTail(snap.originalFullText)
+                        editor.replaceAllText(snap.originalFullText)
+                        clearComposingBuffersOnly()
+                        refreshIdleSuggestions(editor, scheduleCloud = false)
+                    }
                 }
                 refreshProofreadAvailability(editor)
                 onUiStateChanged()
@@ -819,7 +829,6 @@ class TypingSessionController(
                             val currentNow = editor.fullFieldText() ?: buildFallbackFieldText(editor)
                             // Only apply if user did not keep editing the field while waiting
                             if (currentNow.trim() == fullText.trim()) {
-                                internalMutationGeneration++
                                 recordInternalCommitTail(corrected)
                                 editor.replaceAllText(corrected)
                                 proofreadUndo = ProofreadUndoSnapshot(
@@ -849,7 +858,6 @@ class TypingSessionController(
 
     fun finalizeActiveComposingIfAny(editor: EditorAccessor?) {
         if (composingWord.isNotEmpty()) {
-            internalMutationGeneration++
             editor?.finishComposingText()
             clearComposingBuffersOnly()
         }
@@ -868,18 +876,25 @@ class TypingSessionController(
             } else {
                 typed
             }
-            val langCode = autoCand?.langCode
-                ?: if (currentLanguage == Language.RU) BinaryLexicon.LANG_RU else BinaryLexicon.LANG_EN
+            val langCode = resolveWordLangCode(
+                finalWord,
+                autoCand?.langCode
+                    ?: if (currentLanguage == Language.RU) BinaryLexicon.LANG_RU else BinaryLexicon.LANG_EN,
+            )
             val combined = finalWord + text
 
-            internalMutationGeneration++
             recordInternalCommitTail(combined)
             editor.beginBatchEdit()
             editor.commitText(combined)
             editor.endBatchEdit()
 
             if (isPersonalizedLearningAllowed && engine != null) {
-                if (finalWord == typed &&
+                if (learnSuppressedWordOnSpace &&
+                    suppressedAutocorrectWord != null &&
+                    suppressedAutocorrectWord.equals(typed, ignoreCase = true)
+                ) {
+                    engine.personalDictionary.learnWord(typed, langCode)
+                } else if (finalWord == typed &&
                     finalWord.length >= 3 &&
                     !engine.isKnownDictionaryWord(currentLanguage, finalWord)
                 ) {
@@ -910,7 +925,6 @@ class TypingSessionController(
         if (phantomSpacePending && isSpaceAbsorbingPunctuation(text)) {
             val prevOne = editor.textBeforeCursor(1)?.toString()
             if (prevOne == " ") {
-                internalMutationGeneration++
                 recordInternalCommitTail(text)
                 editor.beginBatchEdit()
                 editor.deleteSurroundingText(1, 0)
@@ -923,7 +937,6 @@ class TypingSessionController(
         }
 
         phantomSpacePending = false
-        internalMutationGeneration++
         recordInternalCommitTail(text)
         editor.commitText(text)
         currentEvaluation = SuggestionEvaluation.EMPTY
@@ -965,7 +978,9 @@ class TypingSessionController(
             return
         }
         val effectiveCaps = AutoCapitalizer.effectiveCapsMode(currentInputType)
-        val capNext = effectiveCaps != 0 && AutoCapitalizer.shouldCapitalize(rawBefore, effectiveCaps)
+        val capNext = autoCapitalizationEnabled &&
+            effectiveCaps != 0 &&
+            AutoCapitalizer.shouldCapitalize(rawBefore, effectiveCaps)
         currentEvaluation = getEngine()?.predictNextWord(currentLanguage, recentWords, capNext)
             ?: SuggestionEvaluation.EMPTY
         if (scheduleCloud) {
@@ -1019,7 +1034,9 @@ class TypingSessionController(
 
         val langSnapshot = currentLanguage
         val effectiveCaps = AutoCapitalizer.effectiveCapsMode(currentInputType)
-        val capNext = effectiveCaps != 0 && AutoCapitalizer.shouldCapitalize(ctx, effectiveCaps)
+        val capNext = autoCapitalizationEnabled &&
+            effectiveCaps != 0 &&
+            AutoCapitalizer.shouldCapitalize(ctx, effectiveCaps)
 
         client.requestContinuations(
             apiKey = apiKey,
@@ -1167,7 +1184,7 @@ class TypingSessionController(
                 density = density,
                 viewHeightPx = viewHeightPx,
                 topBarHeightPx = topBarHeightPx,
-            ) ?: SpatialTouchModel.TapSample(piece[0], piece[0].isUpperCase(), -1f, -1f)
+            ) ?: SpatialTouchModel.TapSample(piece[0], -1f, -1f)
             composingWord.append(piece)
             composingTaps.add(tap)
         }
@@ -1182,7 +1199,7 @@ class TypingSessionController(
             composingWord.append(ch)
             composingTaps.add(
                 spatial?.createTap(s)
-                    ?: SpatialTouchModel.TapSample(ch, ch.isUpperCase(), -1f, -1f),
+                    ?: SpatialTouchModel.TapSample(ch, -1f, -1f),
             )
         }
     }
@@ -1302,7 +1319,6 @@ class TypingSessionController(
         }
 
         // Android InputType & EditorInfo flags mirrored as pure constants for JVM unit tests
-        const val TYPE_TEXT_FLAG_AUTO_COMPLETE: Int = 0x00010000
         const val TYPE_TEXT_FLAG_NO_SUGGESTIONS: Int = 0x00080000
         const val IME_FLAG_NO_PERSONALIZED_LEARNING: Int = 0x01000000
 
@@ -1313,18 +1329,7 @@ class TypingSessionController(
             if ((inputType and TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0) {
                 return false
             }
-            return when (inputType and KeyboardState.TYPE_MASK_VARIATION) {
-                AutoCapitalizer.TYPE_TEXT_VARIATION_URI,
-                AutoCapitalizer.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
-                AutoCapitalizer.TYPE_TEXT_VARIATION_PASSWORD,
-                AutoCapitalizer.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
-                AutoCapitalizer.TYPE_TEXT_VARIATION_FILTER,
-                AutoCapitalizer.TYPE_TEXT_VARIATION_PHONETIC,
-                AutoCapitalizer.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
-                AutoCapitalizer.TYPE_TEXT_VARIATION_WEB_PASSWORD,
-                -> false
-                else -> true
-            }
+            return !AutoCapitalizer.isSuppressedVariation(inputType and KeyboardState.TYPE_MASK_VARIATION)
         }
 
         internal fun isWordPiece(text: String, hasExistingComposing: Boolean): Boolean {
@@ -1378,10 +1383,9 @@ class TypingSessionController(
                 }
             }
             if (sb.isNotEmpty()) {
-                val clean = sb.toString().trimEnd('\'', '’', '-')
-                if (clean.isNotEmpty()) out.add(clean)
+                out.add(sb.toString().trimEnd('\'', '’', '-'))
             }
-            return out.filter { it.isNotEmpty() }
+            return out
         }
 
         internal fun countWords(text: String): Int {

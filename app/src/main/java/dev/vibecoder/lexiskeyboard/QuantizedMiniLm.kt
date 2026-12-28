@@ -28,14 +28,11 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
 
     private val buf: ByteBuffer = rawBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
 
-    val version: Int
     val vocabSize: Int
     val totalEmbedRows: Int
     val embedDim: Int
     val hiddenDim: Int
     val evalVocabSize: Int
-    val subwordCount: Int
-    val initSubwordCount: Int
     val wholeWordCount: Int
     val contSubStartId: Int
     val eowTokenId: Int
@@ -103,9 +100,11 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
     }
 
     init {
+        val limit = buf.limit().toLong()
+        require(limit >= 32L) { "Truncated MLM1 header: $limit bytes" }
         val magic = buf.getInt(0)
         require(magic == MAGIC_MLM1) { "Invalid MLM1 magic: 0x${Integer.toHexString(magic)}" }
-        version = buf.getInt(4)
+        val version = buf.getInt(4)
         require(version == 1 || version == 2) { "Unsupported MLM1 version: $version" }
 
         vocabSize = buf.getInt(8)
@@ -114,22 +113,36 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
         hiddenDim = buf.getInt(20)
         evalVocabSize = buf.getInt(24)
         val subMeta = if (version >= 2) buf.getInt(28) else 0
-        subwordCount = subMeta and 0xFFFF
-        initSubwordCount = (subMeta ushr 16) and 0xFFFF
-        wholeWordCount = (vocabSize - subwordCount).coerceAtLeast(0)
+        val subwordCount = subMeta and 0xFFFF
+        val initSubwordCount = (subMeta ushr 16) and 0xFFFF
+        require(
+            vocabSize > 0 && embedDim > 0 && hiddenDim > 0 && evalVocabSize >= 0 &&
+                totalEmbedRows >= vocabSize + 2 &&
+                subwordCount in 0..vocabSize &&
+                initSubwordCount in 0..subwordCount,
+        ) { "Invalid MLM1 header dimensions" }
+
+        wholeWordCount = vocabSize - subwordCount
         contSubStartId = wholeWordCount + initSubwordCount
         eowTokenId = contSubStartId
         bosId = vocabSize
         unkId = vocabSize + 1
 
-        var pos = 32
-        embScalePos = pos
-        pos += BinaryLexicon.align4(totalEmbedRows * 4)
+        fun advance(cur: Long, bytes: Long): Long {
+            require(bytes >= 0L && cur + bytes <= limit) {
+                "Truncated MLM1 buffer: need ${cur + bytes}, have $limit"
+            }
+            return cur + bytes
+        }
 
-        embWeightsPos = pos
-        pos += BinaryLexicon.align4(totalEmbedRows * embedDim)
+        var pos = 32L
+        embScalePos = pos.toInt()
+        pos = advance(pos, BinaryLexicon.align4Long(totalEmbedRows.toLong() * 4L))
 
-        cachedEmbRows = min(evalVocabSize, totalEmbedRows).coerceAtLeast(0)
+        embWeightsPos = pos.toInt()
+        pos = advance(pos, BinaryLexicon.align4Long(totalEmbedRows.toLong() * embedDim.toLong()))
+
+        cachedEmbRows = min(evalVocabSize, min(vocabSize, totalEmbedRows)).coerceAtLeast(0)
         cachedEmbScale = readFloatArray(embScalePos, cachedEmbRows)
         cachedEmbWeights = readByteArray(embWeightsPos, cachedEmbRows * embedDim)
 
@@ -139,54 +152,65 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
         contPartitionWeights = if (contCount > 0) readByteArray(embWeightsPos + contSubStartId * embedDim, contCount * embedDim) else ByteArray(0)
 
         val gates = hiddenDim * 3
-        wIhScale = readFloatArray(pos, gates)
-        pos += BinaryLexicon.align4(gates * 4)
+        val gatesL = gates.toLong()
+        val wIhScalePos = pos; pos = advance(pos, BinaryLexicon.align4Long(gatesL * 4L))
+        wIhScale = readFloatArray(wIhScalePos.toInt(), gates)
 
-        wIhWeights = readByteArray(pos, gates * embedDim)
-        pos += BinaryLexicon.align4(gates * embedDim)
+        val wIhWPos = pos; pos = advance(pos, BinaryLexicon.align4Long(gatesL * embedDim.toLong()))
+        wIhWeights = readByteArray(wIhWPos.toInt(), gates * embedDim)
 
-        bIh = readFloatArray(pos, gates)
-        pos += BinaryLexicon.align4(gates * 4)
+        val bIhPos = pos; pos = advance(pos, BinaryLexicon.align4Long(gatesL * 4L))
+        bIh = readFloatArray(bIhPos.toInt(), gates)
 
-        wHhScale = readFloatArray(pos, gates)
-        pos += BinaryLexicon.align4(gates * 4)
+        val wHhScalePos = pos; pos = advance(pos, BinaryLexicon.align4Long(gatesL * 4L))
+        wHhScale = readFloatArray(wHhScalePos.toInt(), gates)
 
-        wHhWeights = readByteArray(pos, gates * hiddenDim)
-        pos += BinaryLexicon.align4(gates * hiddenDim)
+        val wHhWPos = pos; pos = advance(pos, BinaryLexicon.align4Long(gatesL * hiddenDim.toLong()))
+        wHhWeights = readByteArray(wHhWPos.toInt(), gates * hiddenDim)
 
-        bHh = readFloatArray(pos, gates)
-        pos += BinaryLexicon.align4(gates * 4)
+        val bHhPos = pos; pos = advance(pos, BinaryLexicon.align4Long(gatesL * 4L))
+        bHh = readFloatArray(bHhPos.toInt(), gates)
 
-        wProjScale = readFloatArray(pos, embedDim)
-        pos += BinaryLexicon.align4(embedDim * 4)
+        val wProjScalePos = pos; pos = advance(pos, BinaryLexicon.align4Long(embedDim.toLong() * 4L))
+        wProjScale = readFloatArray(wProjScalePos.toInt(), embedDim)
 
-        wProjWeights = readByteArray(pos, embedDim * hiddenDim)
-        pos += BinaryLexicon.align4(embedDim * hiddenDim)
+        val wProjWPos = pos; pos = advance(pos, BinaryLexicon.align4Long(embedDim.toLong() * hiddenDim.toLong()))
+        wProjWeights = readByteArray(wProjWPos.toInt(), embedDim * hiddenDim)
 
-        bProj = readFloatArray(pos, embedDim)
-        pos += BinaryLexicon.align4(embedDim * 4)
+        val bProjPos = pos; pos = advance(pos, BinaryLexicon.align4Long(embedDim.toLong() * 4L))
+        bProj = readFloatArray(bProjPos.toInt(), embedDim)
 
-        bOut = readFloatArray(pos, vocabSize)
-        pos += BinaryLexicon.align4(vocabSize * 4)
+        val bOutPos = pos; pos = advance(pos, BinaryLexicon.align4Long(vocabSize.toLong() * 4L))
+        bOut = readFloatArray(bOutPos.toInt(), vocabSize)
 
-        if (version >= 2 && subwordCount > 0 && pos + subwordCount * 8 + 8 <= buf.limit()) {
-            val subScores = readFloatArray(pos, subwordCount)
-            pos += BinaryLexicon.align4(subwordCount * 4)
+        if (version >= 2 && subwordCount > 0 && pos + subwordCount.toLong() * 8L + 8L <= limit) {
+            val subScoresPos = pos
+            pos = advance(pos, BinaryLexicon.align4Long(subwordCount.toLong() * 4L))
+            val subScores = readFloatArray(subScoresPos.toInt(), subwordCount)
+
+            val subOffsetsPos = pos
+            pos = advance(pos, (subwordCount.toLong() + 1L) * 4L)
             val subOffsets = IntArray(subwordCount + 1)
             for (i in 0..subwordCount) {
-                subOffsets[i] = buf.getInt(pos + i * 4)
+                subOffsets[i] = buf.getInt(subOffsetsPos.toInt() + i * 4)
             }
-            pos += (subwordCount + 1) * 4
-            val poolLen = buf.getInt(pos)
-            pos += 4
-            val poolBytes = readByteArray(pos, poolLen)
+            val poolLenPos = pos
+            pos = advance(pos, 4L)
+            val poolLen = buf.getInt(poolLenPos.toInt())
+            require(poolLen >= 0) { "Negative MLM1 subword pool length" }
+            val poolStart = pos
+            advance(pos, poolLen.toLong())
+            val poolBytes = readByteArray(poolStart.toInt(), poolLen)
 
             val iMap = HashMap<String, SubPiece>(initSubwordCount * 2)
             val cMap = HashMap<String, SubPiece>((subwordCount - initSubwordCount) * 2)
             for (idx in 0 until subwordCount) {
                 val s = subOffsets[idx]
                 val e = subOffsets[idx + 1]
-                val str = String(poolBytes, s, (e - s).coerceAtLeast(0), Charsets.UTF_8)
+                require(s in 0..poolBytes.size && e in s..poolBytes.size) {
+                    "Out-of-bounds MLM1 subword offset [$s..$e] for pool ${poolBytes.size}"
+                }
+                val str = String(poolBytes, s, e - s, Charsets.UTF_8)
                 if (idx < initSubwordCount) {
                     if (!str.startsWith("~i")) {
                         iMap[str] = SubPiece(wholeWordCount + idx, subScores[idx])
@@ -223,41 +247,6 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
             tokenIndex = bosId,
             partitionMode = if (computeTopPredictions) PARTITION_FULL_TOP else PARTITION_FAST,
         )
-    }
-
-    fun setContextWords(state: SessionState, wordIds: IntArray, count: Int, computeTopPredictions: Boolean) {
-        state.hidden.fill(0f)
-        state.stepCount = 0
-        state.topCount = 0
-        state.cacheOwnerStep = -1
-        state.lastContextWords = null
-        state.hasComputedTop = computeTopPredictions
-        val hasWords = count > 0
-        stepToken(
-            state = state,
-            tokenIndex = bosId,
-            partitionMode = if (!hasWords) {
-                if (computeTopPredictions) PARTITION_FULL_TOP else PARTITION_FAST
-            } else {
-                PARTITION_NONE
-            },
-        )
-        for (i in 0 until count) {
-            val wid = wordIds[i]
-            val tok = if (wid in 0 until wholeWordCount) wid else unkId
-            val isLast = i == count - 1
-            stepToken(
-                state = state,
-                tokenIndex = tok,
-                partitionMode = if (!isLast) {
-                    PARTITION_NONE
-                } else if (computeTopPredictions) {
-                    PARTITION_FULL_TOP
-                } else {
-                    PARTITION_FAST
-                },
-            )
-        }
     }
 
     /**
@@ -350,18 +339,6 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
         }
     }
 
-    fun advanceWord(state: SessionState, wordId: Int, computeTopPredictions: Boolean) {
-        state.cacheOwnerStep = -1
-        state.lastContextWords = null
-        state.hasComputedTop = computeTopPredictions
-        val tok = if (wordId in 0 until wholeWordCount) wordId else unkId
-        stepToken(
-            state = state,
-            tokenIndex = tok,
-            partitionMode = if (computeTopPredictions) PARTITION_FULL_TOP else PARTITION_FAST,
-        )
-    }
-
     /**
      * Returns contextual log-probability `log P(wordId | context)` for a whole-word token in ~5 µs.
      */
@@ -449,8 +426,7 @@ class QuantizedMiniLm(rawBuffer: ByteBuffer) {
         val normalized = if (morphPieces <= 2) {
             totalLp
         } else {
-            val endingAndEowLp = totalLp - (totalLp * ((morphPieces - 2f) / (morphPieces + 1.5f)))
-            endingAndEowLp
+            totalLp * (3.5f / (morphPieces + 1.5f))
         }
         return normalized.coerceIn(-17.5f, -0.05f)
     }

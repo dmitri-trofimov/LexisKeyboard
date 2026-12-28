@@ -2,15 +2,18 @@ package dev.vibecoder.lexiskeyboard
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.UserManager
+import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.core.content.edit
-import java.io.File
 import java.security.KeyStore
 import java.util.Base64
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -86,18 +89,13 @@ object KeyboardSettings {
     val DEFAULT_KEYBOARD_HEIGHT_PRESET = KeyboardHeightPreset.NORMAL
 
     const val KEY_GEMINI_API_KEY_ENC = "gemini_api_key_enc"
-    private const val BOOTSTRAP_KEY_FILENAME = "bootstrap_gemini_key"
 
     private val apiKeyCacheLock = Any()
     private val deviceSyncLock = Any()
     @Volatile
     private var devicePrefsSynced: Boolean = false
     @Volatile
-    private var bootstrapChecked: Boolean = false
-    @Volatile
-    private var cachedEncryptedPayload: String? = null
-    @Volatile
-    private var cachedDecryptedApiKey: String? = null
+    private var cachedApiKey: Pair<String, String>? = null
 
     fun isUserUnlocked(context: Context): Boolean =
         runCatching {
@@ -194,68 +192,54 @@ object KeyboardSettings {
         credentialPrefsOrNull(context)?.edit { block() }
     }
 
-    fun isAutoCapitalizationEnabled(context: Context): Boolean =
-        readableNonSensitivePrefs(context)
-            ?.getBoolean(KEY_AUTO_CAPITALIZATION, DEFAULT_AUTO_CAPITALIZATION)
-            ?: DEFAULT_AUTO_CAPITALIZATION
+    private fun getBool(context: Context, key: String, default: Boolean): Boolean =
+        readableNonSensitivePrefs(context)?.getBoolean(key, default) ?: default
 
-    fun setAutoCapitalizationEnabled(context: Context, enabled: Boolean) {
-        editNonSensitive(context) { putBoolean(KEY_AUTO_CAPITALIZATION, enabled) }
+    private fun setBool(context: Context, key: String, value: Boolean) {
+        editNonSensitive(context) { putBoolean(key, value) }
     }
+
+    fun isAutoCapitalizationEnabled(context: Context): Boolean =
+        getBool(context, KEY_AUTO_CAPITALIZATION, DEFAULT_AUTO_CAPITALIZATION)
+
+    fun setAutoCapitalizationEnabled(context: Context, enabled: Boolean) =
+        setBool(context, KEY_AUTO_CAPITALIZATION, enabled)
 
     fun isSuggestionsEnabled(context: Context): Boolean =
-        readableNonSensitivePrefs(context)
-            ?.getBoolean(KEY_SUGGESTIONS_ENABLED, DEFAULT_SUGGESTIONS_ENABLED)
-            ?: DEFAULT_SUGGESTIONS_ENABLED
+        getBool(context, KEY_SUGGESTIONS_ENABLED, DEFAULT_SUGGESTIONS_ENABLED)
 
-    fun setSuggestionsEnabled(context: Context, enabled: Boolean) {
-        editNonSensitive(context) { putBoolean(KEY_SUGGESTIONS_ENABLED, enabled) }
-    }
+    fun setSuggestionsEnabled(context: Context, enabled: Boolean) =
+        setBool(context, KEY_SUGGESTIONS_ENABLED, enabled)
 
     fun isAutoCorrectEnabled(context: Context): Boolean =
-        readableNonSensitivePrefs(context)
-            ?.getBoolean(KEY_AUTOCORRECT_ENABLED, DEFAULT_AUTOCORRECT_ENABLED)
-            ?: DEFAULT_AUTOCORRECT_ENABLED
+        getBool(context, KEY_AUTOCORRECT_ENABLED, DEFAULT_AUTOCORRECT_ENABLED)
 
-    fun setAutoCorrectEnabled(context: Context, enabled: Boolean) {
-        editNonSensitive(context) { putBoolean(KEY_AUTOCORRECT_ENABLED, enabled) }
-    }
+    fun setAutoCorrectEnabled(context: Context, enabled: Boolean) =
+        setBool(context, KEY_AUTOCORRECT_ENABLED, enabled)
 
     fun isRestoreRussianYoEnabled(context: Context): Boolean =
-        readableNonSensitivePrefs(context)
-            ?.getBoolean(KEY_RESTORE_RUSSIAN_YO, DEFAULT_RESTORE_RUSSIAN_YO)
-            ?: DEFAULT_RESTORE_RUSSIAN_YO
+        getBool(context, KEY_RESTORE_RUSSIAN_YO, DEFAULT_RESTORE_RUSSIAN_YO)
 
-    fun setRestoreRussianYoEnabled(context: Context, enabled: Boolean) {
-        editNonSensitive(context) { putBoolean(KEY_RESTORE_RUSSIAN_YO, enabled) }
-    }
+    fun setRestoreRussianYoEnabled(context: Context, enabled: Boolean) =
+        setBool(context, KEY_RESTORE_RUSSIAN_YO, enabled)
 
     fun isDoubleSpacePeriodEnabled(context: Context): Boolean =
-        readableNonSensitivePrefs(context)
-            ?.getBoolean(KEY_DOUBLE_SPACE_PERIOD, DEFAULT_DOUBLE_SPACE_PERIOD)
-            ?: DEFAULT_DOUBLE_SPACE_PERIOD
+        getBool(context, KEY_DOUBLE_SPACE_PERIOD, DEFAULT_DOUBLE_SPACE_PERIOD)
 
-    fun setDoubleSpacePeriodEnabled(context: Context, enabled: Boolean) {
-        editNonSensitive(context) { putBoolean(KEY_DOUBLE_SPACE_PERIOD, enabled) }
-    }
+    fun setDoubleSpacePeriodEnabled(context: Context, enabled: Boolean) =
+        setBool(context, KEY_DOUBLE_SPACE_PERIOD, enabled)
 
     fun isCloudSuggestionsEnabled(context: Context): Boolean =
-        readableNonSensitivePrefs(context)
-            ?.getBoolean(KEY_CLOUD_SUGGESTIONS_ENABLED, DEFAULT_CLOUD_SUGGESTIONS_ENABLED)
-            ?: DEFAULT_CLOUD_SUGGESTIONS_ENABLED
+        getBool(context, KEY_CLOUD_SUGGESTIONS_ENABLED, DEFAULT_CLOUD_SUGGESTIONS_ENABLED)
 
-    fun setCloudSuggestionsEnabled(context: Context, enabled: Boolean) {
-        editNonSensitive(context) { putBoolean(KEY_CLOUD_SUGGESTIONS_ENABLED, enabled) }
-    }
+    fun setCloudSuggestionsEnabled(context: Context, enabled: Boolean) =
+        setBool(context, KEY_CLOUD_SUGGESTIONS_ENABLED, enabled)
 
     fun isAiProofreadEnabled(context: Context): Boolean =
-        readableNonSensitivePrefs(context)
-            ?.getBoolean(KEY_AI_PROOFREAD_ENABLED, DEFAULT_AI_PROOFREAD_ENABLED)
-            ?: DEFAULT_AI_PROOFREAD_ENABLED
+        getBool(context, KEY_AI_PROOFREAD_ENABLED, DEFAULT_AI_PROOFREAD_ENABLED)
 
-    fun setAiProofreadEnabled(context: Context, enabled: Boolean) {
-        editNonSensitive(context) { putBoolean(KEY_AI_PROOFREAD_ENABLED, enabled) }
-    }
+    fun setAiProofreadEnabled(context: Context, enabled: Boolean) =
+        setBool(context, KEY_AI_PROOFREAD_ENABLED, enabled)
 
     fun notifyPersonalDictionaryCleared(context: Context) {
         val ce = credentialPrefsOrNull(context) ?: return
@@ -264,13 +248,10 @@ object KeyboardSettings {
     }
 
     fun isVoiceInputEnabled(context: Context): Boolean =
-        readableNonSensitivePrefs(context)
-            ?.getBoolean(KEY_VOICE_INPUT_ENABLED, DEFAULT_VOICE_INPUT_ENABLED)
-            ?: DEFAULT_VOICE_INPUT_ENABLED
+        getBool(context, KEY_VOICE_INPUT_ENABLED, DEFAULT_VOICE_INPUT_ENABLED)
 
-    fun setVoiceInputEnabled(context: Context, enabled: Boolean) {
-        editNonSensitive(context) { putBoolean(KEY_VOICE_INPUT_ENABLED, enabled) }
-    }
+    fun setVoiceInputEnabled(context: Context, enabled: Boolean) =
+        setBool(context, KEY_VOICE_INPUT_ENABLED, enabled)
 
     fun getVoiceTranscriptionMode(context: Context): VoiceTranscriptionMode =
         VoiceTranscriptionMode.fromStorage(
@@ -292,48 +273,29 @@ object KeyboardSettings {
 
     fun getGeminiApiKey(context: Context): String {
         val ce = credentialPrefsOrNull(context) ?: return ""
-        if (!bootstrapChecked) {
-            consumeBootstrapKeyIfPresent(context)
-        }
         val encoded = ce.getString(KEY_GEMINI_API_KEY_ENC, null)
         if (encoded.isNullOrBlank()) {
-            cachedEncryptedPayload = null
-            cachedDecryptedApiKey = ""
+            cachedApiKey = null
             return ""
         }
-        if (encoded == cachedEncryptedPayload) {
-            cachedDecryptedApiKey?.let { return it }
+        cachedApiKey?.let { (cachedEnc, cachedPlain) ->
+            if (cachedEnc == encoded) return cachedPlain
         }
         synchronized(apiKeyCacheLock) {
-            if (encoded == cachedEncryptedPayload) {
-                cachedDecryptedApiKey?.let { return it }
+            cachedApiKey?.let { (cachedEnc, cachedPlain) ->
+                if (cachedEnc == encoded) return cachedPlain
             }
-            val decrypted = decryptSecret(encoded)
-            if (decrypted != null) {
-                cachedEncryptedPayload = encoded
-                cachedDecryptedApiKey = decrypted
-                return decrypted
-            }
-            cachedEncryptedPayload = null
-            cachedDecryptedApiKey = ""
-            ce.edit { remove(KEY_GEMINI_API_KEY_ENC) }
-            return ""
-        }
-    }
-
-    private fun consumeBootstrapKeyIfPresent(context: Context) {
-        if (!isUserUnlocked(context)) return
-        synchronized(apiKeyCacheLock) {
-            if (bootstrapChecked) return
-            bootstrapChecked = true
-            val file = runCatching {
-                File(context.applicationContext.filesDir, BOOTSTRAP_KEY_FILENAME)
-            }.getOrNull() ?: return
-            if (!file.exists()) return
-            val raw = runCatching { file.readText(Charsets.UTF_8).trim() }.getOrNull()
-            runCatching { file.delete() }
-            if (!raw.isNullOrEmpty()) {
-                setGeminiApiKey(context, raw)
+            when (val result = decryptSecret(encoded)) {
+                is DecryptResult.Ok -> {
+                    cachedApiKey = encoded to result.plainText
+                    return result.plainText
+                }
+                DecryptResult.PermanentCorruption -> {
+                    cachedApiKey = null
+                    ce.edit { remove(KEY_GEMINI_API_KEY_ENC) }
+                    return ""
+                }
+                DecryptResult.TransientError -> return ""
             }
         }
     }
@@ -343,15 +305,13 @@ object KeyboardSettings {
         val trimmed = rawApiKey.trim()
         synchronized(apiKeyCacheLock) {
             if (trimmed.isEmpty()) {
-                cachedEncryptedPayload = null
-                cachedDecryptedApiKey = ""
+                cachedApiKey = null
                 ce.edit { remove(KEY_GEMINI_API_KEY_ENC) }
                 return
             }
             val encrypted = encryptSecret(trimmed)
             if (encrypted != null) {
-                cachedEncryptedPayload = encrypted
-                cachedDecryptedApiKey = trimmed
+                cachedApiKey = encrypted to trimmed
                 ce.edit { putString(KEY_GEMINI_API_KEY_ENC, encrypted) }
             }
         }
@@ -359,6 +319,17 @@ object KeyboardSettings {
 
     fun hasMicPermission(context: Context): Boolean =
         context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    internal fun openAppDetailsSettings(context: Context) {
+        runCatching {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", context.packageName, null),
+                ),
+            )
+        }
+    }
 
     fun registerListener(
         context: Context,
@@ -376,10 +347,19 @@ object KeyboardSettings {
         credentialPrefsOrNull(context)?.unregisterOnSharedPreferenceChangeListener(listener)
     }
 
-    private fun getOrCreateSecretKey(): SecretKey {
+    private sealed class DecryptResult {
+        data class Ok(val plainText: String) : DecryptResult()
+        data object PermanentCorruption : DecryptResult()
+        data object TransientError : DecryptResult()
+    }
+
+    private fun getExistingSecretKey(): SecretKey? {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = keyStore.getKey(KEYSTORE_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
+        return keyStore.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+    }
+
+    private fun getOrCreateSecretKey(): SecretKey {
+        getExistingSecretKey()?.let { return it }
 
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         generator.init(
@@ -404,13 +384,26 @@ object KeyboardSettings {
         "$ivBase64:$cipherBase64"
     }.getOrNull()
 
-    private fun decryptSecret(payload: String): String? = runCatching {
+    private fun decryptSecret(payload: String): DecryptResult {
         val sep = payload.indexOf(':')
-        if (sep <= 0 || sep >= payload.lastIndex) return null
-        val iv = Base64.getDecoder().decode(payload.substring(0, sep))
-        val cipherBytes = Base64.getDecoder().decode(payload.substring(sep + 1))
-        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
-        String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
-    }.getOrNull()
+        if (sep <= 0 || sep >= payload.lastIndex) return DecryptResult.PermanentCorruption
+        val iv: ByteArray
+        val cipherBytes: ByteArray
+        try {
+            iv = Base64.getDecoder().decode(payload.substring(0, sep))
+            cipherBytes = Base64.getDecoder().decode(payload.substring(sep + 1))
+        } catch (_: IllegalArgumentException) {
+            return DecryptResult.PermanentCorruption
+        }
+        return try {
+            val key = getExistingSecretKey() ?: return DecryptResult.PermanentCorruption
+            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            DecryptResult.Ok(String(cipher.doFinal(cipherBytes), Charsets.UTF_8))
+        } catch (_: AEADBadTagException) {
+            DecryptResult.PermanentCorruption
+        } catch (_: Exception) {
+            DecryptResult.TransientError
+        }
+    }
 }

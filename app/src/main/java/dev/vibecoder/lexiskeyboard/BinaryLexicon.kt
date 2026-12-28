@@ -35,16 +35,12 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
 
     private val buf: ByteBuffer = rawBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
 
-    val version: Int
     val langCode: Int
     val wordCount: Int
-    val trieNodeCount: Int
     val trigramEntryCount: Int
     val bigramHeaderCount: Int
     val trigramPhraseHeaderCount: Int
     val alphabetLen: Int
-    val extFlags: Int
-    val alphabet: CharArray
 
     private val asciiSymLookup = IntArray(128) { -1 }
     private val cyrillicSymLookup = IntArray(64) { -1 }
@@ -53,11 +49,8 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
     private val wordLogProbQPos: Int
     private val wordFlagsPos: Int
     private val utf8PoolPos: Int
-    private val utf8PoolLen: Int
 
     private val trieNodesPos: Int
-    private val edgeTotalCount: Int
-    private val termTotalCount: Int
     private val trieEdgesPos: Int
     private val trieTermsPos: Int
 
@@ -79,8 +72,6 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
     val dawgRootId: Int
     val dawgCapSym: Int
     val dawgNodeCount: Int
-    val dawgEdgeCount: Int
-    val dawgWordCount: Int
     private val dawgAlphabet: CharArray
     private val dawgNodesLoPos: Int
     private val dawgNodesHiPos: Int
@@ -100,100 +91,126 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
     private val cachedStrings = arrayOfNulls<String>(WORD_CACHE_SIZE)
 
     init {
+        val limit = buf.limit().toLong()
+        require(limit >= 40L) { "Truncated LEX1 header: $limit bytes" }
         val magic = buf.getInt(0)
         require(magic == MAGIC_LEX1) { "Invalid LEX1 magic: 0x${Integer.toHexString(magic)}" }
-        version = buf.getInt(4)
+        val version = buf.getInt(4)
         require(version == 1 || version == 2) { "Unsupported LEX1 version: $version" }
 
         langCode = buf.getInt(8)
         wordCount = buf.getInt(12)
-        trieNodeCount = buf.getInt(16)
+        val trieNodeCount = buf.getInt(16)
         trigramEntryCount = buf.getInt(20)
         bigramHeaderCount = buf.getInt(24)
         trigramPhraseHeaderCount = buf.getInt(28)
         alphabetLen = buf.getInt(32)
-        extFlags = if (version >= 2) buf.getInt(36) else 0
+        val extFlags = if (version >= 2) buf.getInt(36) else 0
+        require(
+            wordCount >= 0 && trieNodeCount >= 0 && trigramEntryCount >= 0 &&
+                bigramHeaderCount >= 0 && trigramPhraseHeaderCount >= 0 && alphabetLen >= 0,
+        ) { "Negative LEX1 header count" }
 
-        var pos = 40
-        alphabet = CharArray(alphabetLen)
+        fun advance(cur: Long, bytes: Long): Long {
+            require(bytes >= 0L && cur + bytes <= limit) {
+                "Truncated LEX1 buffer: need ${cur + bytes}, have $limit"
+            }
+            return cur + bytes
+        }
+
+        var pos = 40L
+        val alphaEnd = advance(pos, align4Long(alphabetLen.toLong() * 2L))
         for (i in 0 until alphabetLen) {
-            val ch = (buf.getShort(pos + i * 2).toInt() and 0xFFFF).toChar()
-            alphabet[i] = ch
+            val ch = (buf.getShort(pos.toInt() + i * 2).toInt() and 0xFFFF).toChar()
             if (ch.code < 128) {
                 asciiSymLookup[ch.code] = i
             } else if (ch.code in 0x0430..0x046F) {
                 cyrillicSymLookup[ch.code - 0x0430] = i
             }
         }
-        pos += align4(alphabetLen * 2)
+        pos = alphaEnd
 
-        wordOffsetsPos = pos
-        pos += (wordCount + 1) * 4
+        wordOffsetsPos = pos.toInt()
+        pos = advance(pos, (wordCount.toLong() + 1L) * 4L)
 
-        wordLogProbQPos = pos
-        pos += align4(wordCount * 2)
+        wordLogProbQPos = pos.toInt()
+        pos = advance(pos, align4Long(wordCount.toLong() * 2L))
 
-        wordFlagsPos = pos
-        pos += align4(wordCount)
+        wordFlagsPos = pos.toInt()
+        pos = advance(pos, align4Long(wordCount.toLong()))
 
-        utf8PoolLen = buf.getInt(pos)
-        pos += 4
-        utf8PoolPos = pos
-        pos += align4(utf8PoolLen)
+        val utf8PoolLenPos = pos
+        pos = advance(pos, 4L)
+        val utf8PoolLen = buf.getInt(utf8PoolLenPos.toInt())
+        require(utf8PoolLen >= 0) { "Negative UTF-8 pool length" }
+        utf8PoolPos = pos.toInt()
+        pos = advance(pos, align4Long(utf8PoolLen.toLong()))
 
-        trieNodesPos = pos
-        pos += trieNodeCount * 12
+        trieNodesPos = pos.toInt()
+        pos = advance(pos, trieNodeCount.toLong() * 12L)
 
-        edgeTotalCount = buf.getInt(pos)
-        termTotalCount = buf.getInt(pos + 4)
-        pos += 8
+        val countsPos = pos
+        pos = advance(pos, 8L)
+        val edgeTotalCount = buf.getInt(countsPos.toInt())
+        val termTotalCount = buf.getInt(countsPos.toInt() + 4)
+        require(edgeTotalCount >= 0 && termTotalCount >= 0) { "Negative trie counts" }
 
-        trieEdgesPos = pos
-        pos += edgeTotalCount * 4
+        trieEdgesPos = pos.toInt()
+        pos = advance(pos, edgeTotalCount.toLong() * 4L)
 
-        trieTermsPos = pos
-        pos += termTotalCount * 4
+        trieTermsPos = pos.toInt()
+        pos = advance(pos, termTotalCount.toLong() * 4L)
 
-        val tgPostingsTotal = buf.getInt(pos)
-        pos += 4
-        tgKeysPos = pos
-        pos += trigramEntryCount * 4
-        tgOffsetsPos = pos
-        pos += (trigramEntryCount + 1) * 4
-        tgPostingsPos = pos
-        pos += tgPostingsTotal * 4
+        val tgTotalPos = pos
+        pos = advance(pos, 4L)
+        val tgPostingsTotal = buf.getInt(tgTotalPos.toInt())
+        require(tgPostingsTotal >= 0) { "Negative trigram postings count" }
+        tgKeysPos = pos.toInt()
+        pos = advance(pos, trigramEntryCount.toLong() * 4L)
+        tgOffsetsPos = pos.toInt()
+        pos = advance(pos, (trigramEntryCount.toLong() + 1L) * 4L)
+        tgPostingsPos = pos.toInt()
+        pos = advance(pos, tgPostingsTotal.toLong() * 4L)
 
-        val bgTargetsTotal = buf.getInt(pos)
-        pos += 4
-        bgPrevIdsPos = pos
-        pos += bigramHeaderCount * 4
-        bgOffsetsPos = pos
-        pos += (bigramHeaderCount + 1) * 4
-        bgTargetsPos = pos
-        pos += bgTargetsTotal * 4
+        val bgTotalPos = pos
+        pos = advance(pos, 4L)
+        val bgTargetsTotal = buf.getInt(bgTotalPos.toInt())
+        require(bgTargetsTotal >= 0) { "Negative bigram targets count" }
+        bgPrevIdsPos = pos.toInt()
+        pos = advance(pos, bigramHeaderCount.toLong() * 4L)
+        bgOffsetsPos = pos.toInt()
+        pos = advance(pos, (bigramHeaderCount.toLong() + 1L) * 4L)
+        bgTargetsPos = pos.toInt()
+        pos = advance(pos, bgTargetsTotal.toLong() * 4L)
 
-        val tpTargetsTotal = buf.getInt(pos)
-        pos += 4
-        tpKeysPos = pos
-        pos += trigramPhraseHeaderCount * 8
-        tpOffsetsPos = pos
-        pos += (trigramPhraseHeaderCount + 1) * 4
-        tpTargetsPos = pos
-        pos += tpTargetsTotal * 4
+        val tpTotalPos = pos
+        pos = advance(pos, 4L)
+        val tpTargetsTotal = buf.getInt(tpTotalPos.toInt())
+        require(tpTargetsTotal >= 0) { "Negative trigram phrase targets count" }
+        tpKeysPos = pos.toInt()
+        pos = advance(pos, trigramPhraseHeaderCount.toLong() * 8L)
+        tpOffsetsPos = pos.toInt()
+        pos = advance(pos, (trigramPhraseHeaderCount.toLong() + 1L) * 4L)
+        tpTargetsPos = pos.toInt()
+        pos = advance(pos, tpTargetsTotal.toLong() * 4L)
 
-        if (version >= 2 && (extFlags and EXT_HAS_DAWG) != 0 && pos + 28 <= buf.limit() && buf.getInt(pos) == MAGIC_DAWG) {
+        if (version >= 2 && (extFlags and EXT_HAS_DAWG) != 0 && pos + 28L <= limit && buf.getInt(pos.toInt()) == MAGIC_DAWG) {
             hasMorphDawg = true
-            dawgAlphaLen = buf.getInt(pos + 4)
-            dawgRootId = buf.getInt(pos + 8)
-            dawgCapSym = buf.getInt(pos + 12)
-            dawgNodeCount = buf.getInt(pos + 16)
-            dawgEdgeCount = buf.getInt(pos + 20)
-            dawgWordCount = buf.getInt(pos + 24)
-            pos += 28
+            val hPos = pos.toInt()
+            dawgAlphaLen = buf.getInt(hPos + 4)
+            dawgRootId = buf.getInt(hPos + 8)
+            dawgCapSym = buf.getInt(hPos + 12)
+            dawgNodeCount = buf.getInt(hPos + 16)
+            val dawgEdgeCount = buf.getInt(hPos + 20)
+            require(dawgAlphaLen >= 0 && dawgNodeCount >= 0 && dawgEdgeCount >= 0) {
+                "Negative DAWG header count"
+            }
+            pos = advance(pos, 28L)
 
+            val dawgAlphaEnd = advance(pos, align4Long(dawgAlphaLen.toLong() * 2L))
             dawgAlphabet = CharArray(dawgAlphaLen)
             for (i in 0 until dawgAlphaLen) {
-                val ch = (buf.getShort(pos + i * 2).toInt() and 0xFFFF).toChar()
+                val ch = (buf.getShort(pos.toInt() + i * 2).toInt() and 0xFFFF).toChar()
                 dawgAlphabet[i] = ch
                 when {
                     ch.code < 128 -> dawgAsciiLookup[ch.code] = i
@@ -201,35 +218,35 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
                     ch.code in 0x0410..0x046F -> dawgCyrillicLookup[ch.code - 0x0410] = i
                 }
             }
-            pos += align4(dawgAlphaLen * 2)
+            pos = dawgAlphaEnd
 
-            dawgNodesLoPos = pos
-            pos += dawgNodeCount * 4
-            dawgNodesHiPos = pos
-            pos += dawgNodeCount * 4
-            dawgEdgesPos = pos
-            pos += dawgEdgeCount * 4
+            dawgNodesLoPos = pos.toInt()
+            pos = advance(pos, dawgNodeCount.toLong() * 4L)
+            dawgNodesHiPos = pos.toInt()
+            pos = advance(pos, dawgNodeCount.toLong() * 4L)
+            dawgEdgesPos = pos.toInt()
+            pos = advance(pos, dawgEdgeCount.toLong() * 4L)
         } else {
             hasMorphDawg = false
             dawgAlphaLen = 0
             dawgRootId = -1
             dawgCapSym = -1
             dawgNodeCount = 0
-            dawgEdgeCount = 0
-            dawgWordCount = 0
             dawgAlphabet = CharArray(0)
             dawgNodesLoPos = 0
             dawgNodesHiPos = 0
             dawgEdgesPos = 0
         }
 
-        if (version >= 2 && (extFlags and EXT_HAS_PHON) != 0 && pos + 8 <= buf.limit() && buf.getInt(pos) == MAGIC_PHON) {
+        if (version >= 2 && (extFlags and EXT_HAS_PHON) != 0 && pos + 8L <= limit && buf.getInt(pos.toInt()) == MAGIC_PHON) {
             hasPhonotactics = true
-            phonCount = buf.getInt(pos + 4)
-            pos += 8
-            phonKeysPos = pos
-            pos += phonCount * 4
-            phonProbsPos = pos
+            phonCount = buf.getInt(pos.toInt() + 4)
+            require(phonCount >= 0) { "Negative PHON count" }
+            pos = advance(pos, 8L)
+            phonKeysPos = pos.toInt()
+            pos = advance(pos, phonCount.toLong() * 4L)
+            phonProbsPos = pos.toInt()
+            advance(pos, phonCount.toLong())
         } else {
             hasPhonotactics = false
             phonCount = 0
@@ -711,8 +728,8 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
             return top
         }
 
-        val candIds = IntArray(maxResults * 3)
-        val candScores = FloatArray(maxResults * 3)
+        val candIds = IntArray(maxResults)
+        val candScores = FloatArray(maxResults)
         var candCount = 0
         var kthThreshold = -1e9f
 
@@ -830,52 +847,20 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
     fun bigramLogProb(prevWordId: Int, targetWordId: Int): Float {
         if (prevWordId < 0 || bigramHeaderCount == 0) return Float.NaN
         val idx = binarySearchInt(bgPrevIdsPos, bigramHeaderCount, prevWordId)
-        if (idx < 0) return Float.NaN
-        val start = buf.getInt(bgOffsetsPos + idx * 4)
-        val end = buf.getInt(bgOffsetsPos + (idx + 1) * 4)
-        for (k in start until end) {
-            val packed = buf.getInt(bgTargetsPos + k * 4)
-            val tid = packed and 0x3FFFF
-            if (tid == targetWordId) {
-                val q14 = (packed ushr 18) and 0x3FFF
-                return (q14 / 1365.0f) - 12.0f
-            }
-        }
-        return Float.NaN
+        return if (idx < 0) Float.NaN else findPackedTargetLogProb(bgOffsetsPos, bgTargetsPos, idx, targetWordId)
     }
 
     fun topBigrams(prevWordId: Int, outWordIds: IntArray, outLogProbs: FloatArray): Int {
         if (prevWordId < 0 || bigramHeaderCount == 0) return 0
         val idx = binarySearchInt(bgPrevIdsPos, bigramHeaderCount, prevWordId)
-        if (idx < 0) return 0
-        val start = buf.getInt(bgOffsetsPos + idx * 4)
-        val end = buf.getInt(bgOffsetsPos + (idx + 1) * 4)
-        val n = min(end - start, min(outWordIds.size, outLogProbs.size))
-        for (i in 0 until n) {
-            val packed = buf.getInt(bgTargetsPos + (start + i) * 4)
-            outWordIds[i] = packed and 0x3FFFF
-            val q14 = (packed ushr 18) and 0x3FFF
-            outLogProbs[i] = (q14 / 1365.0f) - 12.0f
-        }
-        return n
+        return if (idx < 0) 0 else readPackedTopTargets(bgOffsetsPos, bgTargetsPos, idx, outWordIds, outLogProbs)
     }
 
     fun trigramPhraseLogProb(prev2WordId: Int, prev1WordId: Int, targetWordId: Int): Float {
         if (prev2WordId < 0 || prev1WordId < 0 || trigramPhraseHeaderCount == 0) return Float.NaN
         val key = (prev2WordId.toLong() shl 32) or (prev1WordId.toLong() and 0xFFFFFFFFL)
         val idx = binarySearchLong(tpKeysPos, trigramPhraseHeaderCount, key)
-        if (idx < 0) return Float.NaN
-        val start = buf.getInt(tpOffsetsPos + idx * 4)
-        val end = buf.getInt(tpOffsetsPos + (idx + 1) * 4)
-        for (k in start until end) {
-            val packed = buf.getInt(tpTargetsPos + k * 4)
-            val tid = packed and 0x3FFFF
-            if (tid == targetWordId) {
-                val q14 = (packed ushr 18) and 0x3FFF
-                return (q14 / 1365.0f) - 12.0f
-            }
-        }
-        return Float.NaN
+        return if (idx < 0) Float.NaN else findPackedTargetLogProb(tpOffsetsPos, tpTargetsPos, idx, targetWordId)
     }
 
     fun topTrigramPhrases(
@@ -887,15 +872,35 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
         if (prev2WordId < 0 || prev1WordId < 0 || trigramPhraseHeaderCount == 0) return 0
         val key = (prev2WordId.toLong() shl 32) or (prev1WordId.toLong() and 0xFFFFFFFFL)
         val idx = binarySearchLong(tpKeysPos, trigramPhraseHeaderCount, key)
-        if (idx < 0) return 0
-        val start = buf.getInt(tpOffsetsPos + idx * 4)
-        val end = buf.getInt(tpOffsetsPos + (idx + 1) * 4)
+        return if (idx < 0) 0 else readPackedTopTargets(tpOffsetsPos, tpTargetsPos, idx, outWordIds, outLogProbs)
+    }
+
+    private fun findPackedTargetLogProb(offsetsPos: Int, targetsPos: Int, idx: Int, targetWordId: Int): Float {
+        val start = buf.getInt(offsetsPos + idx * 4)
+        val end = buf.getInt(offsetsPos + (idx + 1) * 4)
+        for (k in start until end) {
+            val packed = buf.getInt(targetsPos + k * 4)
+            if ((packed and 0x3FFFF) == targetWordId) {
+                return (((packed ushr 18) and 0x3FFF) / 1365.0f) - 12.0f
+            }
+        }
+        return Float.NaN
+    }
+
+    private fun readPackedTopTargets(
+        offsetsPos: Int,
+        targetsPos: Int,
+        idx: Int,
+        outWordIds: IntArray,
+        outLogProbs: FloatArray,
+    ): Int {
+        val start = buf.getInt(offsetsPos + idx * 4)
+        val end = buf.getInt(offsetsPos + (idx + 1) * 4)
         val n = min(end - start, min(outWordIds.size, outLogProbs.size))
         for (i in 0 until n) {
-            val packed = buf.getInt(tpTargetsPos + (start + i) * 4)
+            val packed = buf.getInt(targetsPos + (start + i) * 4)
             outWordIds[i] = packed and 0x3FFFF
-            val q14 = (packed ushr 18) and 0x3FFF
-            outLogProbs[i] = (q14 / 1365.0f) - 12.0f
+            outLogProbs[i] = (((packed ushr 18) and 0x3FFF) / 1365.0f) - 12.0f
         }
         return n
     }
@@ -951,15 +956,10 @@ class BinaryLexicon(rawBuffer: ByteBuffer) {
 
         fun align4(size: Int): Int = (size + 3) and 3.inv()
 
+        fun align4Long(size: Long): Long = (size + 3L) and 3L.inv()
+
         fun dequantizeUnigramLogProb(q: Int): Float =
             (max(1, q) / 3000.0f) - 20.0f
-
-        fun dawgTierToLogProb(tier: Int): Float = when (tier) {
-            4 -> -10.35f
-            3 -> -11.20f
-            2 -> -12.05f
-            else -> -12.85f
-        }
 
         fun foldChar(ch: Char, langCode: Int): Char {
             val low = ch.lowercaseChar()
