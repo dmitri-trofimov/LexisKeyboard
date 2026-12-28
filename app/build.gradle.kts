@@ -13,6 +13,7 @@ android {
         targetSdk = 35
         versionCode = 2
         versionName = "1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -64,6 +65,12 @@ android {
     }
 }
 
+kotlin {
+    compilerOptions {
+        allWarningsAsErrors = true
+    }
+}
+
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))
     implementation("androidx.activity:activity-compose:1.13.1")
@@ -77,6 +84,10 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:core:1.6.1")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
 
 val checkManifestPermissions by tasks.registering {
@@ -266,11 +277,62 @@ val checkSpecHygiene by tasks.registering {
     }
 }
 
+val checkNoHardcodedSettingsUiStrings by tasks.registering {
+    group = "verification"
+    description = "Verify SettingsActivity.kt uses stringResource/pluralStringResource instead of hardcoded UI string literals."
+    val settingsFile = file("src/main/java/dev/vibecoder/lexiskeyboard/SettingsActivity.kt")
+    inputs.file(settingsFile)
+    doLast {
+        if (!settingsFile.exists()) {
+            throw GradleException("Missing SettingsActivity.kt")
+        }
+        val regex = Regex("""(?:\bText\s*\(\s*|\b(?:text|title|summary|contentDescription)\s*=\s*)["]""")
+        val violations = mutableListOf<String>()
+        settingsFile.readLines().forEachIndexed { idx, rawLine ->
+            val codeOnly = rawLine.substringBefore("//")
+            if (regex.containsMatchIn(codeOnly)) {
+                violations += "SettingsActivity.kt:${idx + 1}: ${rawLine.trim()}"
+            }
+        }
+        if (violations.isNotEmpty()) {
+            throw GradleException(
+                "Hardcoded UI string literals are forbidden in SettingsActivity.kt; use stringResource/pluralStringResource:\n" +
+                    violations.joinToString("\n"),
+            )
+        }
+    }
+}
+
+val checkNoQueryParamApiKeys by tasks.registering {
+    group = "verification"
+    description = "Verify Kotlin sources do not pass API keys in URL query strings (?key= or &key=)."
+    val ktSources = fileTree("src/main/java") { include("**/*.kt") }
+    inputs.files(ktSources)
+    doLast {
+        val regex = Regex("""[?&]key=""", RegexOption.IGNORE_CASE)
+        val violations = mutableListOf<String>()
+        for (f in ktSources.files.sortedBy { it.path }) {
+            f.readLines().forEachIndexed { idx, line ->
+                if (regex.containsMatchIn(line)) {
+                    violations += "${f.name}:${idx + 1}: ${line.trim()}"
+                }
+            }
+        }
+        if (violations.isNotEmpty()) {
+            throw GradleException(
+                "API keys must not be passed in URL query strings (?key= / &key=):\n" +
+                    violations.joinToString("\n"),
+            )
+        }
+    }
+}
+
 tasks.register("verify") {
     group = "verification"
     description = "Run full verification suite: unit tests, lint, debug APK build, and hygiene checks."
     dependsOn(
         "testDebugUnitTest",
+        "compileDebugAndroidTestKotlin",
         "lintDebug",
         "assembleDebug",
         checkManifestPermissions,
@@ -278,5 +340,7 @@ tasks.register("verify") {
         checkImeUiIsolation,
         checkAppThemeInvariants,
         checkSpecHygiene,
+        checkNoHardcodedSettingsUiStrings,
+        checkNoQueryParamApiKeys,
     )
 }

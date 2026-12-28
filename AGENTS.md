@@ -1,13 +1,25 @@
 # AGENTS.md — Lexis Keyboard
 
+## Workflow & Feature Pipeline
+
+- **Pre-implementation review (`ponytail` `ultra` + mini-spec, non-trivial features):** Read [SPEC.md](SPEC.md) first, apply the global `ponytail` skill in `ultra` mode to challenge the request and push back on any part the need does not justify, and agree on a compact mini-spec (scope, behavior contract, edge cases, invariants) before editing code.
+- **Implementation & post-pass (`ponytail` `full`):** Follow the global `ponytail` skill in `full` mode by default — smallest complete change, reuse existing codebase helpers and platform APIs, no unrequested abstractions or bloat. Before finishing, do a quick `ponytail` `full` trim pass over your diff to remove any leftover dead code, wrappers, or duplication.
+- **Self code-review (`code-review` skill, non-trivial changes, max 1 pass):** Delegate review of non-trivial diffs to a fresh-context read-only subagent given only `git diff`, `SPEC.md`, and the global `code-review` skill to avoid confirmation bias:
+  - Auto-fix all `Critical` and `Major` findings, plus `CONFIRMED` `Minor` findings when the fix is small and local.
+  - Skip `PLAUSIBLE` `Minor` and `Nit` items (no defensive bloat; note any real residual risk in 1–2 lines at the end of the reply).
+  - Re-run `.\gradlew.bat verify` after fixes and stop — do not enter multi-round review loops (only re-check touched lines if a `Critical`/`Major` fix was non-trivial).
+- **Concurrency & async discipline:** Any change touching `Thread`, `Executor`, `WebSocket`, `AudioRecord`, `Handler`, or `ValueAnimator` must include a 1-line thread-ownership/release comment and at least one deterministic unit test for cancellation/race behavior (using injected clocks/posters, no real `Thread.sleep`).
+- **Documentation language:** Keep `SPEC.md`, `AGENTS.md`, `README.md`, code comments, and commit messages in English.
+
 ## Commands
 
 - **Full verification (required before finishing any change):**
   ```powershell
   .\gradlew.bat verify
   ```
-  Runs JVM unit tests (`testDebugUnitTest`), Android Lint with warnings-as-errors (`lintDebug`), debug APK build (`assembleDebug`), manifest permission check, IME UI isolation check, M3 Expressive light/dark theme invariant check, and `SPEC.md` hygiene check.
+  Runs JVM unit tests (`testDebugUnitTest`), Kotlin compilation with warnings-as-errors, Android Lint with warnings-as-errors (`lintDebug`), debug APK build (`assembleDebug`), manifest/IME/theme/UI-string/API-key checks, and `SPEC.md` hygiene check.
 - **Unit tests only:** `.\gradlew.bat :app:testDebugUnitTest`
+- **Instrumented smoke tests (connected device/tablet):** `$env:ANDROID_SERIAL="<serial>"; .\gradlew.bat connectedDebugAndroidTest` (warning: Gradle UTP uninstalls the app & wipes app data on teardown; on a daily-driver device with saved settings/API key, assemble both APKs, `adb install -r` both, run `adb shell am instrument -w dev.vibecoder.lexiskeyboard.test/androidx.test.runner.AndroidJUnitRunner`, and uninstall only `dev.vibecoder.lexiskeyboard.test`).
 - **Build debug APK:** `.\gradlew.bat :app:assembleDebug` -> `app/build/outputs/apk/debug/app-debug.apk`
 - **Rebuild offline dictionaries & INT8 Mini-LM assets (only when lexicon/model format changes):** `python tools/build_language_assets.py` -> `app/src/main/assets/{lexicon,minilm}_{en,et,ru}.bin`
 - **Auto-install on connected phone:** Whenever a debug APK build finishes (`verify` or `assembleDebug`) and a physical phone is reachable via ADB (including Wireless Debugging — wait 2 seconds and retry once if the ADB daemon just started), always install the APK automatically with `adb install -r app/build/outputs/apk/debug/app-debug.apk` without asking first.
