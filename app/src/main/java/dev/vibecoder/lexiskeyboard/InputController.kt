@@ -75,9 +75,21 @@ class InputController {
             val iterator = BreakIterator.getCharacterInstance()
             iterator.setText(text)
             val end = iterator.last()
-            val prev = iterator.previous()
-            if (prev != BreakIterator.DONE && end > prev) {
-                return end - prev
+            var start = iterator.previous()
+            // Ensure ZWJ emoji sequences (e.g. 👨‍👩‍👧) delete as a single cluster even on older ICU/JDK 17
+            while (start != BreakIterator.DONE && start > 0 && text[start - 1] == '\u200D') {
+                val beforeZwj = iterator.previous()
+                if (beforeZwj == BreakIterator.DONE) break
+                start = beforeZwj
+                if (start > 0) {
+                    val joinedClusterStart = iterator.previous()
+                    if (joinedClusterStart != BreakIterator.DONE) {
+                        start = joinedClusterStart
+                    }
+                }
+            }
+            if (start != BreakIterator.DONE && end > start) {
+                return end - start
             }
             val lastChar = text[text.length - 1]
             return if (Character.isLowSurrogate(lastChar) && text.length >= 2) 2 else 1
