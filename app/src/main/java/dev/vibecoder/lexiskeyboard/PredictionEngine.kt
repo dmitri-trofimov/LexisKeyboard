@@ -80,6 +80,7 @@ class PredictionEngine(
         val isExactFoldMatch: Boolean,
         val isUnambiguousFold: Boolean,
         val langCode: Int,
+        val isPersonal: Boolean = false,
     )
 
     private class Stage1Candidate(
@@ -343,16 +344,25 @@ class PredictionEngine(
             val normPrefix = PersonalDictionary.normalize(typedWord, langCode)
             for (lw in personalDictionary.matchingPrefixWords(normPrefix, langCode, maxResults = 3)) {
                 val tailLen = (lw.normalizedKey.length - normPrefix.length).coerceAtLeast(0)
+                val isExactFold = tailLen == 0
+                // Exact personal dictionary matches outscore bundled generic homographs so saved
+                // casing/diacritics (e.g. "Padriku", "Sky", "Алёна", "Tõnismägi") always rank #1.
+                val score = if (isExactFold) {
+                    5.0f + min(1.5f, lw.count * 0.05f)
+                } else {
+                    -2.2f - tailLen * 0.25f
+                }
                 rawCandidates.add(
                     ScoredWord(
                         display = lw.display,
-                        score = -2.2f - tailLen * 0.25f,
+                        score = score,
                         editCost = 0f,
                         editOps = 0,
                         isPrefixCompletion = tailLen > 0,
-                        isExactFoldMatch = tailLen == 0,
-                        isUnambiguousFold = false,
+                        isExactFoldMatch = isExactFold,
+                        isUnambiguousFold = isExactFold,
                         langCode = langCode,
+                        isPersonal = true,
                     ),
                 )
             }
@@ -376,9 +386,14 @@ class PredictionEngine(
         val ranked = dedupMap.values.sortedByDescending { it.score }
         if (ranked.isEmpty()) return SuggestionEvaluation.EMPTY
 
-        // Check whether the user's exact typed string is ALREADY a valid known word
-        val isWhitelisted = personalDictionary.isWhitelisted(typedWord, primaryLangCode) ||
-            (language == Language.EN && personalDictionary.isWhitelisted(typedWord, BinaryLexicon.LANG_ET))
+        // Whitelist exact surface matches (respecting sentence-start/ALL_CAPS) while allowing saved
+        // capitalized or accented personal words (e.g. "Padriku", "Алёна") to auto-restore on Space.
+        fun isExactPersonalSurfaceMatch(langCode: Int): Boolean {
+            val lw = personalDictionary.findWord(typedWord, langCode) ?: return false
+            return applyCasing(lw.display, casing) == typedWord
+        }
+        val isWhitelisted = isExactPersonalSurfaceMatch(primaryLangCode) ||
+            (language == Language.EN && isExactPersonalSurfaceMatch(BinaryLexicon.LANG_ET))
 
         val exactEnId = if (language == Language.EN) enLexicon?.findExactSurfaceWordId(typedWord) ?: -1 else -1
         val exactEtId = if (language == Language.EN) etLexicon?.findExactSurfaceWordId(typedWord) ?: -1 else -1
@@ -414,8 +429,25 @@ class PredictionEngine(
             }
             if (typedWord.length < 2) return@run false
 
-            // 2. Unambiguous diacritic / apostrophe / 'ё' restoration (0 letter edits, e.g. aitah -> aitäh, oismae -> Õismäe, еще -> ещё, самолетом -> самолётом, dont -> don't)
+            // 2. Unambiguous diacritic / apostrophe / 'ё' / personal capitalization restoration (0 letter edits)
             if (top.isExactFoldMatch && top.editOps == 0 && !top.isPrefixCompletion) {
+                if (top.isPersonal) {
+                    if (language == Language.EN &&
+                        hasExactEn &&
+                        top.langCode == BinaryLexicon.LANG_ET &&
+                        etContext < 0.65f
+                    ) {
+                        return@run false
+                    }
+                    if (language == Language.RU &&
+                        !restoreRussianYoEnabled &&
+                        'ё' in top.display.lowercase(Locale.ROOT) &&
+                        'ё' !in typedWord.lowercase(Locale.ROOT)
+                    ) {
+                        return@run false
+                    }
+                    return@run true
+                }
                 if (language == Language.RU) {
                     if (!restoreRussianYoEnabled && top.display.lowercase().replace('ё', 'е') == typedWord.lowercase()) {
                         return@run false

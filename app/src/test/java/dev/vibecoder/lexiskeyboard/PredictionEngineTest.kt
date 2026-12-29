@@ -459,4 +459,127 @@ class PredictionEngineTest {
             eval.slots.any { it.text.equals("Õunakook", ignoreCase = true) },
         )
     }
+
+    @Test
+    fun personalDictionaryRestoresCapitalizationDiacriticsAndYoWhileRespectingExactCasing() {
+        val personal = PersonalDictionary(backingPrefs = null)
+        personal.addOrUpdateWord("Padriku")
+        personal.addOrUpdateWord("Sky")
+        personal.addOrUpdateWord("Tõnismägi")
+        personal.addOrUpdateWord("Алёна")
+        personal.addOrUpdateWord("вайбкодинг")
+        val engine = newEngine(personal)
+
+        // Lowercase "padriku" auto-restores to saved "Padriku" with «padriku» escape chip
+        val padrikuEval = engine.evaluateComposing(
+            language = Language.EN,
+            typedWord = "padriku",
+            taps = tapsFor(engine, Language.EN, "padriku"),
+            recentWords = listOf("on"),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+        )
+        assertEquals("Padriku", padrikuEval.autoCommitCandidate?.text)
+        assertTrue(padrikuEval.slots.any { it.isLiteralKeep && it.text == "«padriku»" })
+
+        // Saved proper noun "Sky" overrides bundled lowercase "sky" on Space
+        val skyEval = engine.evaluateComposing(
+            language = Language.EN,
+            typedWord = "sky",
+            taps = tapsFor(engine, Language.EN, "sky"),
+            recentWords = listOf("ask"),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+        )
+        assertEquals("Sky", skyEval.autoCommitCandidate?.text)
+
+        // Exact typed surface ("Padriku"), ALL_CAPS ("PADRIKU"), and sentence-start InitialCap
+        // of a lowercase personal word ("Вайбкодинг") stay whitelisted with zero forced auto-correct
+        val exactEval = engine.evaluateComposing(
+            language = Language.EN,
+            typedWord = "Padriku",
+            taps = tapsFor(engine, Language.EN, "Padriku"),
+            recentWords = listOf("on"),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+        )
+        assertNull(exactEval.autoCommitCandidate)
+        assertFalse(exactEval.slots.any { it.text == "Padriku" })
+
+        val capsEval = engine.evaluateComposing(
+            language = Language.EN,
+            typedWord = "PADRIKU",
+            taps = tapsFor(engine, Language.EN, "PADRIKU"),
+            recentWords = emptyList(),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+        )
+        assertNull(capsEval.autoCommitCandidate)
+
+        val sentenceCapEval = engine.evaluateComposing(
+            language = Language.RU,
+            typedWord = "Вайбкодинг",
+            taps = tapsFor(engine, Language.RU, "вайбкодинг"),
+            recentWords = emptyList(),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+        )
+        assertNull(sentenceCapEval.autoCommitCandidate)
+
+        // Personal Estonian diacritic word restores from ASCII on EN layout
+        val etEval = engine.evaluateComposing(
+            language = Language.EN,
+            typedWord = "tonismagi",
+            taps = tapsFor(engine, Language.EN, "tonismagi"),
+            recentWords = emptyList(),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+        )
+        assertEquals("Tõnismägi", etEval.autoCommitCandidate?.text)
+
+        // Personal Russian 'ё' word restores when restoreRussianYoEnabled=true, suppressed when false
+        val yoOn = engine.evaluateComposing(
+            language = Language.RU,
+            typedWord = "алена",
+            taps = tapsFor(engine, Language.RU, "алена"),
+            recentWords = listOf("привет"),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+        )
+        assertEquals("Алёна", yoOn.autoCommitCandidate?.text)
+
+        val yoOff = engine.evaluateComposing(
+            language = Language.RU,
+            typedWord = "алена",
+            taps = tapsFor(engine, Language.RU, "алена"),
+            recentWords = listOf("привет"),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = false,
+        )
+        assertNull(yoOff.autoCommitCandidate)
+        assertTrue(yoOff.slots.any { it.text == "Алёна" })
+
+        // Personal Estonian homograph ('Pärk') must NOT hijack English 'park' in English context,
+        // but restores in Estonian context
+        personal.addOrUpdateWord("Pärk")
+        val enPark = engine.evaluateComposing(
+            language = Language.EN,
+            typedWord = "park",
+            taps = tapsFor(engine, Language.EN, "park"),
+            recentWords = listOf("in", "the"),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+        )
+        assertNull("English 'park' must not be hijacked by personal ET homograph", enPark.autoCommitCandidate)
+
+        val etPark = engine.evaluateComposing(
+            language = Language.EN,
+            typedWord = "park",
+            taps = tapsFor(engine, Language.EN, "park"),
+            recentWords = listOf("tere", "minu", "sõber"),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+        )
+        assertEquals("Pärk", etPark.autoCommitCandidate?.text)
+    }
 }

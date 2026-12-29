@@ -349,12 +349,17 @@ class LexisSmokeInstrumentedTest {
             val state = KeyboardState()
             val clipboard = ClipboardController()
             val autofill = InlineAutofillController()
+            val templates = TemplateStore().apply {
+                addTemplate("Padriku tee 16/3 - 3\nTallinn, 11912")
+                addTemplate("38901010000", rawTitle = "Isikukood")
+            }
             val keyboardView = KeyboardView(
                 context = appContext,
                 state = state,
                 clipboardController = clipboard,
                 inlineAutofillController = autofill,
                 listener = NoOpKeyboardListener,
+                templateStore = templates,
             )
             val popupOverlay = KeyPopupOverlay(appContext)
 
@@ -417,6 +422,11 @@ class LexisSmokeInstrumentedTest {
                 keyboardView.refreshLayout()
                 keyboardView.draw(canvas)
 
+                // 4b. Templates panel (same fixed height, Bookmark icon highlight, 2-line preview)
+                state.toggleTemplatesPanel()
+                keyboardView.refreshLayout()
+                keyboardView.draw(canvas)
+
                 // 5. Active voice panel (LISTENING + amplitude 0.2f -> exercises RadialGradient glow/wave)
                 state.updateVoiceUiState(
                     visible = true,
@@ -473,5 +483,8 @@ class LexisSmokeInstrumentedTest {
         override fun onClipboardEntryTapped(entry: ClipboardEntry) = Unit
         override fun onClipboardEntryDeleted(entryId: Long) = Unit
         override fun onClipboardClearAll() = Unit
+        override fun onToggleTemplatesPanel() = Unit
+        override fun onTemplateEntryTapped(entry: TemplateEntry) = Unit
+        override fun onOpenTemplatesManager() = Unit
     }
 }

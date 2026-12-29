@@ -4,6 +4,7 @@ class KeyboardState(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     autoCapitalizationEnabled: Boolean = KeyboardSettings.DEFAULT_AUTO_CAPITALIZATION,
     voiceInputEnabled: Boolean = KeyboardSettings.DEFAULT_VOICE_INPUT_ENABLED,
+    templatesAvailable: Boolean = true,
 ) {
     var language: Language = Language.EN
         private set
@@ -26,6 +27,9 @@ class KeyboardState(
     var voiceInputEnabled: Boolean = voiceInputEnabled
         private set
 
+    var templatesAvailable: Boolean = templatesAvailable
+        private set
+
     var heightPreset: KeyboardHeightPreset = KeyboardSettings.DEFAULT_KEYBOARD_HEIGHT_PRESET
         private set
 
@@ -33,6 +37,9 @@ class KeyboardState(
         private set
 
     var clipboardPanelVisible: Boolean = false
+        private set
+
+    var templatesPanelVisible: Boolean = false
         private set
 
     var toolbarExpanded: Boolean = false
@@ -56,6 +63,7 @@ class KeyboardState(
     fun isShowingWordSuggestions(hasInlineAutofill: Boolean): Boolean =
         !voiceUiState.visible &&
             !clipboardPanelVisible &&
+            !templatesPanelVisible &&
             !suggestionEvaluation.isEmpty &&
             (hasActiveComposingWord || !hasInlineAutofill)
 
@@ -76,6 +84,7 @@ class KeyboardState(
         toolbarExpanded = expanded &&
             !voiceUiState.visible &&
             !clipboardPanelVisible &&
+            !templatesPanelVisible &&
             (!suggestionEvaluation.isEmpty || hasInlineAutofill)
     }
 
@@ -115,6 +124,13 @@ class KeyboardState(
         }
     }
 
+    fun setTemplatesAvailable(available: Boolean) {
+        templatesAvailable = available
+        if (!available) {
+            templatesPanelVisible = false
+        }
+    }
+
     fun updateVoiceUiState(
         visible: Boolean = voiceUiState.visible,
         phase: VoicePhase = voiceUiState.phase,
@@ -123,6 +139,7 @@ class KeyboardState(
     ) {
         if (visible) {
             clipboardPanelVisible = false
+            templatesPanelVisible = false
             toolbarExpanded = false
         }
         voiceUiState = VoiceUiState(
@@ -140,6 +157,7 @@ class KeyboardState(
     fun toggleClipboardPanel() {
         clipboardPanelVisible = !clipboardPanelVisible
         if (clipboardPanelVisible) {
+            templatesPanelVisible = false
             voiceUiState = VoiceUiState()
             toolbarExpanded = false
         }
@@ -149,10 +167,25 @@ class KeyboardState(
         clipboardPanelVisible = false
     }
 
+    fun toggleTemplatesPanel() {
+        if (!templatesAvailable) return
+        templatesPanelVisible = !templatesPanelVisible
+        if (templatesPanelVisible) {
+            clipboardPanelVisible = false
+            voiceUiState = VoiceUiState()
+            toolbarExpanded = false
+        }
+    }
+
+    fun hideTemplatesPanel() {
+        templatesPanelVisible = false
+    }
+
     fun onStartInput(inputType: Int, imeOptions: Int) {
         this.inputType = inputType
         voiceUiState = VoiceUiState()
         clipboardPanelVisible = false
+        templatesPanelVisible = false
         toolbarExpanded = false
         suggestionEvaluation = SuggestionEvaluation.EMPTY
         hasActiveComposingWord = false

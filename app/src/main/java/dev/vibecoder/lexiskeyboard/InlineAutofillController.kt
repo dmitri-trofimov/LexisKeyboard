@@ -53,11 +53,13 @@ class InlineAutofillController {
     fun isStripVisible(
         voicePanelVisible: Boolean,
         clipboardPanelVisible: Boolean,
+        templatesPanelVisible: Boolean = false,
         wordSuggestionsVisible: Boolean = false,
         toolbarExpanded: Boolean = false,
     ): Boolean = hasSuggestions &&
         !voicePanelVisible &&
         !clipboardPanelVisible &&
+        !templatesPanelVisible &&
         !wordSuggestionsVisible &&
         !toolbarExpanded
 

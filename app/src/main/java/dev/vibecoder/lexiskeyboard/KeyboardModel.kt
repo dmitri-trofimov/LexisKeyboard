@@ -5,18 +5,24 @@ enum class Language(
     val pasteLabel: String,
     val clipboardEmptyLabel: String,
     val clearLabel: String,
+    val templatesEmptyLabel: String,
+    val manageTemplatesLabel: String,
 ) {
     EN(
         spaceLabel = "English",
         pasteLabel = "Paste",
         clipboardEmptyLabel = "Clipboard is empty",
         clearLabel = "Clear",
+        templatesEmptyLabel = "No saved templates",
+        manageTemplatesLabel = "Manage",
     ),
     RU(
         spaceLabel = "Русский",
         pasteLabel = "Вставить",
         clipboardEmptyLabel = "Буфер обмена пуст",
         clearLabel = "Очистить",
+        templatesEmptyLabel = "Нет сохранённых шаблонов",
+        manageTemplatesLabel = "Настроить",
     ),
 }
 
@@ -65,6 +71,7 @@ enum class ToolbarTool {
     SETTINGS,
     AI_PROOFREAD,
     CLIPBOARD_HISTORY,
+    TEMPLATES,
     VOICE_INPUT,
 }
 

@@ -179,6 +179,8 @@ object LayoutEngine {
         wordSuggestionsVisible: Boolean,
         inlineAutofillVisible: Boolean,
         clipboardPanelVisible: Boolean,
+        templatesPanelVisible: Boolean = false,
+        templatesAvailable: Boolean = true,
         quickPasteAvailable: Boolean,
         voiceInputAvailable: Boolean,
         aiState: AiProofreadUiState,
@@ -197,25 +199,29 @@ object LayoutEngine {
         val hPad = Theme.TOP_BAR_CAPSULE_HPAD_DP * density
         val divGap = Theme.TOP_BAR_CAPSULE_DIVIDER_GAP_DP * density
 
+        val panelOpen = clipboardPanelVisible || templatesPanelVisible
         val count = textWidthsAtMaxPx.size.coerceAtMost(textWidthsAtMinPx.size).coerceAtMost(3)
-        val hasSuggestions = !clipboardPanelVisible && wordSuggestionsVisible && count > 0
+        val hasSuggestions = !panelOpen && wordSuggestionsVisible && count > 0
         val aiPinnedLeft = hasSuggestions &&
             (aiState == AiProofreadUiState.LOADING || aiState == AiProofreadUiState.UNDO_AVAILABLE)
 
         // Build right-anchored capsule tools in consistent left-to-right order
-        val capsuleToolTypes = ArrayList<ToolbarTool>(4)
+        val capsuleToolTypes = ArrayList<ToolbarTool>(5)
         capsuleToolTypes.add(ToolbarTool.SETTINGS)
-        if (!clipboardPanelVisible && aiState != AiProofreadUiState.HIDDEN && !aiPinnedLeft) {
+        if (!panelOpen && aiState != AiProofreadUiState.HIDDEN && !aiPinnedLeft) {
             capsuleToolTypes.add(ToolbarTool.AI_PROOFREAD)
         }
         capsuleToolTypes.add(ToolbarTool.CLIPBOARD_HISTORY)
+        if (templatesAvailable) {
+            capsuleToolTypes.add(ToolbarTool.TEMPLATES)
+        }
         if (voiceInputAvailable) {
             capsuleToolTypes.add(ToolbarTool.VOICE_INPUT)
         }
 
         val capsuleRight = totalWidthPx - edge
 
-        // Mode 1: Idle (no active word suggestions and no inline autofill) or Clipboard History open
+        // Mode 1: Idle (no active word suggestions and no inline autofill) or sub-panel open
         // Tools capsule stays permanently open on the right; idle Quick-Paste docks on the left.
         if (!hasSuggestions && !inlineAutofillVisible) {
             val capsuleW = hPad * 2f + capsuleToolTypes.size * toolW
@@ -236,7 +242,7 @@ object LayoutEngine {
                 pinnedLeftAiRect = null,
                 showSuggestions = false,
                 showCompactPaste = false,
-                showIdlePaste = !clipboardPanelVisible && quickPasteAvailable,
+                showIdlePaste = !panelOpen && quickPasteAvailable,
                 stripRect = strip,
                 resolvedTextSizeDp = metrics.textSuggestionDp,
                 slotLeftsPx = EMPTY_FLOATS,

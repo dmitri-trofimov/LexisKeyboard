@@ -77,8 +77,6 @@ object KeyboardSettings {
     const val KEY_AI_PROOFREAD_ENABLED = "ai_proofread_enabled"
     const val DEFAULT_AI_PROOFREAD_ENABLED = true
 
-    const val KEY_PERSONAL_DICT_RESET_SEQ = "personal_dict_reset_seq"
-
     const val KEY_VOICE_INPUT_ENABLED = "voice_input_enabled"
     const val DEFAULT_VOICE_INPUT_ENABLED = true
 
@@ -240,12 +238,6 @@ object KeyboardSettings {
 
     fun setAiProofreadEnabled(context: Context, enabled: Boolean) =
         setBool(context, KEY_AI_PROOFREAD_ENABLED, enabled)
-
-    fun notifyPersonalDictionaryCleared(context: Context) {
-        val ce = credentialPrefsOrNull(context) ?: return
-        val next = ce.getInt(KEY_PERSONAL_DICT_RESET_SEQ, 0) + 1
-        ce.edit { putInt(KEY_PERSONAL_DICT_RESET_SEQ, next) }
-    }
 
     fun isVoiceInputEnabled(context: Context): Boolean =
         getBool(context, KEY_VOICE_INPUT_ENABLED, DEFAULT_VOICE_INPUT_ENABLED)

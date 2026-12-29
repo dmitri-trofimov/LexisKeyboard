@@ -850,6 +850,33 @@ class TypingSessionControllerTest {
     }
 
     @Test
+    fun savedCapitalizedPersonalWordAutoRaisesOnSpaceAndRevertsToLowercaseOnUndo() {
+        val dict = PersonalDictionary()
+        dict.addOrUpdateWord("Padriku")
+        val engine = newEngine(dict)
+        val editor = FakeEditor("Live on ")
+        val controller = TypingSessionController(getEngine = { engine })
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, editor)
+
+        for (ch in "padriku") controller.onTextKeyCommitted(ch.toString(), editor)
+        assertEquals("Padriku", controller.currentEvaluation.autoCommitCandidate?.text)
+        assertTrue(controller.currentEvaluation.slots.any { it.isLiteralKeep && it.text == "«padriku»" })
+
+        // Space auto-capitalizes to saved "Padriku"
+        controller.onSpacePressed(editor) { false }
+        assertEquals("Live on Padriku ", editor.visibleText)
+
+        // One-tap Backspace reverts to literal "padriku" and Space confirms lowercase in PersonalDictionary
+        assertTrue(controller.onBackspacePressed(editor))
+        assertEquals("Live on padriku", editor.visibleText)
+        assertNull(controller.currentEvaluation.autoCommitCandidate)
+
+        controller.onSpacePressed(editor) { false }
+        assertEquals("Live on padriku ", editor.visibleText)
+        assertEquals("padriku", dict.findWord("padriku", BinaryLexicon.LANG_EN)?.display)
+    }
+
+    @Test
     fun backspaceRepeatDrainsComposingWordAndNeverReattachesCommittedWords() {
         val engine = newEngine()
         val editor = FakeEditor("Hello ")

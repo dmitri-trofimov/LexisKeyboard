@@ -18,6 +18,9 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,9 +29,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
@@ -36,13 +41,20 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -58,6 +70,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -69,34 +85,52 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import dev.vibecoder.lexiskeyboard.ui.AppTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private data class SettingsUiState(
     val isImeEnabled: Boolean = false,
@@ -107,7 +141,8 @@ private data class SettingsUiState(
     val autoCapitalizationEnabled: Boolean = KeyboardSettings.DEFAULT_AUTO_CAPITALIZATION,
     val doubleSpacePeriodEnabled: Boolean = KeyboardSettings.DEFAULT_DOUBLE_SPACE_PERIOD,
     val heightPreset: KeyboardHeightPreset = KeyboardSettings.DEFAULT_KEYBOARD_HEIGHT_PRESET,
-    val learnedWordsCount: Int = 0,
+    val personalWords: List<PersonalDictionary.LearnedWord> = emptyList(),
+    val templates: List<TemplateEntry> = emptyList(),
     val cloudSuggestionsEnabled: Boolean = KeyboardSettings.DEFAULT_CLOUD_SUGGESTIONS_ENABLED,
     val aiProofreadEnabled: Boolean = KeyboardSettings.DEFAULT_AI_PROOFREAD_ENABLED,
     val voiceInputEnabled: Boolean = KeyboardSettings.DEFAULT_VOICE_INPUT_ENABLED,
@@ -118,13 +153,37 @@ private data class SettingsUiState(
 
 class SettingsActivity : ComponentActivity() {
 
+    private lateinit var personalDictionary: PersonalDictionary
+    private lateinit var templateStore: TemplateStore
     private var uiState by mutableStateOf(SettingsUiState())
+    private var showingPersonalDictionary by mutableStateOf(false)
+    private var showingTemplates by mutableStateOf(false)
+    private var launchedDirectlyToTemplates by mutableStateOf(false)
+
+    private val personalDictionaryListener: (PersonalDictionary.ChangeSource) -> Unit = {
+        runOnUiThread {
+            if (!isDestroyed && ::personalDictionary.isInitialized) {
+                uiState = uiState.copy(personalWords = personalDictionary.allLearnedWords())
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
+        personalDictionary = PersonalDictionary.shared(this)
+        personalDictionary.addListener(personalDictionaryListener)
+        templateStore = TemplateStore.create(this)
         reloadState()
+        if (savedInstanceState != null) {
+            showingPersonalDictionary = savedInstanceState.getBoolean(STATE_SHOWING_PERSONAL_DICTIONARY, false)
+            showingTemplates = savedInstanceState.getBoolean(STATE_SHOWING_TEMPLATES, false)
+            launchedDirectlyToTemplates = savedInstanceState.getBoolean(STATE_DIRECT_TEMPLATES, false)
+        } else if (intent?.getBooleanExtra(EXTRA_OPEN_TEMPLATES, false) == true) {
+            showingTemplates = true
+            launchedDirectlyToTemplates = true
+        }
         val isLauncherRoot = intent?.action == Intent.ACTION_MAIN &&
             intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true
         refreshTaskDescription(isLauncherRoot)
@@ -147,35 +206,122 @@ class SettingsActivity : ComponentActivity() {
             }
 
             AppTheme {
-                SettingsScreen(
-                    state = uiState,
-                    isLauncherRoot = isLauncherRoot,
-                    focusApiKeyOnOpen = focusApiKeyOnOpen,
-                    onUpdate = { transform, persist ->
-                        uiState = transform(uiState)
-                        persist()
-                    },
-                    onEnableImeClick = {
-                        runCatching { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
-                    },
-                    onSelectImeClick = {
-                        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-                        imm.showInputMethodPicker()
-                    },
-                    onClearPersonalDictionary = {
-                        PersonalDictionary.clearPersisted(this)
-                        KeyboardSettings.notifyPersonalDictionaryCleared(this)
-                        uiState = uiState.copy(learnedWordsCount = 0)
-                    },
-                    onRequestMicPermission = {
-                        rationaleBeforeRequest =
-                            shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
-                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    },
-                    onNavigateBack = { finish() },
-                )
+                when {
+                    showingPersonalDictionary -> {
+                        PersonalDictionaryScreen(
+                            words = uiState.personalWords,
+                            onAddWord = { raw -> personalDictionary.addOrUpdateWord(raw) },
+                            onEditWord = { oldWord, newRaw ->
+                                personalDictionary.updateWord(oldWord.display, oldWord.langCode, newRaw)
+                            },
+                            onDeleteWord = { word -> personalDictionary.removeWord(word.display, word.langCode) },
+                            onRestoreWord = { word -> personalDictionary.restoreWord(word) },
+                            onClearAll = { personalDictionary.clearAll() },
+                            onNavigateBack = { showingPersonalDictionary = false },
+                        )
+                    }
+                    showingTemplates -> {
+                        TemplatesManagerScreen(
+                            templates = uiState.templates,
+                            onAddTemplate = { rawText, rawTitle ->
+                                if (templateStore.addTemplate(rawText, rawTitle) != null) {
+                                    uiState = uiState.copy(templates = templateStore.entries)
+                                }
+                            },
+                            onEditTemplate = { id, rawText, rawTitle ->
+                                if (templateStore.updateTemplate(id, rawText, rawTitle)) {
+                                    uiState = uiState.copy(templates = templateStore.entries)
+                                }
+                            },
+                            onDeleteTemplate = { id ->
+                                val removed = templateStore.removeTemplate(id)
+                                if (removed != null) {
+                                    uiState = uiState.copy(templates = templateStore.entries)
+                                }
+                                removed
+                            },
+                            onRestoreTemplate = { entry, index ->
+                                if (templateStore.restoreTemplate(entry, index)) {
+                                    uiState = uiState.copy(templates = templateStore.entries)
+                                }
+                            },
+                            onMoveTemplate = { fromIndex, toIndex ->
+                                if (templateStore.moveTemplate(fromIndex, toIndex)) {
+                                    uiState = uiState.copy(templates = templateStore.entries)
+                                }
+                            },
+                            onNavigateBack = {
+                                if (launchedDirectlyToTemplates) {
+                                    finish()
+                                } else {
+                                    showingTemplates = false
+                                }
+                            },
+                        )
+                    }
+                    else -> {
+                        SettingsScreen(
+                            state = uiState,
+                            isLauncherRoot = isLauncherRoot,
+                            focusApiKeyOnOpen = focusApiKeyOnOpen,
+                            onUpdate = { transform, persist ->
+                                uiState = transform(uiState)
+                                persist()
+                            },
+                            onEnableImeClick = {
+                                runCatching { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
+                            },
+                            onSelectImeClick = {
+                                val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+                                imm.showInputMethodPicker()
+                            },
+                            onOpenPersonalDictionary = {
+                                showingPersonalDictionary = true
+                            },
+                            onOpenTemplates = {
+                                launchedDirectlyToTemplates = false
+                                showingTemplates = true
+                            },
+                            onRequestMicPermission = {
+                                rationaleBeforeRequest =
+                                    shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            },
+                            onNavigateBack = { finish() },
+                        )
+                    }
+                }
             }
         }
+    }
+
+    override fun onDestroy() {
+        if (::personalDictionary.isInitialized) {
+            personalDictionary.removeListener(personalDictionaryListener)
+        }
+        super.onDestroy()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        reloadState()
+        if (intent.getBooleanExtra(EXTRA_OPEN_TEMPLATES, false)) {
+            showingPersonalDictionary = false
+            showingTemplates = true
+            launchedDirectlyToTemplates = true
+        } else {
+            showingPersonalDictionary = false
+            showingTemplates = false
+            launchedDirectlyToTemplates = false
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_SHOWING_PERSONAL_DICTIONARY, showingPersonalDictionary)
+        outState.putBoolean(STATE_SHOWING_TEMPLATES, showingTemplates)
+        outState.putBoolean(STATE_DIRECT_TEMPLATES, launchedDirectlyToTemplates)
     }
 
     override fun onResume() {
@@ -191,6 +337,12 @@ class SettingsActivity : ComponentActivity() {
     }
 
     private fun reloadState() {
+        if (::personalDictionary.isInitialized) {
+            personalDictionary.attachToContext(this)
+        }
+        if (::templateStore.isInitialized) {
+            templateStore.reloadFromStorage()
+        }
         val (enabled, selected) = readImeStatus()
         uiState = SettingsUiState(
             isImeEnabled = enabled,
@@ -201,7 +353,12 @@ class SettingsActivity : ComponentActivity() {
             autoCapitalizationEnabled = KeyboardSettings.isAutoCapitalizationEnabled(this),
             doubleSpacePeriodEnabled = KeyboardSettings.isDoubleSpacePeriodEnabled(this),
             heightPreset = KeyboardSettings.getKeyboardHeightPreset(this),
-            learnedWordsCount = PersonalDictionary.countLearnedWords(this),
+            personalWords = if (::personalDictionary.isInitialized) {
+                personalDictionary.allLearnedWords()
+            } else {
+                emptyList()
+            },
+            templates = if (::templateStore.isInitialized) templateStore.entries else emptyList(),
             cloudSuggestionsEnabled = KeyboardSettings.isCloudSuggestionsEnabled(this),
             aiProofreadEnabled = KeyboardSettings.isAiProofreadEnabled(this),
             voiceInputEnabled = KeyboardSettings.isVoiceInputEnabled(this),
@@ -238,6 +395,10 @@ class SettingsActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_FOCUS_API_KEY = "focus_api_key"
+        const val EXTRA_OPEN_TEMPLATES = "open_templates"
+        private const val STATE_SHOWING_PERSONAL_DICTIONARY = "showing_personal_dictionary"
+        private const val STATE_SHOWING_TEMPLATES = "showing_templates"
+        private const val STATE_DIRECT_TEMPLATES = "direct_templates"
     }
 }
 
@@ -250,7 +411,8 @@ private fun SettingsScreen(
     onUpdate: (transform: (SettingsUiState) -> SettingsUiState, persist: () -> Unit) -> Unit,
     onEnableImeClick: () -> Unit,
     onSelectImeClick: () -> Unit,
-    onClearPersonalDictionary: () -> Unit,
+    onOpenPersonalDictionary: () -> Unit,
+    onOpenTemplates: () -> Unit,
     onRequestMicPermission: () -> Unit,
     onNavigateBack: () -> Unit,
 ) {
@@ -507,8 +669,13 @@ private fun SettingsScreen(
                 )
 
                 PersonalDictionaryCard(
-                    learnedWordsCount = state.learnedWordsCount,
-                    onClearClick = onClearPersonalDictionary,
+                    learnedWordsCount = state.personalWords.size,
+                    onClick = onOpenPersonalDictionary,
+                )
+
+                TemplatesCard(
+                    templatesCount = state.templates.size,
+                    onClick = onOpenTemplates,
                 )
 
                 Spacer(modifier = Modifier.height(4.dp))
@@ -1183,9 +1350,16 @@ private fun KeyboardHeightCard(
 @Composable
 private fun PersonalDictionaryCard(
     learnedWordsCount: Int,
-    onClearClick: () -> Unit,
+    onClick: () -> Unit,
 ) {
-    SettingsCard {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.extraLarge)
+            .clickable(role = Role.Button, onClick = onClick),
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1216,19 +1390,466 @@ private fun PersonalDictionaryCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (learnedWordsCount > 0) {
-                FilledTonalButton(
-                    onClick = onClearClick,
-                    shapes = ButtonDefaults.shapes(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.settings_personal_dict_clear),
-                        style = MaterialTheme.typography.labelLarge,
+            Icon(
+                painter = painterResource(R.drawable.ic_chevron_right),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun PersonalDictionaryScreen(
+    words: List<PersonalDictionary.LearnedWord>,
+    onAddWord: (String) -> Unit,
+    onEditWord: (PersonalDictionary.LearnedWord, String) -> Unit,
+    onDeleteWord: (PersonalDictionary.LearnedWord) -> PersonalDictionary.LearnedWord?,
+    onRestoreWord: (PersonalDictionary.LearnedWord) -> Unit,
+    onClearAll: () -> Unit,
+    onNavigateBack: () -> Unit,
+) {
+    BackHandler(onBack = onNavigateBack)
+
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val lazyListState = rememberLazyListState()
+    val fabExpanded by remember {
+        derivedStateOf {
+            lazyListState.firstVisibleItemIndex == 0 && lazyListState.firstVisibleItemScrollOffset == 0
+        }
+    }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var dialogOpen by rememberSaveable { mutableStateOf(false) }
+    var editingDisplay by rememberSaveable { mutableStateOf<String?>(null) }
+    var editingLangCode by rememberSaveable { mutableStateOf(-1) }
+    var draftWord by rememberSaveable { mutableStateOf("") }
+    var clearDialogOpen by rememberSaveable { mutableStateOf(false) }
+    val searchFocusRequester = remember { FocusRequester() }
+    val dialogFocusRequester = remember { FocusRequester() }
+
+    val filteredWords = remember(words, searchQuery) {
+        PersonalDictionary.filterWords(words, searchQuery)
+    }
+
+    val deletedMsg = stringResource(R.string.personal_dict_deleted_snackbar)
+    val undoLabel = stringResource(R.string.personal_dict_undo)
+
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = MaterialTheme.colorScheme.surface,
+        topBar = {
+            MediumFlexibleTopAppBar(
+                title = { Text(text = stringResource(R.string.settings_personal_dict_title)) },
+                navigationIcon = {
+                    IconButton(onClick = onNavigateBack) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_arrow_back),
+                            contentDescription = stringResource(R.string.action_navigate_back),
+                        )
+                    }
+                },
+                actions = {
+                    if (words.isNotEmpty()) {
+                        TextButton(onClick = { clearDialogOpen = true }) {
+                            Text(
+                                text = stringResource(R.string.personal_dict_clear_all),
+                                style = MaterialTheme.typography.labelLargeEmphasized,
+                            )
+                        }
+                    }
+                },
+                scrollBehavior = scrollBehavior,
+            )
+        },
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.imePadding(),
+            )
+        },
+        floatingActionButton = {
+            ExtendedFloatingActionButton(
+                onClick = {
+                    editingDisplay = null
+                    editingLangCode = -1
+                    draftWord = ""
+                    dialogOpen = true
+                },
+                expanded = fabExpanded,
+                icon = {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_add),
+                        contentDescription = stringResource(R.string.personal_dict_add_fab),
                     )
+                },
+                text = {
+                    Text(
+                        text = stringResource(R.string.personal_dict_add_fab),
+                        style = MaterialTheme.typography.titleMediumEmphasized,
+                    )
+                },
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .imePadding(),
+        ) {
+            if (words.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    SettingsCard {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.personal_dict_empty_title),
+                                style = MaterialTheme.typography.titleMediumEmphasized,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = stringResource(R.string.personal_dict_empty_body),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            } else {
+                // M3 Expressive Contained Search bar (56dp pill, surfaceContainerHigh on surface)
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp)
+                        .height(56.dp)
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { runCatching { searchFocusRequester.requestFocus() } },
+                        ),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = 16.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_search),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.personal_dict_search_hint),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { updated ->
+                                    searchQuery = updated.replace('\n', ' ').replace('\r', ' ')
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(searchFocusRequester),
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.None,
+                                    autoCorrectEnabled = false,
+                                    imeAction = ImeAction.Search,
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = { focusManager.clearFocus() },
+                                ),
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_close),
+                                    contentDescription = stringResource(R.string.personal_dict_search_clear),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (filteredWords.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 36.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.personal_dict_search_empty),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    // Virtualized M3 Expressive Segmented List (28dp outer corners, 4dp inner seams, 2dp gap)
+                    LazyColumn(
+                        state = lazyListState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 88.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        itemsIndexed(
+                            items = filteredWords,
+                            key = { _, word -> "${word.langCode}:${word.display}" },
+                        ) { index, word ->
+                            val isFirst = index == 0
+                            val isLast = index == filteredWords.lastIndex
+                            val topRadius = if (isFirst) 28.dp else 4.dp
+                            val bottomRadius = if (isLast) 28.dp else 4.dp
+                            val itemShape = RoundedCornerShape(
+                                topStart = topRadius,
+                                topEnd = topRadius,
+                                bottomStart = bottomRadius,
+                                bottomEnd = bottomRadius,
+                            )
+
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(itemShape),
+                                shape = itemShape,
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 56.dp)
+                                        .padding(end = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable {
+                                                editingDisplay = word.display
+                                                editingLangCode = word.langCode
+                                                draftWord = word.display
+                                                dialogOpen = true
+                                            }
+                                            .padding(start = 20.dp, top = 16.dp, end = 8.dp, bottom = 16.dp),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        Text(
+                                            text = word.display,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+
+                                    IconButton(
+                                        onClick = {
+                                            val removed = onDeleteWord(word)
+                                            if (removed != null) {
+                                                coroutineScope.launch {
+                                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                                    val res = snackbarHostState.showSnackbar(
+                                                        message = deletedMsg,
+                                                        actionLabel = undoLabel,
+                                                        duration = SnackbarDuration.Short,
+                                                    )
+                                                    if (res == SnackbarResult.ActionPerformed) {
+                                                        onRestoreWord(removed)
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_delete),
+                                            contentDescription = stringResource(R.string.action_delete_word),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+
+    if (dialogOpen) {
+        val currentEditDisplay = editingDisplay
+        val currentEditLang = editingLangCode
+        val validationError = remember(draftWord) {
+            PersonalDictionary.validateWord(draftWord)
+        }
+        val canSave = validationError == null
+        val visibleError = when (validationError) {
+            PersonalDictionary.WordValidationError.HAS_WHITESPACE -> R.string.personal_dict_error_whitespace
+            PersonalDictionary.WordValidationError.HAS_DIGITS -> R.string.personal_dict_error_digits
+            PersonalDictionary.WordValidationError.INVALID_CHARS -> R.string.personal_dict_error_invalid_chars
+            PersonalDictionary.WordValidationError.MIXED_SCRIPT -> R.string.personal_dict_error_mixed_script
+            PersonalDictionary.WordValidationError.TOO_LONG -> R.string.personal_dict_error_too_long
+            PersonalDictionary.WordValidationError.TOO_SHORT, null -> null
+        }
+
+        val submitDialog: () -> Unit = {
+            if (canSave) {
+                if (currentEditDisplay == null || currentEditLang !in 0..2) {
+                    onAddWord(draftWord)
+                } else {
+                    val target = words.firstOrNull {
+                        it.display == currentEditDisplay && it.langCode == currentEditLang
+                    } ?: PersonalDictionary.LearnedWord(
+                        display = currentEditDisplay,
+                        normalizedKey = PersonalDictionary.normalize(currentEditDisplay, currentEditLang),
+                        langCode = currentEditLang,
+                        count = 2,
+                    )
+                    onEditWord(target, draftWord)
+                }
+                dialogOpen = false
+            }
+        }
+
+        AlertDialog(
+            onDismissRequest = { dialogOpen = false },
+            title = {
+                Text(
+                    text = stringResource(
+                        if (currentEditDisplay == null) {
+                            R.string.personal_dict_dialog_new_title
+                        } else {
+                            R.string.personal_dict_dialog_edit_title
+                        },
+                    ),
+                )
+            },
+            text = {
+                OutlinedTextField(
+                    value = draftWord,
+                    onValueChange = { updated ->
+                        draftWord = updated.replace('\n', ' ').replace('\r', ' ')
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(dialogFocusRequester),
+                    label = { Text(text = stringResource(R.string.personal_dict_dialog_word_label)) },
+                    placeholder = { Text(text = stringResource(R.string.personal_dict_dialog_word_hint)) },
+                    isError = visibleError != null,
+                    supportingText = visibleError?.let { errRes ->
+                        { Text(text = stringResource(errRes)) }
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { submitDialog() },
+                    ),
+                    shape = MaterialTheme.shapes.medium,
+                )
+                LaunchedEffect(currentEditDisplay) {
+                    withFrameNanos { }
+                    runCatching { dialogFocusRequester.requestFocus() }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = canSave,
+                    onClick = submitDialog,
+                ) {
+                    Text(
+                        text = stringResource(R.string.personal_dict_dialog_save),
+                        style = MaterialTheme.typography.labelLargeEmphasized,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { dialogOpen = false }) {
+                    Text(
+                        text = stringResource(R.string.personal_dict_dialog_cancel),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            },
+        )
+    }
+
+    if (clearDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { clearDialogOpen = false },
+            title = {
+                Text(text = stringResource(R.string.personal_dict_clear_confirm_title))
+            },
+            text = {
+                Text(text = stringResource(R.string.personal_dict_clear_confirm_body))
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clearDialogOpen = false
+                        searchQuery = ""
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        onClearAll()
+                    },
+                ) {
+                    Text(
+                        text = stringResource(R.string.personal_dict_clear_all),
+                        style = MaterialTheme.typography.labelLargeEmphasized,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { clearDialogOpen = false }) {
+                    Text(
+                        text = stringResource(R.string.personal_dict_dialog_cancel),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            },
+        )
     }
 }
 
@@ -1294,5 +1915,653 @@ private fun SettingSwitchCard(
                 },
             )
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun TemplatesCard(
+    templatesCount: Int,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.extraLarge)
+            .clickable(role = Role.Button, onClick = onClick),
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_templates_title),
+                    style = MaterialTheme.typography.titleMediumEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = if (templatesCount > 0) {
+                        pluralStringResource(
+                            R.plurals.settings_templates_count,
+                            templatesCount,
+                            templatesCount,
+                        )
+                    } else {
+                        stringResource(R.string.settings_templates_empty)
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(
+                painter = painterResource(R.drawable.ic_chevron_right),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun TemplatesManagerScreen(
+    templates: List<TemplateEntry>,
+    onAddTemplate: (String, String) -> Unit,
+    onEditTemplate: (Long, String, String) -> Unit,
+    onDeleteTemplate: (Long) -> Pair<TemplateEntry, Int>?,
+    onRestoreTemplate: (TemplateEntry, Int) -> Unit,
+    onMoveTemplate: (Int, Int) -> Unit,
+    onNavigateBack: () -> Unit,
+) {
+    BackHandler(onBack = onNavigateBack)
+
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val listScrollState = rememberScrollState()
+    val fabExpanded by remember { derivedStateOf { listScrollState.value == 0 } }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+
+    var dialogOpen by rememberSaveable { mutableStateOf(false) }
+    var dialogEditingId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var draftTitle by rememberSaveable { mutableStateOf("") }
+    var draftText by rememberSaveable { mutableStateOf("") }
+    val dialogFocusRequester = remember { FocusRequester() }
+
+    val canAddMore = templates.size < TemplateStore.MAX_TEMPLATES
+    val deletedMsg = stringResource(R.string.templates_deleted_snackbar)
+    val undoLabel = stringResource(R.string.templates_undo)
+    val moveUpLabel = stringResource(R.string.action_move_template_up)
+    val moveDownLabel = stringResource(R.string.action_move_template_down)
+
+    var draggedId by remember { mutableStateOf<Long?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val itemHeightsPx = remember { mutableMapOf<Long, Int>() }
+    val itemRootTopPx = remember { mutableMapOf<Long, Float>() }
+    var viewportTopRootY by remember { mutableFloatStateOf(0f) }
+    var viewportBottomRootY by remember { mutableFloatStateOf(0f) }
+
+    val gapPx = with(density) { 2.dp.toPx() }
+    val hysteresisPx = with(density) { 2.dp.toPx() }
+    val edgeZonePx = with(density) { 56.dp.toPx() }
+    val maxAutoScrollPerFramePx = with(density) { 10.dp.toPx() }
+
+    val currentTemplates by rememberUpdatedState(templates)
+    val currentOnMove by rememberUpdatedState(onMoveTemplate)
+
+    val applyDragDelta: (Long, Float) -> Unit = { id, dy ->
+        dragOffsetY += dy
+        val stepRes = TemplateStore.resolveDragSteps(
+            ids = currentTemplates.map { it.id },
+            draggedId = id,
+            dragOffsetY = dragOffsetY,
+            heightsPx = itemHeightsPx,
+            gapPx = gapPx,
+            hysteresisPx = hysteresisPx,
+        )
+        dragOffsetY = stepRes.newOffsetY
+        if (stepRes.moves.isNotEmpty()) {
+            for ((from, to) in stepRes.moves) {
+                currentOnMove(from, to)
+            }
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
+    LaunchedEffect(draggedId) {
+        val activeId = draggedId ?: return@LaunchedEffect
+        while (draggedId == activeId) {
+            withFrameNanos { }
+            if (currentTemplates.size <= 1 || currentTemplates.none { it.id == activeId }) {
+                draggedId = null
+                dragOffsetY = 0f
+                break
+            }
+            val layoutTop = itemRootTopPx[activeId] ?: continue
+            val itemH = itemHeightsPx[activeId] ?: continue
+            if (viewportBottomRootY <= viewportTopRootY) continue
+
+            val visualTop = layoutTop + dragOffsetY
+            val visualBottom = visualTop + itemH
+            val scrollStep = when {
+                visualTop < viewportTopRootY + edgeZonePx && listScrollState.canScrollBackward -> {
+                    val ratio = ((viewportTopRootY + edgeZonePx - visualTop) / edgeZonePx).coerceIn(0.15f, 1f)
+                    -maxAutoScrollPerFramePx * ratio
+                }
+                visualBottom > viewportBottomRootY - edgeZonePx && listScrollState.canScrollForward -> {
+                    val ratio = ((visualBottom - (viewportBottomRootY - edgeZonePx)) / edgeZonePx).coerceIn(0.15f, 1f)
+                    maxAutoScrollPerFramePx * ratio
+                }
+                else -> 0f
+            }
+            if (scrollStep != 0f) {
+                val consumed = listScrollState.scrollBy(scrollStep)
+                if (consumed != 0f) {
+                    applyDragDelta(activeId, consumed)
+                }
+            }
+        }
+    }
+
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = MaterialTheme.colorScheme.surface,
+        topBar = {
+            MediumFlexibleTopAppBar(
+                title = { Text(text = stringResource(R.string.settings_templates_title)) },
+                navigationIcon = {
+                    IconButton(onClick = onNavigateBack) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_arrow_back),
+                            contentDescription = stringResource(R.string.action_navigate_back),
+                        )
+                    }
+                },
+                scrollBehavior = scrollBehavior,
+            )
+        },
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.imePadding(),
+            )
+        },
+        floatingActionButton = {
+            if (canAddMore) {
+                ExtendedFloatingActionButton(
+                    onClick = {
+                        dialogEditingId = null
+                        draftTitle = ""
+                        draftText = ""
+                        dialogOpen = true
+                    },
+                    expanded = fabExpanded,
+                    icon = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_add),
+                            contentDescription = stringResource(R.string.templates_add_fab),
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = stringResource(R.string.templates_add_fab),
+                            style = MaterialTheme.typography.titleMediumEmphasized,
+                        )
+                    },
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+        },
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .onGloballyPositioned { coords ->
+                    val rootY = coords.positionInRoot().y
+                    viewportTopRootY = rootY
+                    viewportBottomRootY = rootY + coords.size.height
+                },
+        ) {
+            if (templates.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    SettingsCard {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.templates_empty_title),
+                                style = MaterialTheme.typography.titleMediumEmphasized,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = stringResource(R.string.templates_empty_body),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(listScrollState)
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (templates.size > 1) {
+                        Text(
+                            text = stringResource(R.string.templates_reorder_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+                    if (!canAddMore) {
+                        Text(
+                            text = pluralStringResource(
+                                R.plurals.templates_limit_reached,
+                                TemplateStore.MAX_TEMPLATES,
+                                TemplateStore.MAX_TEMPLATES,
+                            ),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+
+                    // M3 Expressive Segmented List with tactile finger drag-and-drop reordering
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        templates.forEachIndexed { index, entry ->
+                            key(entry.id) {
+                                val isDragged = draggedId == entry.id
+                                val isFirst = index == 0
+                                val isLast = index == templates.lastIndex
+
+                                val seamRadius by animateDpAsState(
+                                    targetValue = if (isDragged) 16.dp else 4.dp,
+                                    animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                                    label = "templateSeamRadius",
+                                )
+                                val outerTopRadius by animateDpAsState(
+                                    targetValue = if (isDragged) 16.dp else if (isFirst) 28.dp else 4.dp,
+                                    animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                                    label = "templateTopRadius",
+                                )
+                                val outerBottomRadius by animateDpAsState(
+                                    targetValue = if (isDragged) 16.dp else if (isLast) 28.dp else 4.dp,
+                                    animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                                    label = "templateBottomRadius",
+                                )
+                                val itemShape = RoundedCornerShape(
+                                    topStart = if (isFirst || isDragged) outerTopRadius else seamRadius,
+                                    topEnd = if (isFirst || isDragged) outerTopRadius else seamRadius,
+                                    bottomStart = if (isLast || isDragged) outerBottomRadius else seamRadius,
+                                    bottomEnd = if (isLast || isDragged) outerBottomRadius else seamRadius,
+                                )
+                                val containerColor by animateColorAsState(
+                                    targetValue = if (isDragged) {
+                                        MaterialTheme.colorScheme.surfaceContainerHighest
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainer
+                                    },
+                                    animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+                                    label = "templateContainerColor",
+                                )
+
+                                val previewText = remember(entry.text) {
+                                    entry.text.trimStart('\r', '\n').ifEmpty { entry.text }
+                                }
+
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .zIndex(if (isDragged) 1f else 0f)
+                                        .onSizeChanged { sz -> itemHeightsPx[entry.id] = sz.height }
+                                        .onGloballyPositioned { coords ->
+                                            itemRootTopPx[entry.id] = coords.positionInRoot().y
+                                        }
+                                        .graphicsLayer {
+                                            translationY = if (isDragged) dragOffsetY else 0f
+                                        }
+                                        .semantics {
+                                            val actions = buildList {
+                                                if (index > 0) {
+                                                    add(
+                                                        CustomAccessibilityAction(moveUpLabel) {
+                                                            onMoveTemplate(index, index - 1)
+                                                            true
+                                                        },
+                                                    )
+                                                }
+                                                if (index < templates.lastIndex) {
+                                                    add(
+                                                        CustomAccessibilityAction(moveDownLabel) {
+                                                            onMoveTemplate(index, index + 1)
+                                                            true
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                            if (actions.isNotEmpty()) {
+                                                customActions = actions
+                                            }
+                                        },
+                                    shape = itemShape,
+                                    color = containerColor,
+                                    shadowElevation = if (isDragged) 6.dp else 0.dp,
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 6.dp, end = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        // Leading finger drag handle (instant pickup without waiting for long-press)
+                                        if (templates.size > 1) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .pointerInput(entry.id) {
+                                                        try {
+                                                            detectDragGestures(
+                                                                onDragStart = {
+                                                                    draggedId = entry.id
+                                                                    dragOffsetY = 0f
+                                                                    haptic.performHapticFeedback(
+                                                                        HapticFeedbackType.LongPress,
+                                                                    )
+                                                                },
+                                                                onDragEnd = {
+                                                                    if (draggedId == entry.id) {
+                                                                        draggedId = null
+                                                                        dragOffsetY = 0f
+                                                                    }
+                                                                },
+                                                                onDragCancel = {
+                                                                    if (draggedId == entry.id) {
+                                                                        draggedId = null
+                                                                        dragOffsetY = 0f
+                                                                    }
+                                                                },
+                                                                onDrag = { change, dragAmount ->
+                                                                    change.consume()
+                                                                    if (draggedId == entry.id) {
+                                                                        applyDragDelta(entry.id, dragAmount.y)
+                                                                    }
+                                                                },
+                                                            )
+                                                        } finally {
+                                                            if (draggedId == entry.id) {
+                                                                draggedId = null
+                                                                dragOffsetY = 0f
+                                                            }
+                                                        }
+                                                    },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_drag_handle),
+                                                    contentDescription = stringResource(
+                                                        R.string.action_drag_reorder_template,
+                                                    ),
+                                                    tint = if (isDragged) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                )
+                                            }
+                                        } else {
+                                            Spacer(modifier = Modifier.size(14.dp))
+                                        }
+
+                                        // Primary action area: tap to edit, or long-press & drag anywhere to reorder
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable {
+                                                    dialogEditingId = entry.id
+                                                    draftTitle = entry.title
+                                                    draftText = entry.text
+                                                    dialogOpen = true
+                                                }
+                                                .then(
+                                                    if (templates.size > 1) {
+                                                        Modifier.pointerInput(entry.id) {
+                                                            try {
+                                                                detectDragGesturesAfterLongPress(
+                                                                    onDragStart = {
+                                                                        draggedId = entry.id
+                                                                        dragOffsetY = 0f
+                                                                        haptic.performHapticFeedback(
+                                                                            HapticFeedbackType.LongPress,
+                                                                        )
+                                                                    },
+                                                                    onDragEnd = {
+                                                                        if (draggedId == entry.id) {
+                                                                            draggedId = null
+                                                                            dragOffsetY = 0f
+                                                                        }
+                                                                    },
+                                                                    onDragCancel = {
+                                                                        if (draggedId == entry.id) {
+                                                                            draggedId = null
+                                                                            dragOffsetY = 0f
+                                                                        }
+                                                                    },
+                                                                    onDrag = { change, dragAmount ->
+                                                                        change.consume()
+                                                                        if (draggedId == entry.id) {
+                                                                            applyDragDelta(entry.id, dragAmount.y)
+                                                                        }
+                                                                    },
+                                                                )
+                                                            } finally {
+                                                                if (draggedId == entry.id) {
+                                                                    draggedId = null
+                                                                    dragOffsetY = 0f
+                                                                }
+                                                            }
+                                                        }
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                )
+                                                .padding(vertical = 16.dp, horizontal = 4.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            if (entry.title.isNotEmpty()) {
+                                                Text(
+                                                    text = entry.title,
+                                                    style = MaterialTheme.typography.labelMediumEmphasized,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            Text(
+                                                text = previewText,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = if (entry.title.isNotEmpty()) 2 else 3,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+
+                                        IconButton(
+                                            onClick = {
+                                                val removed = onDeleteTemplate(entry.id)
+                                                if (removed != null) {
+                                                    val (removedEntry, removedIdx) = removed
+                                                    coroutineScope.launch {
+                                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                                        val res = snackbarHostState.showSnackbar(
+                                                            message = deletedMsg,
+                                                            actionLabel = undoLabel,
+                                                            duration = SnackbarDuration.Short,
+                                                        )
+                                                        if (res == SnackbarResult.ActionPerformed) {
+                                                            onRestoreTemplate(removedEntry, removedIdx)
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_delete),
+                                                contentDescription = stringResource(
+                                                    R.string.action_delete_template,
+                                                ),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(76.dp))
+                }
+            }
+        }
+    }
+
+    if (dialogOpen) {
+        val editingId = dialogEditingId
+        val canSave = draftText.isNotBlank()
+        AlertDialog(
+            onDismissRequest = { dialogOpen = false },
+            title = {
+                Text(
+                    text = stringResource(
+                        if (editingId == null) {
+                            R.string.templates_dialog_new_title
+                        } else {
+                            R.string.templates_dialog_edit_title
+                        },
+                    ),
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    OutlinedTextField(
+                        value = draftTitle,
+                        onValueChange = { updated ->
+                            draftTitle = TemplateStore.capLength(
+                                updated.replace('\n', ' ').replace('\r', ' '),
+                                TemplateStore.MAX_TITLE_CHARS,
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = {
+                            Text(text = stringResource(R.string.templates_dialog_title_label))
+                        },
+                        placeholder = {
+                            Text(text = stringResource(R.string.templates_dialog_title_hint))
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Sentences,
+                            imeAction = ImeAction.Next,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { runCatching { dialogFocusRequester.requestFocus() } },
+                        ),
+                        shape = MaterialTheme.shapes.medium,
+                    )
+                    OutlinedTextField(
+                        value = draftText,
+                        onValueChange = { updated ->
+                            draftText = TemplateStore.capLength(updated)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(dialogFocusRequester),
+                        label = {
+                            Text(text = stringResource(R.string.templates_dialog_text_label))
+                        },
+                        placeholder = {
+                            Text(text = stringResource(R.string.templates_dialog_hint))
+                        },
+                        supportingText = {
+                            Text(
+                                text = stringResource(
+                                    R.string.templates_char_counter,
+                                    draftText.length,
+                                    TemplateStore.MAX_TEMPLATE_CHARS,
+                                ),
+                            )
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Sentences,
+                        ),
+                        shape = MaterialTheme.shapes.medium,
+                        minLines = 3,
+                        maxLines = 6,
+                    )
+                }
+                LaunchedEffect(editingId) {
+                    withFrameNanos { }
+                    runCatching { dialogFocusRequester.requestFocus() }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = canSave,
+                    onClick = {
+                        if (editingId == null) {
+                            onAddTemplate(draftText, draftTitle)
+                        } else {
+                            onEditTemplate(editingId, draftText, draftTitle)
+                        }
+                        dialogOpen = false
+                    },
+                ) {
+                    Text(
+                        text = stringResource(R.string.templates_dialog_save),
+                        style = MaterialTheme.typography.labelLargeEmphasized,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { dialogOpen = false }) {
+                    Text(
+                        text = stringResource(R.string.templates_dialog_cancel),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            },
+        )
     }
 }

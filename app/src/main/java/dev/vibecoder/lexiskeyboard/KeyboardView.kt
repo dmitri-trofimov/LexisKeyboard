@@ -41,6 +41,7 @@ class KeyboardView(
     private val clipboardController: ClipboardController,
     private val inlineAutofillController: InlineAutofillController,
     private val listener: Listener,
+    private val templateStore: TemplateStore = TemplateStore(),
 ) : View(context) {
 
     interface Listener {
@@ -75,6 +76,9 @@ class KeyboardView(
         fun onClipboardEntryTapped(entry: ClipboardEntry)
         fun onClipboardEntryDeleted(entryId: Long)
         fun onClipboardClearAll()
+        fun onToggleTemplatesPanel()
+        fun onTemplateEntryTapped(entry: TemplateEntry)
+        fun onOpenTemplatesManager()
     }
 
     private enum class TopBarTarget {
@@ -83,6 +87,7 @@ class KeyboardView(
         TOOL_SETTINGS,
         TOOL_AI,
         TOOL_CLIPBOARD,
+        TOOL_TEMPLATES,
         TOOL_VOICE,
         SUGGESTION_0,
         SUGGESTION_1,
@@ -102,6 +107,12 @@ class KeyboardView(
         CLEAR_ALL,
         CARD,
         CARD_DELETE,
+    }
+
+    private enum class TemplatesPanelTarget {
+        CLOSE,
+        ACTION_MANAGE,
+        CARD,
     }
 
     private val density: Float
@@ -190,6 +201,15 @@ class KeyboardView(
     private val clipboardClearRect = RectF()
     private var clipboardListTop: Float = 0f
     private var clipboardListBottom: Float = 0f
+
+    private var inTemplatesPanelGesture: Boolean = false
+    private var activeTemplatesTarget: TemplatesPanelTarget? = null
+    private var activeTemplatesCardIndex: Int = -1
+    private var isScrollingTemplates: Boolean = false
+    private var templatesTouchDownY: Float = 0f
+    private var templatesLastMoveY: Float = 0f
+    private var templatesScrollY: Float = 0f
+    private val templatesActionRect = RectF()
 
     private var activeVoiceTarget: VoiceTarget? = null
     private var innerVoiceAmp: Float = 0f
@@ -404,6 +424,7 @@ class KeyboardView(
         override fun run() {
             val isKeyBackspace = !state.voiceUiState.visible &&
                 !state.clipboardPanelVisible &&
+                !state.templatesPanelVisible &&
                 !inBackspaceSwipe &&
                 activeKey?.spec?.action == KeyAction.Backspace
             val isVoiceBackspace = state.voiceUiState.visible &&
@@ -445,6 +466,9 @@ class KeyboardView(
         }
         if (!state.clipboardPanelVisible) {
             clipboardScrollY = 0f
+        }
+        if (!state.templatesPanelVisible) {
+            templatesScrollY = 0f
         }
         syncToolbarExpandAnimation(animate = false)
         syncVoiceAnimator()
@@ -499,6 +523,10 @@ class KeyboardView(
         activeClipboardTarget = null
         activeClipboardCardIndex = -1
         isScrollingClipboard = false
+        inTemplatesPanelGesture = false
+        activeTemplatesTarget = null
+        activeTemplatesCardIndex = -1
+        isScrollingTemplates = false
         if (wasBackspaceSwipe) {
             listener.onBackspaceSwipeEnd(commit = false)
         }
@@ -569,6 +597,11 @@ class KeyboardView(
 
         if (state.clipboardPanelVisible) {
             drawClipboardPanel(canvas)
+            return
+        }
+
+        if (state.templatesPanelVisible) {
+            drawTemplatesPanel(canvas)
             return
         }
 
@@ -740,11 +773,12 @@ class KeyboardView(
             widthsMin = EMPTY_FLOAT_ARRAY
         }
 
+        val panelOpen = state.clipboardPanelVisible || state.templatesPanelVisible
         val inlineAvailable = inlineAutofillController.hasSuggestions &&
             !state.voiceUiState.visible &&
-            !state.clipboardPanelVisible &&
+            !panelOpen &&
             slotCount == 0
-        val quickPasteAvail = !state.clipboardPanelVisible && clipboardController.isQuickPasteVisible()
+        val quickPasteAvail = !panelOpen && clipboardController.isQuickPasteVisible()
 
         val resolved = LayoutEngine.resolveTopBarLayout(
             totalWidthPx = w,
@@ -752,6 +786,8 @@ class KeyboardView(
             wordSuggestionsVisible = slotCount > 0,
             inlineAutofillVisible = inlineAvailable,
             clipboardPanelVisible = state.clipboardPanelVisible,
+            templatesPanelVisible = state.templatesPanelVisible,
+            templatesAvailable = state.templatesAvailable,
             quickPasteAvailable = quickPasteAvail,
             voiceInputAvailable = state.isVoiceInputAvailable,
             aiState = state.aiProofreadUiState,
@@ -1017,6 +1053,27 @@ class KeyboardView(
                                 alpha = alpha,
                             )
                         }
+                        ToolbarTool.TEMPLATES -> {
+                            val tmplPressed = activeTopBarTarget == TopBarTarget.TOOL_TEMPLATES
+                            if (state.templatesPanelVisible || tmplPressed) {
+                                keyPaint.color = if (state.templatesPanelVisible) {
+                                    if (tmplPressed) Theme.KEY_SPACE_PRESSED_BG else Theme.KEY_SPACE_BG
+                                } else {
+                                    Theme.KEY_PUNCT_BG
+                                }
+                                keyPaint.alpha = alpha
+                                drawCircle(cx, capCy, capHighlightR, keyPaint)
+                            }
+                            val tmplIconColor = if (state.templatesPanelVisible) Theme.TEXT_SPACE else Theme.TEXT_MOD
+                            drawTemplatesIcon(
+                                canvas = this,
+                                cx = cx,
+                                cy = capCy,
+                                scale = 1.04f * iconPopScale,
+                                color = tmplIconColor,
+                                alpha = alpha,
+                            )
+                        }
                         ToolbarTool.VOICE_INPUT -> {
                             if (activeTopBarTarget == TopBarTarget.TOOL_VOICE) {
                                 keyPaint.color = Theme.KEY_PUNCT_BG
@@ -1246,13 +1303,7 @@ class KeyboardView(
                 }
 
                 if (maxScroll > 0f) {
-                    val viewportH = clipboardListBottom - clipboardListTop
-                    val contentH = viewportH + maxScroll
-                    val thumbH = (viewportH * (viewportH / contentH)).coerceAtLeast(20f * d)
-                    val thumbTop = clipboardListTop + (viewportH - thumbH) * (clipboardScrollY / maxScroll)
-                    keyPaint.color = Theme.KEY_CHAR_BG
-                    drawRectF.set(w - 4.5f * d, thumbTop, w - 2.0f * d, thumbTop + thumbH)
-                    drawRoundRect(drawRectF, 1.5f * d, 1.5f * d, keyPaint)
+                    drawPanelScrollThumb(this, w, maxScroll, clipboardScrollY)
                 }
             }
         }
@@ -1301,6 +1352,191 @@ class KeyboardView(
         }
     }
 
+    private fun updateTemplatesActionRect(w: Float, h: Float) {
+        if (clipboardListBottom <= clipboardListTop && w > 0f) {
+            computeClipboardPanelBounds(w, h)
+        }
+        val d = density
+        val m = currentMetrics()
+        val side = 8f * d
+        labelPaint.textSize = m.textClipboardItemDp * d
+        val actionTextW = labelPaint.measureText(state.language.manageTemplatesLabel)
+        val actionW = (actionTextW + 30f * d).coerceAtLeast(94f * d)
+        templatesActionRect.set(w - side - actionW, clipboardCloseRect.top, w - side, clipboardCloseRect.bottom)
+    }
+
+    private fun drawPanelScrollThumb(
+        canvas: Canvas,
+        w: Float,
+        maxScroll: Float,
+        scrollY: Float,
+    ) {
+        val d = density
+        val viewportH = clipboardListBottom - clipboardListTop
+        val contentH = viewportH + maxScroll
+        val thumbH = (viewportH * (viewportH / contentH)).coerceAtLeast(20f * d)
+        val thumbTop = clipboardListTop + (viewportH - thumbH) * (scrollY / maxScroll)
+        keyPaint.color = Theme.KEY_CHAR_BG
+        drawRectF.set(w - 4.5f * d, thumbTop, w - 2.0f * d, thumbTop + thumbH)
+        canvas.drawRoundRect(drawRectF, 1.5f * d, 1.5f * d, keyPaint)
+    }
+
+    private fun drawTemplatesPanel(canvas: Canvas) {
+        val d = density
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val entries = templateStore.entries
+        updateTemplatesActionRect(w, h)
+
+        val maxScroll = maxClipboardScrollPx(entries.size)
+        templatesScrollY = templatesScrollY.coerceIn(0f, maxScroll)
+
+        if (entries.isEmpty()) {
+            val midY = (clipboardListTop + clipboardListBottom) * 0.5f
+            drawTemplatesIcon(
+                canvas = canvas,
+                cx = w * 0.5f,
+                cy = midY - 14f * d,
+                scale = 1.6f,
+                color = Theme.TEXT_HINT,
+            )
+            labelPaint.color = Theme.TEXT_HINT
+            labelPaint.textSize = 14.8f * d
+            canvas.drawText(state.language.templatesEmptyLabel, w * 0.5f, midY + 18f * d, labelPaint)
+        } else {
+            val cardMargin = 8f * d
+            val cardLeft = cardMargin
+            val cardRight = w - cardMargin
+            val cardH = CLIPBOARD_CARD_HEIGHT_DP * d
+            val cardGap = CLIPBOARD_CARD_GAP_DP * d
+            val cardR = 8f * d
+
+            canvas.withClip(0f, clipboardListTop, w, clipboardListBottom) {
+                for (i in entries.indices) {
+                    val top = clipboardListTop + i * (cardH + cardGap) - templatesScrollY
+                    val bottom = top + cardH
+                    if (bottom < clipboardListTop || top > clipboardListBottom) continue
+
+                    val cardPressed = !isScrollingTemplates &&
+                        activeTemplatesTarget == TemplatesPanelTarget.CARD &&
+                        activeTemplatesCardIndex == i
+
+                    keyPaint.color = if (cardPressed) Theme.KEY_CHAR_BG else Theme.KEY_DIGIT_BG
+                    drawRectF.set(cardLeft, top, cardRight, bottom)
+                    drawRoundRect(drawRectF, cardR, cardR, keyPaint)
+
+                    val textLeft = cardLeft + 13f * d
+                    val textMaxW = (cardRight - 13f * d - textLeft).coerceAtLeast(20f * d)
+                    drawTemplateCardText(
+                        canvas = this,
+                        entry = entries[i],
+                        left = textLeft,
+                        centerY = (top + bottom) * 0.5f,
+                        maxWidth = textMaxW,
+                    )
+                }
+
+                if (maxScroll > 0f) {
+                    drawPanelScrollThumb(this, w, maxScroll, templatesScrollY)
+                }
+            }
+        }
+
+        // Bottom bar: Return to keyboard (left), count hint (center), + Add / Manage (right)
+        val btnRadius = cornerRadiusPx
+        keyPaint.color = resolveKeyBackground(
+            KeyStyle.MODIFIER,
+            pressed = activeTemplatesTarget == TemplatesPanelTarget.CLOSE,
+        )
+        canvas.drawRoundRect(clipboardCloseRect, btnRadius, btnRadius, keyPaint)
+        drawKeyboardReturnIcon(
+            canvas = canvas,
+            cx = clipboardCloseRect.centerX(),
+            cy = clipboardCloseRect.centerY(),
+            color = Theme.TEXT_MOD,
+        )
+
+        if (entries.isNotEmpty()) {
+            labelPaint.color = Theme.TEXT_HINT
+            labelPaint.textSize = 12.2f * d
+            labelPaint.getFontMetrics(fm)
+            val countBaseline = clipboardCloseRect.centerY() - (fm.ascent + fm.descent) * 0.5f
+            canvas.drawText(
+                "${entries.size} / ${TemplateStore.MAX_TEMPLATES}",
+                w * 0.5f,
+                countBaseline,
+                labelPaint,
+            )
+        }
+
+        keyPaint.color = resolveKeyBackground(
+            KeyStyle.MODIFIER,
+            pressed = activeTemplatesTarget == TemplatesPanelTarget.ACTION_MANAGE,
+        )
+        canvas.drawRoundRect(templatesActionRect, btnRadius, btnRadius, keyPaint)
+        labelPaint.color = Theme.TEXT_MOD
+        labelPaint.textSize = 14.2f * d
+        labelPaint.getFontMetrics(fm)
+        val baseline = templatesActionRect.centerY() - (fm.ascent + fm.descent) * 0.5f
+        canvas.drawText(
+            state.language.manageTemplatesLabel,
+            templatesActionRect.centerX(),
+            baseline,
+            labelPaint,
+        )
+    }
+
+    private fun drawTemplateCardText(
+        canvas: Canvas,
+        entry: TemplateEntry,
+        left: Float,
+        centerY: Float,
+        maxWidth: Float,
+    ) {
+        if (entry.title.isEmpty()) {
+            drawClipboardCardText(
+                canvas = canvas,
+                rawText = entry.text,
+                left = left,
+                centerY = centerY,
+                maxWidth = maxWidth,
+            )
+            return
+        }
+
+        val d = density
+        val m = currentMetrics()
+        val lineHalfGap = 8.8f * d
+
+        // Line 1: Optional Sapphire overline title (visual label only, never inserted)
+        leftTextPaint.typeface = typefaceMedium
+        leftTextPaint.color = Theme.TEXT_SPACE
+        leftTextPaint.textSize = (m.textClipboardItemDp - 1.8f) * d
+        leftTextPaint.getFontMetrics(fm)
+        val titleCenterOffset = -(fm.ascent + fm.descent) * 0.5f
+        val titleLine = ellipsizeSingleLine(entry.title, maxWidth)
+        canvas.drawText(titleLine, left, centerY - lineHalfGap + titleCenterOffset, leftTextPaint)
+
+        // Line 2: Single-line preview of the inserted template body
+        leftTextPaint.typeface = Typeface.SANS_SERIF
+        leftTextPaint.color = Theme.TEXT_PRIMARY
+        leftTextPaint.textSize = m.textClipboardItemDp * d
+        leftTextPaint.getFontMetrics(fm)
+        val bodyCenterOffset = -(fm.ascent + fm.descent) * 0.5f
+        val bodyLine = ellipsizeSingleLine(formatClipboardPreview(entry.text), maxWidth)
+        canvas.drawText(bodyLine, left, centerY + lineHalfGap + bodyCenterOffset, leftTextPaint)
+    }
+
+    private fun ellipsizeSingleLine(text: String, maxWidth: Float): String {
+        val count = leftTextPaint.breakText(text, true, maxWidth, null)
+        if (count >= text.length) return text
+        var safeEnd = (count - 1).coerceAtLeast(0)
+        if (safeEnd > 0 && text[safeEnd - 1].isHighSurrogate()) {
+            safeEnd--
+        }
+        return text.substring(0, safeEnd).trimEnd() + "…"
+    }
+
     private fun drawClipboardCardText(
         canvas: Canvas,
         rawText: String,
@@ -1311,6 +1547,7 @@ class KeyboardView(
         val d = density
         val m = currentMetrics()
         val snippet = formatClipboardPreview(rawText)
+        leftTextPaint.typeface = Typeface.SANS_SERIF
         leftTextPaint.color = Theme.TEXT_PRIMARY
         leftTextPaint.textSize = m.textClipboardItemDp * d
         leftTextPaint.getFontMetrics(fm)
@@ -1330,13 +1567,7 @@ class KeyboardView(
         }
         val line1 = snippet.substring(0, splitAt).trimEnd()
         val remainder = snippet.substring(splitAt).trimStart()
-        val secondCount = leftTextPaint.breakText(remainder, true, maxWidth, null)
-        val line2 = if (secondCount >= remainder.length) {
-            remainder
-        } else {
-            val safeEnd = (secondCount - 1).coerceAtLeast(0)
-            remainder.substring(0, safeEnd).trimEnd() + "…"
-        }
+        val line2 = ellipsizeSingleLine(remainder, maxWidth)
 
         val lineHalfGap = 8.8f * d
         canvas.drawText(line1, left, centerY - lineHalfGap + textCenterOffset, leftTextPaint)
@@ -1401,6 +1632,10 @@ class KeyboardView(
             return handleClipboardPanelTouch(event)
         }
 
+        if (state.templatesPanelVisible || inTemplatesPanelGesture) {
+            return handleTemplatesPanelTouch(event)
+        }
+
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val pointerId = event.getPointerId(0)
@@ -1416,7 +1651,11 @@ class KeyboardView(
                 val idx = event.actionIndex
                 val newY = event.getY(idx)
                 finishActivePointer(commit = true)
-                if (newY >= topBarBottomPx && !state.clipboardPanelVisible && !state.voiceUiState.visible) {
+                if (newY >= topBarBottomPx &&
+                    !state.clipboardPanelVisible &&
+                    !state.templatesPanelVisible &&
+                    !state.voiceUiState.visible
+                ) {
                     val pointerId = event.getPointerId(idx)
                     startPointerOnKey(pointerId, event.getX(idx), newY)
                 }
@@ -1587,6 +1826,7 @@ class KeyboardView(
                     TopBarTarget.TOOL_SETTINGS -> listener.onOpenSettings()
                     TopBarTarget.TOOL_AI -> listener.onTopBarLeftActionTapped()
                     TopBarTarget.TOOL_CLIPBOARD -> listener.onToggleClipboardPanel()
+                    TopBarTarget.TOOL_TEMPLATES -> listener.onToggleTemplatesPanel()
                     TopBarTarget.TOOL_VOICE -> listener.onStartVoiceInput()
                     TopBarTarget.SUGGESTION_0 -> listener.onSuggestionTapped(0)
                     TopBarTarget.SUGGESTION_1 -> listener.onSuggestionTapped(1)
@@ -1681,6 +1921,7 @@ class KeyboardView(
         ToolbarTool.SETTINGS -> TopBarTarget.TOOL_SETTINGS
         ToolbarTool.AI_PROOFREAD -> TopBarTarget.TOOL_AI
         ToolbarTool.CLIPBOARD_HISTORY -> TopBarTarget.TOOL_CLIPBOARD
+        ToolbarTool.TEMPLATES -> TopBarTarget.TOOL_TEMPLATES
         ToolbarTool.VOICE_INPUT -> TopBarTarget.TOOL_VOICE
     }
 
@@ -1943,6 +2184,148 @@ class KeyboardView(
                         } else {
                             ClipboardPanelTarget.CARD to idx
                         }
+                    }
+                }
+            }
+        }
+        return null to -1
+    }
+
+    private fun handleTemplatesPanelTouch(event: MotionEvent): Boolean {
+        val entries = templateStore.entries
+        if (width > 0) {
+            updateTemplatesActionRect(width.toFloat(), height.toFloat())
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                cancelTimers()
+                inTemplatesPanelGesture = true
+                isScrollingTemplates = false
+                activePointerId = event.getPointerId(0)
+                templatesTouchDownY = event.y
+                templatesLastMoveY = event.y
+                val hit = findTemplatesTargetAt(event.x, event.y, entries)
+                activeTemplatesTarget = hit.first
+                activeTemplatesCardIndex = hit.second
+                if (hit.first != null) {
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                }
+                invalidate()
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                val idx = event.findPointerIndex(activePointerId)
+                if (idx < 0) return true
+                val x = event.getX(idx)
+                val y = event.getY(idx)
+                val maxScroll = maxClipboardScrollPx(entries.size)
+
+                if (!isScrollingTemplates &&
+                    maxScroll > 0f &&
+                    templatesTouchDownY in clipboardListTop..clipboardListBottom &&
+                    abs(y - templatesTouchDownY) > touchSlopPx
+                ) {
+                    isScrollingTemplates = true
+                    templatesLastMoveY = y
+                    activeTemplatesTarget = null
+                    activeTemplatesCardIndex = -1
+                }
+
+                if (isScrollingTemplates) {
+                    val dy = templatesLastMoveY - y
+                    templatesScrollY = (templatesScrollY + dy).coerceIn(0f, maxScroll)
+                    templatesLastMoveY = y
+                    invalidate()
+                } else if (activeTemplatesTarget != null) {
+                    val current = findTemplatesTargetAt(x, y, entries)
+                    if (current.first != activeTemplatesTarget || current.second != activeTemplatesCardIndex) {
+                        activeTemplatesTarget = null
+                        activeTemplatesCardIndex = -1
+                        invalidate()
+                    }
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                if (event.actionMasked == MotionEvent.ACTION_POINTER_UP &&
+                    event.getPointerId(event.actionIndex) != activePointerId
+                ) {
+                    return true
+                }
+                val target = activeTemplatesTarget
+                val cardIdx = activeTemplatesCardIndex
+                val wasScrolling = isScrollingTemplates
+
+                inTemplatesPanelGesture = false
+                isScrollingTemplates = false
+                activeTemplatesTarget = null
+                activeTemplatesCardIndex = -1
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                invalidate()
+
+                if (!wasScrolling) {
+                    when (target) {
+                        TemplatesPanelTarget.CLOSE -> listener.onToggleTemplatesPanel()
+                        TemplatesPanelTarget.ACTION_MANAGE -> listener.onOpenTemplatesManager()
+                        TemplatesPanelTarget.CARD ->
+                            entries.getOrNull(cardIdx)?.let { listener.onTemplateEntryTapped(it) }
+                        null -> Unit
+                    }
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                inTemplatesPanelGesture = false
+                isScrollingTemplates = false
+                activeTemplatesTarget = null
+                activeTemplatesCardIndex = -1
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                invalidate()
+                return true
+            }
+        }
+        return true
+    }
+
+    private fun findTemplatesTargetAt(
+        x: Float,
+        y: Float,
+        entries: List<TemplateEntry>,
+    ): Pair<TemplatesPanelTarget?, Int> {
+        val d = density
+        val pad = 4f * d
+        if (x >= clipboardCloseRect.left - pad &&
+            x <= clipboardCloseRect.right + pad &&
+            y >= clipboardCloseRect.top - pad &&
+            y <= clipboardCloseRect.bottom + pad
+        ) {
+            return TemplatesPanelTarget.CLOSE to -1
+        }
+        if (x >= templatesActionRect.left - pad &&
+            x <= templatesActionRect.right + pad &&
+            y >= templatesActionRect.top - pad &&
+            y <= templatesActionRect.bottom + pad
+        ) {
+            return TemplatesPanelTarget.ACTION_MANAGE to -1
+        }
+
+        if (y in clipboardListTop..clipboardListBottom && entries.isNotEmpty()) {
+            val cardMargin = 8f * d
+            val cardLeft = cardMargin
+            val cardRight = width - cardMargin
+            if (x in cardLeft..cardRight) {
+                val cardH = CLIPBOARD_CARD_HEIGHT_DP * d
+                val cardGap = CLIPBOARD_CARD_GAP_DP * d
+                val stride = cardH + cardGap
+                val relY = y - clipboardListTop + templatesScrollY
+                if (relY >= 0f) {
+                    val idx = (relY / stride).toInt()
+                    val offsetInStride = relY - idx * stride
+                    if (idx in entries.indices && offsetInStride <= cardH) {
+                        return TemplatesPanelTarget.CARD to idx
                     }
                 }
             }
@@ -2512,6 +2895,8 @@ class KeyboardView(
     private fun syncAiAnimator() {
         val shouldAnimate = isAttachedToWindow &&
             !state.voiceUiState.visible &&
+            !state.clipboardPanelVisible &&
+            !state.templatesPanelVisible &&
             state.aiProofreadUiState == AiProofreadUiState.LOADING
         if (shouldAnimate) {
             if (!aiPulseAnimator.isStarted) {
@@ -2708,6 +3093,43 @@ class KeyboardView(
         iconPath.lineTo(clockCx, clockCy + 0.1f * s)
         iconPath.lineTo(clockCx + 1.65f * s, clockCy + 1.05f * s)
         canvas.drawPath(iconPath, iconStrokePaint)
+    }
+
+    private fun drawTemplatesIcon(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        scale: Float,
+        color: Int,
+        alpha: Int = 255,
+    ) {
+        val s = density * scale
+        iconStrokePaint.color = color
+        iconStrokePaint.alpha = alpha
+        iconStrokePaint.strokeWidth = 1.65f * s
+
+        val left = cx - 5.8f * s
+        val right = cx + 5.8f * s
+        val top = cy - 7.4f * s
+        val bottom = cy + 7.6f * s
+        val corner = 2.0f * s
+        val notchY = cy + 3.4f * s
+
+        iconPath.reset()
+        iconPath.moveTo(left + corner, top)
+        iconPath.lineTo(right - corner, top)
+        iconPath.quadTo(right, top, right, top + corner)
+        iconPath.lineTo(right, bottom)
+        iconPath.lineTo(cx, notchY)
+        iconPath.lineTo(left, bottom)
+        iconPath.lineTo(left, top + corner)
+        iconPath.quadTo(left, top, left + corner, top)
+        iconPath.close()
+        canvas.drawPath(iconPath, iconStrokePaint)
+
+        iconStrokePaint.strokeWidth = 1.45f * s
+        canvas.drawLine(cx - 2.9f * s, cy - 3.3f * s, cx + 2.9f * s, cy - 3.3f * s, iconStrokePaint)
+        canvas.drawLine(cx - 2.9f * s, cy - 0.5f * s, cx + 1.1f * s, cy - 0.5f * s, iconStrokePaint)
     }
 
     private fun drawPasteIcon(

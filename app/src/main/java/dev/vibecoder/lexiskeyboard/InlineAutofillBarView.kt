@@ -231,6 +231,7 @@ class InlineAutofillBarView(
         val shouldShow = inlineAutofillController.isStripVisible(
             voicePanelVisible = state.voiceUiState.visible,
             clipboardPanelVisible = state.clipboardPanelVisible,
+            templatesPanelVisible = state.templatesPanelVisible,
             wordSuggestionsVisible = state.isShowingWordSuggestions(inlineAutofillController.hasSuggestions),
             toolbarExpanded = state.toolbarExpanded,
         ) && (scrollableInlineViews.isNotEmpty() || pinnedInlineViews.isNotEmpty())

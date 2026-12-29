@@ -44,8 +44,10 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     private var serviceDestroyed: Boolean = false
     private var userUnlocked: Boolean = true
     private var preferenceListenerRegistered: Boolean = false
+    private var templateListenerRegistered: Boolean = false
     private var userUnlockedReceiverRegistered: Boolean = false
     private lateinit var personalDictionary: PersonalDictionary
+    private lateinit var templateStore: TemplateStore
     private val typingController: TypingSessionController = TypingSessionController(
         getEngine = { predictionEngine },
         assistant = geminiTextAssistant,
@@ -281,13 +283,28 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                 typingController.onPreferencesUpdated(typingEditorAccessor)
                 syncTypingAndTopBarUi()
             }
-            KeyboardSettings.KEY_PERSONAL_DICT_RESET_SEQ -> {
-                if (::personalDictionary.isInitialized) {
-                    personalDictionary.clearAll()
-                }
-                typingController.onPreferencesUpdated(typingEditorAccessor)
-                syncTypingAndTopBarUi()
-            }
+        }
+    }
+
+    // Dispatched on mainHandler when the Settings editor mutates the shared PersonalDictionary; cancelled in onDestroy().
+    private val refreshAfterDictEditRunnable = Runnable {
+        if (!serviceDestroyed) {
+            typingController.onPreferencesUpdated(typingEditorAccessor)
+            syncTypingAndTopBarUi()
+        }
+    }
+
+    private val personalDictionaryListener: (PersonalDictionary.ChangeSource) -> Unit = { source ->
+        if (source == PersonalDictionary.ChangeSource.EDITOR && !serviceDestroyed) {
+            mainHandler.removeCallbacks(refreshAfterDictEditRunnable)
+            mainHandler.post(refreshAfterDictEditRunnable)
+        }
+    }
+
+    private val templatePreferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == TemplateStore.KEY_TEMPLATES_JSON && ::templateStore.isInitialized) {
+            templateStore.reloadFromStorage()
+            keyboardView?.invalidate()
         }
     }
 
@@ -295,15 +312,19 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         super.onCreate()
         serviceDestroyed = false
         userUnlocked = KeyboardSettings.isUserUnlocked(this)
-        personalDictionary = PersonalDictionary.create(this)
+        personalDictionary = PersonalDictionary.shared(this)
+        personalDictionary.addListener(personalDictionaryListener)
+        templateStore = TemplateStore.create(this)
         typingController.userUnlocked = userUnlocked
         syncTypingSettingsFromPrefs()
         startPredictionEngineLoader()
 
         state.setAutoCapitalizationEnabled(KeyboardSettings.isAutoCapitalizationEnabled(this))
         state.setVoiceInputEnabled(userUnlocked && KeyboardSettings.isVoiceInputEnabled(this))
+        state.setTemplatesAvailable(userUnlocked)
         state.setHeightPreset(KeyboardSettings.getKeyboardHeightPreset(this))
         preferenceListenerRegistered = KeyboardSettings.registerListener(this, preferenceListener)
+        templateListenerRegistered = TemplateStore.registerListener(this, templatePreferenceListener)
         if (!userUnlocked) {
             registerUserUnlockedReceiver()
             if (KeyboardSettings.isUserUnlocked(this)) {
@@ -379,6 +400,10 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     override fun onDestroy() {
         serviceDestroyed = true
         mainHandler.removeCallbacks(quickPasteExpiryRunnable)
+        mainHandler.removeCallbacks(refreshAfterDictEditRunnable)
+        if (::personalDictionary.isInitialized) {
+            personalDictionary.removeListener(personalDictionaryListener)
+        }
         inputController.resetSwipeState()
         inputController.finishSpaceTrackpad()
         geminiTextAssistant.cancelAll()
@@ -397,6 +422,10 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             KeyboardSettings.unregisterListener(this, preferenceListener)
             preferenceListenerRegistered = false
         }
+        if (templateListenerRegistered) {
+            TemplateStore.unregisterListener(this, templatePreferenceListener)
+            templateListenerRegistered = false
+        }
         transcriber?.shutdown()
         transcriber = null
         super.onDestroy()
@@ -410,6 +439,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             clipboardController = clipboardController,
             inlineAutofillController = inlineAutofillController,
             listener = this,
+            templateStore = templateStore,
         )
         val bar = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             InlineAutofillBarView(
@@ -466,6 +496,10 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         state.setHeightPreset(nextPreset)
         state.setAutoCapitalizationEnabled(KeyboardSettings.isAutoCapitalizationEnabled(this))
         state.setVoiceInputEnabled(userUnlocked && KeyboardSettings.isVoiceInputEnabled(this))
+        state.setTemplatesAvailable(userUnlocked)
+        if (userUnlocked && ::templateStore.isInitialized) {
+            templateStore.reloadFromStorage()
+        }
         if (prevPreset != nextPreset) {
             imeRootView?.requestLayout()
             keyboardView?.requestLayout()
@@ -565,6 +599,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         typingController.finalizeActiveComposingIfAny(typingEditorAccessor)
         typingController.onFinishInput()
         state.hideClipboardPanel()
+        state.hideTemplatesPanel()
         keyboardView?.resetTouchState()
         syncTypingAndTopBarUi()
     }
@@ -704,6 +739,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         typingController.finalizeActiveComposingIfAny(typingEditorAccessor)
         typingController.cancelPendingAi(typingEditorAccessor)
         state.hideClipboardPanel()
+        state.hideTemplatesPanel()
         keyboardView?.resetTouchState()
         syncTypingAndTopBarUi()
         keyboardView?.refreshLayout()
@@ -768,6 +804,63 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         syncTopBarUi()
     }
 
+    override fun onToggleTemplatesPanel() {
+        state.collapseToolbar()
+        if (!userUnlocked && !KeyboardSettings.isUserUnlocked(this)) {
+            keyboardView?.onTypingUiChanged()
+            return
+        }
+        if (!state.templatesPanelVisible && ::templateStore.isInitialized) {
+            templateStore.reloadFromStorage()
+        }
+        state.toggleTemplatesPanel()
+        keyboardView?.resetTouchState()
+        syncInlineStripState()
+        keyboardView?.refreshLayout()
+    }
+
+    override fun onTemplateEntryTapped(entry: TemplateEntry) {
+        state.hideTemplatesPanel()
+        typingController.onEnterOrExternalInsertion(typingEditorAccessor, finalizeFirst = true)
+        commitDirectTextAndUpdateAutoCaps(entry.text)
+        typingController.refreshProofreadAvailability(typingEditorAccessor)
+        keyboardView?.resetTouchState()
+        syncTypingAndTopBarUi()
+        keyboardView?.refreshLayout()
+    }
+
+    override fun onOpenTemplatesManager() {
+        state.collapseToolbar()
+        if (!userUnlocked && !KeyboardSettings.isUserUnlocked(this)) {
+            keyboardView?.onTypingUiChanged()
+            return
+        }
+        if (state.voiceUiState.visible) {
+            abortVoiceSession()
+        }
+        typingController.finalizeActiveComposingIfAny(typingEditorAccessor)
+        typingController.cancelPendingAi(typingEditorAccessor)
+        state.hideClipboardPanel()
+        state.hideTemplatesPanel()
+        keyboardView?.resetTouchState()
+        syncTypingAndTopBarUi()
+        keyboardView?.refreshLayout()
+        val fromExternalHost = currentInputEditorInfo?.packageName != packageName
+        val launchFlags = if (fromExternalHost) {
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        } else {
+            Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        runCatching {
+            startActivity(
+                Intent(this, SettingsActivity::class.java).apply {
+                    addFlags(launchFlags)
+                    putExtra(SettingsActivity.EXTRA_OPEN_TEMPLATES, true)
+                },
+            )
+        }
+    }
+
     override fun onStartVoiceInput() {
         state.collapseToolbar()
         if (!userUnlocked && !KeyboardSettings.isUserUnlocked(this)) {
@@ -778,6 +871,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         typingController.onEnterOrExternalInsertion(typingEditorAccessor, finalizeFirst = true)
         syncTypingAndTopBarUi()
         state.hideClipboardPanel()
+        state.hideTemplatesPanel()
 
         val apiKey = KeyboardSettings.getGeminiApiKey(this)
         if (apiKey.isBlank()) {
@@ -1237,13 +1331,20 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         if (::personalDictionary.isInitialized) {
             personalDictionary.attachToContext(this)
         }
+        if (::templateStore.isInitialized) {
+            templateStore.attachToContext(this)
+        }
         if (!preferenceListenerRegistered) {
             preferenceListenerRegistered = KeyboardSettings.registerListener(this, preferenceListener)
+        }
+        if (!templateListenerRegistered) {
+            templateListenerRegistered = TemplateStore.registerListener(this, templatePreferenceListener)
         }
         typingController.userUnlocked = true
         state.setHeightPreset(KeyboardSettings.getKeyboardHeightPreset(this))
         state.setAutoCapitalizationEnabled(KeyboardSettings.isAutoCapitalizationEnabled(this))
         state.setVoiceInputEnabled(KeyboardSettings.isVoiceInputEnabled(this))
+        state.setTemplatesAvailable(true)
         syncTypingSettingsFromPrefs()
         typingController.onPreferencesUpdated(typingEditorAccessor)
         syncFromSystemClipboard(isChangeEvent = false)

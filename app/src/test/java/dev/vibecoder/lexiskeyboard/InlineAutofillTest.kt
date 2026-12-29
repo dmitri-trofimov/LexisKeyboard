@@ -137,11 +137,16 @@ class InlineAutofillTest {
         assertTrue(autofill.isStripVisible(state.voiceUiState.visible, state.clipboardPanelVisible))
         assertTrue(clipboard.isQuickPasteVisible())
 
-        // Opening Clipboard History hides inline strip temporarily; closing restores it on same field
+        // Opening Clipboard History or Templates hides inline strip temporarily; closing restores it on same field
         state.toggleClipboardPanel()
-        assertFalse(autofill.isStripVisible(state.voiceUiState.visible, state.clipboardPanelVisible))
+        assertFalse(autofill.isStripVisible(state.voiceUiState.visible, state.clipboardPanelVisible, state.templatesPanelVisible))
         state.hideClipboardPanel()
-        assertTrue(autofill.isStripVisible(state.voiceUiState.visible, state.clipboardPanelVisible))
+        assertTrue(autofill.isStripVisible(state.voiceUiState.visible, state.clipboardPanelVisible, state.templatesPanelVisible))
+
+        state.toggleTemplatesPanel()
+        assertFalse(autofill.isStripVisible(state.voiceUiState.visible, state.clipboardPanelVisible, state.templatesPanelVisible))
+        state.hideTemplatesPanel()
+        assertTrue(autofill.isStripVisible(state.voiceUiState.visible, state.clipboardPanelVisible, state.templatesPanelVisible))
 
         // Entering Voice Dictation hides inline strip; finishing voice restores it
         state.updateVoiceUiState(visible = true, phase = VoicePhase.LISTENING)

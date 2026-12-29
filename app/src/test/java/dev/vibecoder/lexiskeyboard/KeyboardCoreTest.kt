@@ -270,34 +270,60 @@ class KeyboardCoreTest {
     }
 
     @Test
-    fun clipboardAndVoicePanelsAreMutuallyExclusiveAndResetOnStartInput() {
+    fun clipboardTemplatesAndVoicePanelsAreMutuallyExclusiveAndResetOnStartInput() {
         val state = KeyboardState()
         assertFalse(state.clipboardPanelVisible)
+        assertFalse(state.templatesPanelVisible)
         assertFalse(state.voiceUiState.visible)
 
         state.toggleClipboardPanel()
         assertTrue(state.clipboardPanelVisible)
 
-        // Entering voice dictation closes clipboard history panel
+        // Switching directly to Templates closes Clipboard History in 1 tap
+        state.toggleTemplatesPanel()
+        assertFalse(state.clipboardPanelVisible)
+        assertTrue(state.templatesPanelVisible)
+
+        // Switching back to Clipboard History closes Templates in 1 tap
+        state.toggleClipboardPanel()
+        assertTrue(state.clipboardPanelVisible)
+        assertFalse(state.templatesPanelVisible)
+
+        // Entering voice dictation closes any open sub-panel
+        state.toggleTemplatesPanel()
+        assertTrue(state.templatesPanelVisible)
         state.updateVoiceUiState(visible = true, phase = VoicePhase.CONNECTING)
         assertFalse(state.clipboardPanelVisible)
+        assertFalse(state.templatesPanelVisible)
         assertTrue(state.voiceUiState.visible)
 
-        // Opening clipboard history closes voice panel
-        state.toggleClipboardPanel()
-        assertTrue(state.clipboardPanelVisible)
+        // Opening Templates closes voice panel
+        state.toggleTemplatesPanel()
+        assertTrue(state.templatesPanelVisible)
         assertFalse(state.voiceUiState.visible)
+
+        // Direct Boot lock hides and blocks opening Templates until unlocked
+        state.setTemplatesAvailable(false)
+        assertFalse(state.templatesPanelVisible)
+        state.toggleTemplatesPanel()
+        assertFalse(state.templatesPanelVisible)
+        state.setTemplatesAvailable(true)
+        state.toggleTemplatesPanel()
+        assertTrue(state.templatesPanelVisible)
 
         // Switching input field closes any open overlay panel
         state.onStartInput(
             inputType = KeyboardState.TYPE_CLASS_TEXT,
-            imeOptions = KeyboardState.IME_ACTION_NONE_FALLBACK,
+            imeOptions = 0,
         )
         assertFalse(state.clipboardPanelVisible)
+        assertFalse(state.templatesPanelVisible)
         assertFalse(state.voiceUiState.visible)
 
         assertEquals("Paste", Language.EN.pasteLabel)
         assertEquals("Вставить", Language.RU.pasteLabel)
+        assertEquals("No saved templates", Language.EN.templatesEmptyLabel)
+        assertEquals("Нет сохранённых шаблонов", Language.RU.templatesEmptyLabel)
     }
 
     @Test
@@ -401,7 +427,7 @@ class KeyboardCoreTest {
         val w = 1080f // ~411.4 dp
         val rightEdge = w - Theme.TOP_BAR_EDGE_MARGIN_DP * d
 
-        // 1. Idle empty text field with voice enabled: right-anchored capsule holds [Settings, Clipboard, Voice]
+        // 1. Idle empty text field with voice enabled: right-anchored capsule holds [Settings, Clipboard, Templates, Voice]
         val idleEmpty = LayoutEngine.resolveTopBarLayout(
             totalWidthPx = w,
             density = d,
@@ -418,7 +444,12 @@ class KeyboardCoreTest {
         assertFalse(idleEmpty.isCollapsible)
         assertNull(idleEmpty.toggleRect)
         assertEquals(
-            listOf(ToolbarTool.SETTINGS, ToolbarTool.CLIPBOARD_HISTORY, ToolbarTool.VOICE_INPUT),
+            listOf(
+                ToolbarTool.SETTINGS,
+                ToolbarTool.CLIPBOARD_HISTORY,
+                ToolbarTool.TEMPLATES,
+                ToolbarTool.VOICE_INPUT,
+            ),
             idleEmpty.capsuleTools.map { it.tool },
         )
         assertEquals(rightEdge, idleEmpty.capsuleExpandedRect.right, 0.01f)
@@ -431,7 +462,7 @@ class KeyboardCoreTest {
         assertFalse(idleEmpty.showSuggestions)
         assertFalse(idleEmpty.showIdlePaste)
 
-        // 2. Idle with AI ready + Voice + Quick-Paste: 4 tools grouped in right capsule, Quick-Paste on left
+        // 2. Idle with AI ready + Voice + Quick-Paste: 5 tools grouped in right capsule, Quick-Paste on left
         val idleFullWithPaste = LayoutEngine.resolveTopBarLayout(
             totalWidthPx = w,
             density = d,
@@ -451,15 +482,17 @@ class KeyboardCoreTest {
                 ToolbarTool.SETTINGS,
                 ToolbarTool.AI_PROOFREAD,
                 ToolbarTool.CLIPBOARD_HISTORY,
+                ToolbarTool.TEMPLATES,
                 ToolbarTool.VOICE_INPUT,
             ),
             idleFullWithPaste.capsuleTools.map { it.tool },
         )
         assertTrue(idleFullWithPaste.showIdlePaste)
         assertTrue(idleFullWithPaste.stripRect.right < idleFullWithPaste.capsuleExpandedRect.left)
-        assertTrue(idleFullWithPaste.stripRect.width > 200f * d)
+        assertTrue(idleFullWithPaste.stripRect.width > 170f * d)
 
-        // 3. Idle password/numpad field (voice & AI suppressed): 2 tools [Settings, Clipboard] in right capsule
+        // 3. Idle password/numpad field (voice & AI suppressed): 3 tools [Settings, Clipboard, Templates];
+        //    Direct Boot before unlock (templatesAvailable = false) omits Templates -> [Settings, Clipboard].
         val idlePassword = LayoutEngine.resolveTopBarLayout(
             totalWidthPx = w,
             density = d,
@@ -474,10 +507,29 @@ class KeyboardCoreTest {
             textWidthsAtMinPx = FloatArray(0),
         )
         assertEquals(
-            listOf(ToolbarTool.SETTINGS, ToolbarTool.CLIPBOARD_HISTORY),
+            listOf(ToolbarTool.SETTINGS, ToolbarTool.CLIPBOARD_HISTORY, ToolbarTool.TEMPLATES),
             idlePassword.capsuleTools.map { it.tool },
         )
         assertTrue(idlePassword.capsuleExpandedRect.width < idleFullWithPaste.capsuleExpandedRect.width)
+
+        val directBootLocked = LayoutEngine.resolveTopBarLayout(
+            totalWidthPx = w,
+            density = d,
+            wordSuggestionsVisible = false,
+            inlineAutofillVisible = false,
+            clipboardPanelVisible = false,
+            templatesAvailable = false,
+            quickPasteAvailable = false,
+            voiceInputAvailable = false,
+            aiState = AiProofreadUiState.HIDDEN,
+            centerIndex = 0,
+            textWidthsAtMaxPx = FloatArray(0),
+            textWidthsAtMinPx = FloatArray(0),
+        )
+        assertEquals(
+            listOf(ToolbarTool.SETTINGS, ToolbarTool.CLIPBOARD_HISTORY),
+            directBootLocked.capsuleTools.map { it.tool },
+        )
 
         // 4. Inline autofill makes the right capsule collapsible so autofill chips get full left/center strip
         val autofillLayout = LayoutEngine.resolveTopBarLayout(
@@ -501,7 +553,7 @@ class KeyboardCoreTest {
         assertTrue(autofillLayout.capsuleExpandedRect.width > autofillLayout.capsuleCollapsedRect.width + 100f * d)
         assertTrue(autofillLayout.stripRect.right < autofillLayout.capsuleCollapsedRect.left)
 
-        // 5. Clipboard History open hides AI and Quick-Paste while keeping Settings, Clipboard, and Voice in capsule
+        // 5. Clipboard History or Templates panel open hides AI, suggestions, and Quick-Paste while keeping tools open
         val clipboardOpen = LayoutEngine.resolveTopBarLayout(
             totalWidthPx = w,
             density = d,
@@ -517,10 +569,43 @@ class KeyboardCoreTest {
         )
         assertFalse(clipboardOpen.isCollapsible)
         assertEquals(
-            listOf(ToolbarTool.SETTINGS, ToolbarTool.CLIPBOARD_HISTORY, ToolbarTool.VOICE_INPUT),
+            listOf(
+                ToolbarTool.SETTINGS,
+                ToolbarTool.CLIPBOARD_HISTORY,
+                ToolbarTool.TEMPLATES,
+                ToolbarTool.VOICE_INPUT,
+            ),
             clipboardOpen.capsuleTools.map { it.tool },
         )
         assertFalse(clipboardOpen.showIdlePaste)
+
+        val templatesOpen = LayoutEngine.resolveTopBarLayout(
+            totalWidthPx = w,
+            density = d,
+            wordSuggestionsVisible = true,
+            inlineAutofillVisible = false,
+            clipboardPanelVisible = false,
+            templatesPanelVisible = true,
+            quickPasteAvailable = true,
+            voiceInputAvailable = true,
+            aiState = AiProofreadUiState.READY,
+            centerIndex = 1,
+            textWidthsAtMaxPx = floatArrayOf(50f * d, 60f * d, 50f * d),
+            textWidthsAtMinPx = floatArrayOf(45f * d, 55f * d, 45f * d),
+        )
+        assertFalse(templatesOpen.isCollapsible)
+        assertFalse(templatesOpen.showSuggestions)
+        assertFalse(templatesOpen.showIdlePaste)
+        assertFalse(templatesOpen.showCompactPaste)
+        assertEquals(
+            listOf(
+                ToolbarTool.SETTINGS,
+                ToolbarTool.CLIPBOARD_HISTORY,
+                ToolbarTool.TEMPLATES,
+                ToolbarTool.VOICE_INPUT,
+            ),
+            templatesOpen.capsuleTools.map { it.tool },
+        )
 
         // 6. Typing with word suggestions + fresh clip: compact Paste on left, suggestions in middle,
         //    collapsible ( ‹ ) capsule on right (sliding over suggestions on expand).
@@ -550,6 +635,7 @@ class KeyboardCoreTest {
                 ToolbarTool.SETTINGS,
                 ToolbarTool.AI_PROOFREAD,
                 ToolbarTool.CLIPBOARD_HISTORY,
+                ToolbarTool.TEMPLATES,
                 ToolbarTool.VOICE_INPUT,
             ),
             typingWithPaste.capsuleTools.map { it.tool },
@@ -578,7 +664,12 @@ class KeyboardCoreTest {
         assertNotNull(pinnedUndo.pinnedLeftAiRect)
         assertTrue(pinnedUndo.isCollapsible)
         assertEquals(
-            listOf(ToolbarTool.SETTINGS, ToolbarTool.CLIPBOARD_HISTORY, ToolbarTool.VOICE_INPUT),
+            listOf(
+                ToolbarTool.SETTINGS,
+                ToolbarTool.CLIPBOARD_HISTORY,
+                ToolbarTool.TEMPLATES,
+                ToolbarTool.VOICE_INPUT,
+            ),
             pinnedUndo.capsuleTools.map { it.tool },
         )
         assertTrue(pinnedUndo.stripRect.left > pinnedUndo.pinnedLeftAiRect!!.right)
@@ -662,12 +753,18 @@ class KeyboardCoreTest {
         state.onCharacterCommitted()
         assertFalse(state.toolbarExpanded)
 
-        // Opening Clipboard History or Voice Dictation collapses expanded toolbar
+        // Opening Clipboard History, Templates, or Voice Dictation collapses expanded toolbar
         state.toggleToolbarExpanded()
         assertTrue(state.toolbarExpanded)
         state.toggleClipboardPanel()
         assertFalse(state.toolbarExpanded)
         state.hideClipboardPanel()
+
+        state.toggleToolbarExpanded()
+        assertTrue(state.toolbarExpanded)
+        state.toggleTemplatesPanel()
+        assertFalse(state.toolbarExpanded)
+        state.hideTemplatesPanel()
 
         state.toggleToolbarExpanded()
         assertTrue(state.toolbarExpanded)
