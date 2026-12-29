@@ -30,7 +30,7 @@
     <string name="settings_double_space_title">Double-space period</string>
     <string name="settings_double_space_summary">Double-tap Space after a word to insert a period and space</string>
     <string name="settings_personal_dict_title">Personal dictionary</string>
-    <string name="settings_personal_dict_empty">Words you keep via «…» or type repeatedly are saved here</string>
+    <string name="settings_personal_dict_empty">Words you keep via «…» or add here are saved on this device</string>
     <plurals name="settings_personal_dict_count">
         <item quantity="one">%d saved word on this device</item>
         <item quantity="other">%d saved words on this device</item>
@@ -43,7 +43,7 @@
     <string name="personal_dict_search_clear">Clear search</string>
     <string name="personal_dict_search_empty">No matching words</string>
     <string name="personal_dict_empty_title">No saved words</string>
-    <string name="personal_dict_empty_body">Words you add here, keep via «…», or type repeatedly are protected from auto-correction and suggested while typing.</string>
+    <string name="personal_dict_empty_body">Words you add here or keep via «…» are protected from auto-correction and suggested while typing.</string>
     <string name="personal_dict_dialog_new_title">New word</string>
     <string name="personal_dict_dialog_edit_title">Edit word</string>
     <string name="personal_dict_dialog_word_label">Word</string>

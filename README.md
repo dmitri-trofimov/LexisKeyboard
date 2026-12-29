@@ -68,7 +68,7 @@ flowchart LR
     subgraph Offline["On-Device Engine (Background Loaded, mmap)"]
         L1["LEX1: Tier-1 Trie + N-grams\n+ Tier-2 Morphological DAWG\n+ 4-gram Phonotactic Guard"]
         L2["MLM1: INT8 Weight-Tied GRU\n(24.5k words + 8.2k subwords)"]
-        PD["PersonalDictionary\n(2nd-use promotion + bigrams)"]
+        PD["PersonalDictionary\n(explicit words + known bigrams)"]
     end
 
     subgraph Cloud["Optional BYOK Gemini (Keystore AES-GCM)"]

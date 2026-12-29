@@ -45,13 +45,17 @@ class TypingSessionController(
     private data class UndoAutocorrectState(
         val originalTyped: String,
         val committedSpan: String,
-        val trailingPunct: String,
-        val langCode: Int,
     )
 
     private data class ProofreadUndoSnapshot(
         val originalFullText: String,
         val replacedFullText: String,
+    )
+
+    internal data class WordUnderCursor(
+        val word: String,
+        val leftLength: Int,
+        val rightLength: Int,
     )
 
     var suggestionsEnabled: Boolean = KeyboardSettings.DEFAULT_SUGGESTIONS_ENABLED
@@ -76,7 +80,6 @@ class TypingSessionController(
     private var cachedPrefixWordCountBeforeComposing: Int = 0
     private var cachedHasWordAfterCursor: Boolean = false
     private var suppressedAutocorrectWord: String? = null
-    private var learnSuppressedWordOnSpace: Boolean = false
     private var phantomSpacePending: Boolean = false
     private var undoAutocorrect: UndoAutocorrectState? = null
     private var proofreadUndo: ProofreadUndoSnapshot? = null
@@ -84,6 +87,7 @@ class TypingSessionController(
     private var expectedInternalCommitTail: String? = null
     private var pendingPreComposingCommitEcho: Boolean = false
     private var pendingCloudContext: String = ""
+    private var inspectedWord: WordUnderCursor? = null
 
     var currentEvaluation: SuggestionEvaluation = SuggestionEvaluation.EMPTY
         private set
@@ -124,6 +128,7 @@ class TypingSessionController(
         currentLanguage = language
         currentPage = page
         clearTransientState()
+        refreshIdleSuggestions(editor, scheduleCloud = false)
         refreshProofreadAvailability(editor)
     }
 
@@ -146,13 +151,15 @@ class TypingSessionController(
     ) {
         cancelContinuationsOnly()
         val prevLang = currentLanguage
+        val prevPage = currentPage
         currentLanguage = language
         currentPage = page
-        if (finalizeComposing || prevLang != language || page == KeyboardPage.NUMPAD) {
+        if (finalizeComposing || prevLang != language || page == KeyboardPage.NUMPAD || prevPage == KeyboardPage.NUMPAD) {
             finalizeActiveComposingIfAny(editor)
             phantomSpacePending = false
             undoAutocorrect = null
             if (page == KeyboardPage.NUMPAD || !isFieldEligibleForPredictions) {
+                inspectedWord = null
                 currentEvaluation = SuggestionEvaluation.EMPTY
             } else {
                 refreshIdleSuggestions(editor, scheduleCloud = false)
@@ -175,9 +182,12 @@ class TypingSessionController(
         if (!isFieldEligibleForPredictions) {
             cancelPendingCloudAndProofread()
             finalizeActiveComposingIfAny(editor)
+            inspectedWord = null
             currentEvaluation = SuggestionEvaluation.EMPTY
         } else if (composingWord.isNotEmpty() && editor != null) {
             recomputeComposingEvaluation(editor)
+        } else if (editor != null) {
+            refreshIdleSuggestions(editor, scheduleCloud = false)
         }
         if (!cloudSuggestionsEnabled) {
             cancelContinuationsOnly()
@@ -229,11 +239,11 @@ class TypingSessionController(
 
         // Active word typing!
         val hadPendingCommitEcho = expectedInternalCommitTail != null
+        inspectedWord = null
         phantomSpacePending = false
         undoAutocorrect = null
         expectedInternalCommitTail = null
         suppressedAutocorrectWord = null
-        learnSuppressedWordOnSpace = false
 
         val engine = getEngine()
         if (composingWord.isEmpty() && editor.selectedText().isNullOrEmpty()) {
@@ -241,7 +251,7 @@ class TypingSessionController(
             if (startsWithWordChar(after)) {
                 recordInternalCommitTail(text)
                 editor.commitText(text)
-                currentEvaluation = SuggestionEvaluation.EMPTY
+                refreshIdleSuggestions(editor, scheduleCloud = false)
                 refreshProofreadAvailability(editor)
                 return text
             }
@@ -324,30 +334,13 @@ class TypingSessionController(
             editor.endBatchEdit()
 
             if (isPersonalizedLearningAllowed && engine != null) {
-                if (learnSuppressedWordOnSpace &&
-                    suppressedAutocorrectWord != null &&
-                    suppressedAutocorrectWord.equals(typed, ignoreCase = true)
-                ) {
-                    // User hit Backspace to undo autocorrect and immediately confirmed their literal word with Space -> learn it!
-                    engine.personalDictionary.learnWord(typed, langCode)
-                } else if (finalWord == typed &&
-                    finalWord.length >= 3 &&
-                    !engine.isKnownDictionaryWord(currentLanguage, finalWord)
-                ) {
-                    // Quiet 2nd-use passive auto-learning for novel OOV words
-                    engine.personalDictionary.observeUnconfirmedOovWord(finalWord, langCode)
-                }
-                if (recentWords.isNotEmpty()) {
-                    engine.personalDictionary.recordBigram(recentWords.last(), finalWord, langCode)
-                }
+                recordKnownBigramIfEligible(engine, recentWords.lastOrNull(), finalWord, langCode)
             }
 
             undoAutocorrect = if (finalWord != typed) {
                 UndoAutocorrectState(
                     originalTyped = typed,
                     committedSpan = spanToCommit,
-                    trailingPunct = "",
-                    langCode = langCode,
                 )
             } else {
                 null
@@ -371,6 +364,7 @@ class TypingSessionController(
         }
 
         // Composing is empty: check optional Double-Space Period ("  " -> ". ")
+        inspectedWord = null
         undoAutocorrect = null
         if (doubleSpacePeriodEnabled && !phantomSpacePending) {
             val before = editor.textBeforeCursor(4)?.toString().orEmpty()
@@ -414,13 +408,85 @@ class TypingSessionController(
 
         val engine = getEngine()
         val wasComposing = composingWord.isNotEmpty()
+        val activeInspected = inspectedWord
+        if (!wasComposing && activeInspected != null) {
+            inspectedWord = null
+            if (!editor.selectedText().isNullOrEmpty()) {
+                currentEvaluation = SuggestionEvaluation.EMPTY
+                onUiStateChanged()
+                return null
+            }
+            val rawBefore = editor.textBeforeCursor(LOOKBACK_CONTEXT_CHARS)?.toString().orEmpty()
+            val rawAfter = editor.textAfterCursor(AFTER_CURSOR_WORD_CHARS)?.toString().orEmpty()
+            val live = extractWordUnderCursor(rawBefore, rawAfter, currentLanguage)
+            if (live == null || live.word != activeInspected.word) {
+                refreshIdleSuggestions(editor, scheduleCloud = false)
+                refreshProofreadAvailability(editor)
+                onUiStateChanged()
+                return null
+            }
+            val prefixBeforeWord = rawBefore.substring(0, rawBefore.length - live.leftLength)
+            val recentWords = extractSentenceWords(prefixBeforeWord)
+            val wordToCommit = cand.text
+            val fallbackLang = if (currentLanguage == Language.RU) BinaryLexicon.LANG_RU else BinaryLexicon.LANG_EN
+            val langCode = resolveWordLangCode(
+                wordToCommit,
+                if (cand.langCode == BinaryLexicon.LANG_EN) fallbackLang else cand.langCode,
+            )
+            val afterRest = rawAfter.substring(live.rightLength)
+            val isEndOfText = afterRest.isEmpty() || afterRest == " "
+            val deleteAfter = live.rightLength + if (afterRest == " ") 1 else 0
+            val committedSpan = if (isEndOfText) "$wordToCommit " else wordToCommit
+
+            if (isEndOfText || live.leftLength != committedSpan.length) {
+                recordInternalCommitTail(committedSpan)
+            } else {
+                expectedInternalCommitTail = null
+            }
+            editor.beginBatchEdit()
+            editor.deleteSurroundingText(live.leftLength, deleteAfter)
+            editor.commitText(committedSpan)
+            editor.endBatchEdit()
+
+            if (isPersonalizedLearningAllowed && engine != null) {
+                val tokens = wordToCommit.trim().split(WHITESPACE_REGEX)
+                var prev = recentWords.lastOrNull()
+                for (token in tokens) {
+                    val tokenLang = if (tokens.size == 1) langCode else resolveWordLangCode(token, fallbackLang)
+                    recordKnownBigramIfEligible(engine, prev, token, tokenLang)
+                    prev = token
+                }
+            }
+
+            undoAutocorrect = null
+            phantomSpacePending = isEndOfText
+
+            if (isEndOfText) {
+                val capNext = shouldCapitalizeNextEvaluator(committedSpan)
+                val updatedWords = (recentWords + splitIntoWords(wordToCommit)).takeLast(12)
+                currentEvaluation = engine?.predictNextWord(currentLanguage, updatedWords, capNext)
+                    ?: SuggestionEvaluation.EMPTY
+                val knownBeforeAfter = prefixBeforeWord + committedSpan
+                scheduleCloudContinuationsIfEligible(editor, knownBeforeAfter)
+                refreshProofreadAvailability(
+                    editor = editor,
+                    knownBefore = knownBeforeAfter,
+                    knownHasWordAfter = false,
+                )
+            } else {
+                refreshIdleSuggestions(editor, scheduleCloud = false)
+                refreshProofreadAvailability(editor)
+            }
+            return committedSpan
+        }
+
         val originalTyped = composingWord.toString()
         val recentWords = extractRecentSentenceWordsBeforeComposing(editor)
 
         val wordToCommit = if (cand.isLiteralKeep) cand.rawCommitText else cand.text
         val fallbackLang = if (currentLanguage == Language.RU) BinaryLexicon.LANG_RU else BinaryLexicon.LANG_EN
         val langCode = if (cand.isLiteralKeep) {
-            cand.langCode
+            resolveWordLangCode(wordToCommit, cand.langCode)
         } else {
             resolveWordLangCode(wordToCommit, if (cand.langCode == BinaryLexicon.LANG_EN) fallbackLang else cand.langCode)
         }
@@ -431,12 +497,17 @@ class TypingSessionController(
         editor.commitText(committedSpan)
         editor.endBatchEdit()
 
+        val newContextWords = splitIntoWords(wordToCommit)
         if (isPersonalizedLearningAllowed && engine != null) {
             if (cand.isLiteralKeep) {
-                engine.personalDictionary.learnWord(wordToCommit, cand.langCode)
+                engine.personalDictionary.learnWord(wordToCommit, langCode)
             }
-            if (recentWords.isNotEmpty()) {
-                engine.personalDictionary.recordBigram(recentWords.last(), wordToCommit, langCode)
+            val tokens = wordToCommit.trim().split(WHITESPACE_REGEX)
+            var prev = recentWords.lastOrNull()
+            for (token in tokens) {
+                val tokenLang = if (tokens.size == 1) langCode else resolveWordLangCode(token, fallbackLang)
+                recordKnownBigramIfEligible(engine, prev, token, tokenLang)
+                prev = token
             }
         }
 
@@ -444,8 +515,6 @@ class TypingSessionController(
             UndoAutocorrectState(
                 originalTyped = originalTyped,
                 committedSpan = committedSpan,
-                trailingPunct = "",
-                langCode = cand.langCode,
             )
         } else {
             null
@@ -459,7 +528,6 @@ class TypingSessionController(
         phantomSpacePending = true
 
         val capNext = shouldCapitalizeNextEvaluator(committedSpan)
-        val newContextWords = splitIntoWords(wordToCommit)
         val updatedWords = (recentWords + newContextWords).takeLast(12)
         currentEvaluation = engine?.predictNextWord(currentLanguage, updatedWords, capNext)
             ?: SuggestionEvaluation.EMPTY
@@ -504,31 +572,18 @@ class TypingSessionController(
             if (before == undo.committedSpan) {
                 editor.beginBatchEdit()
                 editor.deleteSurroundingText(undo.committedSpan.length, 0)
-                if (undo.trailingPunct.isEmpty()) {
-                    // Restore exact typed characters as active composing word with autocorrect suppressed
-                    if (expectedInternalCommitTail != null) {
-                        pendingPreComposingCommitEcho = true
-                        expectedInternalCommitTail = null
-                    }
-                    invalidateComposingPrefixCache()
-                    populateComposingFromExistingWord(undo.originalTyped)
-                    suppressedAutocorrectWord = undo.originalTyped
-                    learnSuppressedWordOnSpace = true
-                    phantomSpacePending = false
-                    editor.setComposingText(undo.originalTyped)
-                    editor.endBatchEdit()
-                    recomputeComposingEvaluation(editor)
-                } else {
-                    val restored = undo.originalTyped + undo.trailingPunct
-                    recordInternalCommitTail(restored)
-                    editor.commitText(restored)
-                    editor.endBatchEdit()
-                    if (isPersonalizedLearningAllowed) {
-                        getEngine()?.personalDictionary?.learnWord(undo.originalTyped, undo.langCode)
-                    }
-                    phantomSpacePending = false
-                    currentEvaluation = SuggestionEvaluation.EMPTY
+                // Restore exact typed characters as active composing word with autocorrect suppressed
+                if (expectedInternalCommitTail != null) {
+                    pendingPreComposingCommitEcho = true
+                    expectedInternalCommitTail = null
                 }
+                invalidateComposingPrefixCache()
+                populateComposingFromExistingWord(undo.originalTyped)
+                suppressedAutocorrectWord = undo.originalTyped
+                phantomSpacePending = false
+                editor.setComposingText(undo.originalTyped)
+                editor.endBatchEdit()
+                recomputeComposingEvaluation(editor)
                 refreshProofreadAvailability(editor)
                 return true
             }
@@ -543,7 +598,6 @@ class TypingSessionController(
                 composingTaps.removeAt(composingTaps.lastIndex)
             }
             suppressedAutocorrectWord = null
-            learnSuppressedWordOnSpace = false
             phantomSpacePending = false
             if (composingWord.isEmpty()) {
                 clearComposingBuffersOnly()
@@ -576,11 +630,11 @@ class TypingSessionController(
                             pendingPreComposingCommitEcho = true
                             expectedInternalCommitTail = null
                         }
+                        inspectedWord = null
                         val prefixBefore = remainingBefore.substring(0, remainingBefore.length - trailingWord.length)
                         cacheComposingPrefix(prefixBefore, after, editor)
                         populateComposingFromExistingWord(trailingWord)
                         suppressedAutocorrectWord = trailingWord
-                        learnSuppressedWordOnSpace = false
                         phantomSpacePending = false
                         editor.beginBatchEdit()
                         editor.deleteSurroundingText(delLen + trailingWord.length, 0)
@@ -607,6 +661,7 @@ class TypingSessionController(
     fun onBackspaceRepeat(editor: EditorAccessor?, graphemeCount: Int): Int {
         cancelPendingCloudAndProofread()
         clearProofreadUndoIfAny()
+        inspectedWord = null
         undoAutocorrect = null
         phantomSpacePending = false
         val count = graphemeCount.coerceAtLeast(1)
@@ -628,11 +683,10 @@ class TypingSessionController(
                 composingTaps.removeAt(composingTaps.lastIndex)
             }
             suppressedAutocorrectWord = null
-            learnSuppressedWordOnSpace = false
             if (composingWord.isEmpty()) {
                 clearComposingBuffersOnly()
-                expectedInternalCommitTail = null
                 editor.commitText("")
+                recordInternalTailFromEditor(editor)
                 currentEvaluation = SuggestionEvaluation.EMPTY
             } else {
                 editor.setComposingText(composingWord.toString())
@@ -648,9 +702,12 @@ class TypingSessionController(
 
     fun onAfterNormalBackspace(editor: EditorAccessor?, isRepeat: Boolean = false) {
         if (isRepeat) {
+            inspectedWord = null
             currentEvaluation = SuggestionEvaluation.EMPTY
+            recordInternalTailFromEditor(editor)
         } else {
             refreshIdleSuggestions(editor, scheduleCloud = false)
+            recordInternalTailFromEditor(editor)
         }
         refreshProofreadAvailability(editor)
     }
@@ -663,6 +720,7 @@ class TypingSessionController(
         } else {
             clearComposingBuffersOnly()
         }
+        inspectedWord = null
         phantomSpacePending = false
         undoAutocorrect = null
         currentEvaluation = SuggestionEvaluation.EMPTY
@@ -677,6 +735,7 @@ class TypingSessionController(
     fun onCursorTrackpadStarted(editor: EditorAccessor?) {
         cancelContinuationsOnly()
         finalizeActiveComposingIfAny(editor)
+        inspectedWord = null
         phantomSpacePending = false
         undoAutocorrect = null
         expectedInternalCommitTail = null
@@ -744,8 +803,12 @@ class TypingSessionController(
             val expectedTail = expectedInternalCommitTail
             if (expectedTail != null && newSelStart == newSelEnd) {
                 expectedInternalCommitTail = null
-                val actualTail = editor?.textBeforeCursor(expectedTail.length)?.toString()
-                if (actualTail == expectedTail) {
+                val matched = if (expectedTail.isEmpty()) {
+                    newSelStart == 0
+                } else {
+                    editor?.textBeforeCursor(expectedTail.length)?.toString() == expectedTail
+                }
+                if (matched) {
                     return true
                 }
             }
@@ -757,14 +820,17 @@ class TypingSessionController(
                     proofreadUndo = null
                 }
             }
-            if (newSelStart != newSelEnd || kotlin.math.abs(newSelStart - oldSelStart) > 1 || snap != null && proofreadUndo == null) {
-                cancelContinuationsOnly()
-                phantomSpacePending = false
-                undoAutocorrect = null
+            cancelContinuationsOnly()
+            phantomSpacePending = false
+            undoAutocorrect = null
+            if (newSelStart != newSelEnd) {
+                inspectedWord = null
+                currentEvaluation = SuggestionEvaluation.EMPTY
+            } else {
                 refreshIdleSuggestions(editor, scheduleCloud = false)
-                refreshProofreadAvailability(editor)
-                onUiStateChanged()
             }
+            refreshProofreadAvailability(editor)
+            onUiStateChanged()
         }
         return false
     }
@@ -815,6 +881,7 @@ class TypingSessionController(
                 }
 
                 isProofreadingInFlight = true
+                inspectedWord = null
                 currentEvaluation = SuggestionEvaluation.EMPTY
                 aiProofreadUiState = AiProofreadUiState.LOADING
                 onUiStateChanged()
@@ -864,6 +931,7 @@ class TypingSessionController(
     }
 
     private fun commitNonWordText(text: String, editor: EditorAccessor) {
+        inspectedWord = null
         val engine = getEngine()
         if (composingWord.isNotEmpty()) {
             val typed = composingWord.toString()
@@ -889,28 +957,13 @@ class TypingSessionController(
             editor.endBatchEdit()
 
             if (isPersonalizedLearningAllowed && engine != null) {
-                if (learnSuppressedWordOnSpace &&
-                    suppressedAutocorrectWord != null &&
-                    suppressedAutocorrectWord.equals(typed, ignoreCase = true)
-                ) {
-                    engine.personalDictionary.learnWord(typed, langCode)
-                } else if (finalWord == typed &&
-                    finalWord.length >= 3 &&
-                    !engine.isKnownDictionaryWord(currentLanguage, finalWord)
-                ) {
-                    engine.personalDictionary.observeUnconfirmedOovWord(finalWord, langCode)
-                }
-                if (recentWords.isNotEmpty()) {
-                    engine.personalDictionary.recordBigram(recentWords.last(), finalWord, langCode)
-                }
+                recordKnownBigramIfEligible(engine, recentWords.lastOrNull(), finalWord, langCode)
             }
 
             undoAutocorrect = if (finalWord != typed) {
                 UndoAutocorrectState(
                     originalTyped = typed,
                     committedSpan = combined,
-                    trailingPunct = text,
-                    langCode = langCode,
                 )
             } else {
                 null
@@ -931,7 +984,7 @@ class TypingSessionController(
                 editor.commitText(text)
                 editor.endBatchEdit()
                 phantomSpacePending = false
-                currentEvaluation = SuggestionEvaluation.EMPTY
+                refreshIdleSuggestions(editor, scheduleCloud = false)
                 return
             }
         }
@@ -939,7 +992,7 @@ class TypingSessionController(
         phantomSpacePending = false
         recordInternalCommitTail(text)
         editor.commitText(text)
-        currentEvaluation = SuggestionEvaluation.EMPTY
+        refreshIdleSuggestions(editor, scheduleCloud = false)
     }
 
     private fun recomputeComposingEvaluation(editor: EditorAccessor) {
@@ -962,12 +1015,47 @@ class TypingSessionController(
 
     private fun refreshIdleSuggestions(editor: EditorAccessor?, scheduleCloud: Boolean) {
         if (!isFieldEligibleForPredictions || editor == null || composingWord.isNotEmpty()) {
+            inspectedWord = null
             if (!isFieldEligibleForPredictions) {
                 currentEvaluation = SuggestionEvaluation.EMPTY
             }
             return
         }
+        if (!editor.selectedText().isNullOrEmpty()) {
+            inspectedWord = null
+            currentEvaluation = SuggestionEvaluation.EMPTY
+            return
+        }
         val rawBefore = editor.textBeforeCursor(LOOKBACK_CONTEXT_CHARS)?.toString().orEmpty()
+        val rawAfter = editor.textAfterCursor(AFTER_CURSOR_WORD_CHARS)?.toString().orEmpty()
+        val beforeHasLetter = rawBefore.isNotEmpty() && rawBefore[rawBefore.length - 1].isLetter()
+        val afterHasLetter = rawAfter.isNotEmpty() && rawAfter[0].isLetter()
+        if (beforeHasLetter || afterHasLetter) {
+            val found = extractWordUnderCursor(rawBefore, rawAfter, currentLanguage)
+            val engine = getEngine()
+            if (found != null && engine != null) {
+                val recentWords = extractSentenceWords(
+                    rawBefore.substring(0, rawBefore.length - found.leftLength),
+                )
+                val eval = engine.evaluateComposing(
+                    language = currentLanguage,
+                    typedWord = found.word,
+                    taps = buildNeutralTaps(found.word, engine),
+                    recentWords = recentWords,
+                    autoCorrectEnabled = false,
+                    restoreRussianYoEnabled = restoreRussianYoEnabled,
+                    suppressedAutocorrectWord = found.word,
+                )
+                inspectedWord = if (eval.isEmpty) null else found
+                currentEvaluation = eval
+            } else {
+                inspectedWord = null
+                currentEvaluation = SuggestionEvaluation.EMPTY
+            }
+            return
+        }
+
+        inspectedWord = null
         if (rawBefore.isEmpty() || !rawBefore.last().isWhitespace() || rawBefore.endsWith("\n")) {
             currentEvaluation = SuggestionEvaluation.EMPTY
             return
@@ -1044,6 +1132,7 @@ class TypingSessionController(
             language = langSnapshot,
             onResult = { phrases ->
                 if (composingWord.isEmpty() &&
+                    inspectedWord == null &&
                     isFieldEligibleForPredictions &&
                     currentLanguage == langSnapshot
                 ) {
@@ -1193,14 +1282,36 @@ class TypingSessionController(
     private fun populateComposingFromExistingWord(word: String) {
         composingWord.setLength(0)
         composingTaps.clear()
-        val spatial = getEngine()?.spatialModelFor(currentLanguage)
+        composingWord.append(word)
+        composingTaps.addAll(buildNeutralTaps(word, getEngine()))
+    }
+
+    private fun buildNeutralTaps(
+        word: String,
+        engine: PredictionEngine?,
+    ): List<SpatialTouchModel.TapSample> {
+        val spatial = engine?.spatialModelFor(currentLanguage)
+        val taps = ArrayList<SpatialTouchModel.TapSample>(word.length)
         for (ch in word) {
-            val s = ch.toString()
-            composingWord.append(ch)
-            composingTaps.add(
-                spatial?.createTap(s)
+            taps.add(
+                spatial?.createTap(ch.toString())
                     ?: SpatialTouchModel.TapSample(ch, -1f, -1f),
             )
+        }
+        return taps
+    }
+
+    private fun recordKnownBigramIfEligible(
+        engine: PredictionEngine,
+        prevWord: String?,
+        nextWord: String,
+        langCode: Int,
+    ) {
+        if (prevWord.isNullOrEmpty()) return
+        if (engine.isKnownOrPersonalWord(currentLanguage, prevWord) &&
+            engine.isKnownOrPersonalWord(currentLanguage, nextWord)
+        ) {
+            engine.personalDictionary.recordBigram(prevWord, nextWord, langCode)
         }
     }
 
@@ -1209,11 +1320,16 @@ class TypingSessionController(
         composingTaps.clear()
         invalidateComposingPrefixCache()
         suppressedAutocorrectWord = null
-        learnSuppressedWordOnSpace = false
+        inspectedWord = null
     }
 
     private fun recordInternalCommitTail(tail: String) {
         expectedInternalCommitTail = if (tail.length <= 32) tail else tail.takeLast(32)
+    }
+
+    private fun recordInternalTailFromEditor(editor: EditorAccessor?) {
+        val tail = editor?.textBeforeCursor(32)?.toString() ?: return
+        expectedInternalCommitTail = tail
     }
 
     private fun clearTransientState() {
@@ -1246,7 +1362,76 @@ class TypingSessionController(
 
     companion object {
         private const val LOOKBACK_CONTEXT_CHARS = 180
+        private const val AFTER_CURSOR_WORD_CHARS = 64
         private const val MAX_RECOMPOSE_WORD_LENGTH = 48
+        private val WHITESPACE_REGEX = Regex("\\s+")
+
+        internal fun extractWordUnderCursor(
+            before: String,
+            after: String,
+            language: Language,
+        ): WordUnderCursor? {
+            val beforeHasLetter = before.isNotEmpty() && before[before.length - 1].isLetter()
+            val afterHasLetter = after.isNotEmpty() && after[0].isLetter()
+            if (!beforeHasLetter && !afterHasLetter) return null
+
+            val cursor = before.length
+            val totalLen = cursor + after.length
+            fun charAt(i: Int): Char = if (i < cursor) before[i] else after[i - cursor]
+            fun isConnector(ch: Char): Boolean = ch == '\'' || ch == '’' || ch == '-'
+
+            var start = cursor
+            while (start > 0) {
+                val ch = charAt(start - 1)
+                val accept = if (ch.isLetter()) {
+                    true
+                } else if (isConnector(ch)) {
+                    start - 1 > 0 && charAt(start - 2).isLetter() &&
+                        start < totalLen && charAt(start).isLetter()
+                } else {
+                    false
+                }
+                if (!accept) break
+                start--
+                if (cursor - start > MAX_RECOMPOSE_WORD_LENGTH) return null
+            }
+
+            var end = cursor
+            while (end < totalLen) {
+                val ch = charAt(end)
+                val accept = if (ch.isLetter()) {
+                    true
+                } else if (isConnector(ch)) {
+                    end > 0 && charAt(end - 1).isLetter() &&
+                        end + 1 < totalLen && charAt(end + 1).isLetter()
+                } else {
+                    false
+                }
+                if (!accept) break
+                end++
+                if (end - start > MAX_RECOMPOSE_WORD_LENGTH) return null
+            }
+
+            if (start > 0) {
+                val outerLeft = charAt(start - 1)
+                if (outerLeft.isLetterOrDigit() || outerLeft == '_') return null
+            }
+            if (end < totalLen) {
+                val outerRight = charAt(end)
+                if (outerRight.isLetterOrDigit() || outerRight == '_') return null
+            }
+
+            val wordLen = end - start
+            if (wordLen !in 1..MAX_RECOMPOSE_WORD_LENGTH) return null
+            val leftLen = cursor - start
+            val rightLen = end - cursor
+            val word = buildString(wordLen) {
+                if (leftLen > 0) append(before, start, cursor)
+                if (rightLen > 0) append(after, 0, rightLen)
+            }
+            if (!matchesLanguageScript(word, language)) return null
+            return WordUnderCursor(word = word, leftLength = leftLen, rightLength = rightLen)
+        }
 
         internal fun startsWithWordChar(after: String): Boolean {
             if (after.isEmpty()) return false

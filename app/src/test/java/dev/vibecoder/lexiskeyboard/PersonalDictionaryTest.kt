@@ -110,7 +110,7 @@ class PersonalDictionaryTest {
         assertEquals(5, cased?.count)
         assertEquals(listOf("Padriku" to 1), dict.nextWordsAfter("on", BinaryLexicon.LANG_EN))
 
-        // Cross-bucket edit ("tonismagi" EN -> "Tõnismägi" ET) purges old staging/bigrams and preserves count
+        // Cross-bucket edit ("tonismagi" EN -> "Tõnismägi" ET) purges old bigrams and preserves count
         dict.learnWord("tonismagi", BinaryLexicon.LANG_EN, increment = 4)
         dict.recordBigram("near", "tonismagi", BinaryLexicon.LANG_EN)
         dict.recordBigram("tonismagi", "street", BinaryLexicon.LANG_EN)
@@ -125,10 +125,9 @@ class PersonalDictionaryTest {
     }
 
     @Test
-    fun removePurgesStagingAndBigramsAndUndoRestoresCount() {
+    fun removePurgesBigramsAndUndoRestoresCount() {
         val dict = PersonalDictionary()
-        dict.learnWord("привкт", BinaryLexicon.LANG_RU, increment = 7)
-        dict.observeUnconfirmedOovWord("привкт", BinaryLexicon.LANG_RU) // already learned, increments to 8
+        dict.learnWord("привкт", BinaryLexicon.LANG_RU, increment = 8)
         dict.recordBigram("ну", "привкт", BinaryLexicon.LANG_RU)
         dict.recordBigram("привкт", "друг", BinaryLexicon.LANG_RU)
 
@@ -136,7 +135,6 @@ class PersonalDictionaryTest {
         assertNotNull(removed)
         assertEquals(8, removed?.count)
         assertEquals(0, dict.totalLearnedWords())
-        assertFalse(dict.isStagedCandidate("привкт", BinaryLexicon.LANG_RU))
         assertTrue(dict.nextWordsAfter("ну", BinaryLexicon.LANG_RU).isEmpty())
         assertTrue(dict.nextWordsAfter("привкт", BinaryLexicon.LANG_RU).isEmpty())
 
@@ -212,6 +210,34 @@ class PersonalDictionaryTest {
         dict.removeListener(listener)
         dict.addOrUpdateWord("Tõnismägi")
         assertEquals(3, events.size)
+    }
+
+    @Test
+    fun legacyStagingKeyIsPurgedOnLoadAndBigramRejectsWhitespaceAndDigits() {
+        val backingMap = mutableMapOf<String, Any?>(
+            "learned_words_v1" to """[{"w":"Padriku","l":0,"c":3}]""",
+            "staging_words_v1" to """[{"w":"тебк","l":1}]""",
+            "personal_bigrams_v1" to """[{"l":0,"p":"in","n":"two words","c":2},{"l":0,"p":"in","n":"5","c":1},{"l":0,"p":"in","n":"Tallinn","c":2}]""",
+        )
+        val fakePrefs = fakeSharedPreferences(backingMap)
+        val dict = PersonalDictionary(
+            backingPrefs = fakePrefs,
+            persistRunner = { it.run() },
+        )
+
+        assertFalse("Legacy staging_words_v1 must be removed on load", backingMap.containsKey("staging_words_v1"))
+        assertTrue(dict.isWhitelisted("Padriku", BinaryLexicon.LANG_EN))
+        assertFalse(dict.isWhitelisted("тебк", BinaryLexicon.LANG_RU))
+        assertEquals(listOf("Tallinn" to 2), dict.nextWordsAfter("in", BinaryLexicon.LANG_EN))
+
+        // Bigrams reject whitespace and digits in either position
+        dict.recordBigram("two words", "hello", BinaryLexicon.LANG_EN)
+        dict.recordBigram("hello", "two words", BinaryLexicon.LANG_EN)
+        dict.recordBigram("123", "hello", BinaryLexicon.LANG_EN)
+        dict.recordBigram("hello", "123", BinaryLexicon.LANG_EN)
+        assertTrue(dict.nextWordsAfter("two words", BinaryLexicon.LANG_EN).isEmpty())
+        assertTrue(dict.nextWordsAfter("hello", BinaryLexicon.LANG_EN).isEmpty())
+        assertTrue(dict.nextWordsAfter("123", BinaryLexicon.LANG_EN).isEmpty())
     }
 
     private fun fakeSharedPreferences(backingMap: MutableMap<String, Any?>): SharedPreferences =

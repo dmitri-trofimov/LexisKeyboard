@@ -153,6 +153,29 @@ class PredictionEngine(
     }
 
     /**
+     * Checks whether [word] is a single valid word known in either the built-in lexicon/morphology
+     * or [personalDictionary] for [language]. Single-letter checks intentionally exclude `etLexicon`
+     * because Estonian corpus data contains single-letter abbreviations.
+     */
+    fun isKnownOrPersonalWord(language: Language, word: String): Boolean {
+        if (word.isEmpty() || word.any { it.isWhitespace() || it.isDigit() }) return false
+        if (word.length == 1) {
+            return if (language == Language.RU) {
+                (ruLexicon?.findExactSurfaceWordId(word) ?: -1) >= 0
+            } else {
+                (enLexicon?.findExactSurfaceWordId(word) ?: -1) >= 0
+            }
+        }
+        if (isKnownDictionaryWord(language, word)) return true
+        return if (language == Language.RU) {
+            personalDictionary.isWhitelisted(word, BinaryLexicon.LANG_RU)
+        } else {
+            personalDictionary.isWhitelisted(word, BinaryLexicon.LANG_EN) ||
+                personalDictionary.isWhitelisted(word, BinaryLexicon.LANG_ET)
+        }
+    }
+
+    /**
      * Evaluates next-word predictions right after Space (when `composing` is empty and at least 1
      * word has been typed in the current sentence/clause). Never sets `isAutoCorrect = true`.
      */
@@ -189,21 +212,35 @@ class PredictionEngine(
             }
         }
 
+        val lastWord = recentWords.lastOrNull()
         if (language == Language.RU) {
+            if (lastWord != null) {
+                for ((nextW, cnt) in personalDictionary.nextWordsAfter(lastWord, BinaryLexicon.LANG_RU, maxResults = 3)) {
+                    addCand(nextW, 1.5f + min(3.0f, cnt * 0.4f), BinaryLexicon.LANG_RU)
+                }
+            }
             collectNextWordsForLang(
                 lex = ruLexicon,
                 lmState = ruLmState,
-                langCode = BinaryLexicon.LANG_RU,
                 recentWords = recentWords,
                 priorBias = 0f,
                 sink = { w, s -> addCand(w, s, BinaryLexicon.LANG_RU) },
             )
         } else {
+            // Query personal bigrams across both EN and ET buckets so bilingual pairs like
+            // "in Ülemiste" (ET target in EN context) and "tere hommikust" (ASCII ET) always surface.
+            if (lastWord != null) {
+                for ((nextW, cnt) in personalDictionary.nextWordsAfter(lastWord, BinaryLexicon.LANG_EN, maxResults = 3)) {
+                    addCand(nextW, 1.5f + min(3.0f, cnt * 0.4f), BinaryLexicon.LANG_EN)
+                }
+                for ((nextW, cnt) in personalDictionary.nextWordsAfter(lastWord, BinaryLexicon.LANG_ET, maxResults = 3)) {
+                    addCand(nextW, 1.5f + min(3.0f, cnt * 0.4f), BinaryLexicon.LANG_ET)
+                }
+            }
             if (etPrior >= 0.65f) {
                 collectNextWordsForLang(
                     lex = etLexicon,
                     lmState = etLmState,
-                    langCode = BinaryLexicon.LANG_ET,
                     recentWords = recentWords,
                     priorBias = 1.6f,
                     sink = { w, s -> addCand(w, s, BinaryLexicon.LANG_ET) },
@@ -211,7 +248,6 @@ class PredictionEngine(
                 collectNextWordsForLang(
                     lex = enLexicon,
                     lmState = enLmState,
-                    langCode = BinaryLexicon.LANG_EN,
                     recentWords = recentWords,
                     priorBias = -1.5f,
                     sink = { w, s -> addCand(w, s, BinaryLexicon.LANG_EN) },
@@ -220,7 +256,6 @@ class PredictionEngine(
                 collectNextWordsForLang(
                     lex = enLexicon,
                     lmState = enLmState,
-                    langCode = BinaryLexicon.LANG_EN,
                     recentWords = recentWords,
                     priorBias = 0f,
                     sink = { w, s -> addCand(w, s, BinaryLexicon.LANG_EN) },
@@ -594,17 +629,11 @@ class PredictionEngine(
     private fun collectNextWordsForLang(
         lex: BinaryLexicon?,
         lmState: QuantizedMiniLm.SessionState?,
-        langCode: Int,
         recentWords: List<String>,
         priorBias: Float,
         sink: (String, Float) -> Unit,
     ) {
         val lastWord = recentWords.lastOrNull() ?: return
-        // 1. Personal user bigrams get highest priority
-        for ((nextW, cnt) in personalDictionary.nextWordsAfter(lastWord, langCode, maxResults = 3)) {
-            sink(nextW, 1.5f + min(3.0f, cnt * 0.4f) + priorBias)
-        }
-
         if (lex == null) return
         val prev1Id = lex.findWordId(lastWord)
         val prev2Id = if (recentWords.size >= 2) lex.findWordId(recentWords[recentWords.size - 2]) else -1

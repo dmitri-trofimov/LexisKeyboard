@@ -56,11 +56,20 @@ class TypingSessionControllerTest {
     private class FakeEditor(initialText: String = "") : TypingSessionController.EditorAccessor {
         private val beforeBuf = StringBuilder(initialText)
         var afterText: String = ""
+        var selected: String? = null
         var composing: String = ""
             private set
 
         val visibleText: String
             get() = beforeBuf.toString() + composing + afterText
+
+        fun setCursor(before: String, after: String) {
+            composing = ""
+            selected = null
+            beforeBuf.setLength(0)
+            beforeBuf.append(before)
+            afterText = after
+        }
 
         override fun textBeforeCursor(maxChars: Int): CharSequence {
             val combined = beforeBuf.toString() + composing
@@ -71,7 +80,7 @@ class TypingSessionControllerTest {
         override fun textAfterCursor(maxChars: Int): CharSequence =
             afterText.take(maxChars)
 
-        override fun selectedText(): CharSequence? = null
+        override fun selectedText(): CharSequence? = selected
 
         override fun fullFieldText(): String = visibleText
 
@@ -145,7 +154,7 @@ class TypingSessionControllerTest {
         )
 
     @Test
-    fun autocorrectCommitsOnSpaceUndoesInOneBackspaceAndLearnsOnConfirm() {
+    fun autocorrectCommitsOnSpaceAndPunctuationUndoesInOneBackspaceWithoutLearning() {
         val dict = PersonalDictionary()
         val engine = newEngine(dict)
         val editor = FakeEditor()
@@ -178,10 +187,40 @@ class TypingSessionControllerTest {
         assertEquals("aitah", editor.visibleText)
         assertNull("Autocorrect must stay suppressed right after undo", controller.currentEvaluation.autoCommitCandidate)
 
-        // Pressing Space again commits literal "aitah " and whitelists it in PersonalDictionary
+        // Pressing Space again commits literal "aitah " for this word without adding it to PersonalDictionary
         controller.onSpacePressed(editor) { false }
         assertEquals("aitah ", editor.visibleText)
-        assertTrue(dict.isWhitelisted("aitah", BinaryLexicon.LANG_EN))
+        assertFalse(dict.isWhitelisted("aitah", BinaryLexicon.LANG_EN))
+        assertEquals(0, dict.totalLearnedWords())
+
+        // Punctuation autocorrect ("тебк." -> "тебе.") also reverts cleanly to composing "тебк" without learning
+        val ruEditor = FakeEditor()
+        controller.onStartInput(
+            inputType = KeyboardState.TYPE_CLASS_TEXT,
+            imeOptions = 0,
+            language = Language.RU,
+            page = KeyboardPage.LETTERS,
+            editor = ruEditor,
+        )
+        for (ch in "тебк") {
+            controller.onTextKeyCommitted(ch.toString(), ruEditor)
+        }
+        assertEquals("тебе", controller.currentEvaluation.autoCommitCandidate?.text)
+
+        controller.onTextKeyCommitted(".", ruEditor)
+        assertEquals("тебе.", ruEditor.visibleText)
+
+        assertTrue(controller.onBackspacePressed(ruEditor))
+        assertEquals("тебк", ruEditor.composing)
+        assertEquals("тебк", ruEditor.visibleText)
+        assertNull(controller.currentEvaluation.autoCommitCandidate)
+        assertFalse("Punctuation undo must never silently learn 'тебк'", dict.isWhitelisted("тебк", BinaryLexicon.LANG_RU))
+
+        // Confirming with "." commits literal "тебк." once without polluting PersonalDictionary
+        controller.onTextKeyCommitted(".", ruEditor)
+        assertEquals("тебк.", ruEditor.visibleText)
+        assertFalse(dict.isWhitelisted("тебк", BinaryLexicon.LANG_RU))
+        assertEquals(0, dict.totalLearnedWords())
     }
 
     @Test
@@ -638,7 +677,7 @@ class TypingSessionControllerTest {
     }
 
     @Test
-    fun quietSecondUseAutoLearningPromotesRepeatedOovWordsAndSkipsOneOffsOrIncognito() {
+    fun oovWordsNeverAutoLearnAndBigramsOnlyRecordKnownOrPersonalWords() {
         val dict = PersonalDictionary()
         val engine = newEngine(dict)
         val editor = FakeEditor()
@@ -646,38 +685,113 @@ class TypingSessionControllerTest {
 
         controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, editor)
 
-        // Known dictionary words ('гидронасос', 'шпилить') must NOT bloat PersonalDictionary
-        for (ch in "гидронасос") controller.onTextKeyCommitted(ch.toString(), editor)
+        // Known 1-letter and multi-letter words record personal bigrams cleanly without bloating learned words
+        for (ch in "я") controller.onTextKeyCommitted(ch.toString(), editor)
         controller.onSpacePressed(editor) { false }
         for (ch in "гидронасос") controller.onTextKeyCommitted(ch.toString(), editor)
         controller.onSpacePressed(editor) { false }
         assertEquals(0, dict.totalLearnedWords())
+        assertEquals(listOf("гидронасос" to 1), dict.nextWordsAfter("я", BinaryLexicon.LANG_RU))
 
-        // Novel OOV word ('квазитроник'): 1st commit stages only; 2nd commit promotes to PersonalDictionary!
+        // Repeatedly typing novel OOV words (or typos with Space/Backspace/Space) NEVER learns them or records bigrams
         val novelWord = "квазитроник"
         assertFalse(engine.isKnownDictionaryWord(Language.RU, novelWord))
-
-        for (ch in novelWord) controller.onTextKeyCommitted(ch.toString(), editor)
+        repeat(3) {
+            for (ch in "привет") controller.onTextKeyCommitted(ch.toString(), editor)
+            controller.onSpacePressed(editor) { false }
+            for (ch in novelWord) controller.onTextKeyCommitted(ch.toString(), editor)
+            controller.onSpacePressed(editor) { false }
+        }
+        assertTrue(controller.onBackspacePressed(editor))
         controller.onSpacePressed(editor) { false }
-        assertTrue(dict.isStagedCandidate(novelWord, BinaryLexicon.LANG_RU))
         assertFalse(dict.isWhitelisted(novelWord, BinaryLexicon.LANG_RU))
         assertEquals(0, dict.totalLearnedWords())
+        assertTrue(dict.nextWordsAfter("привет", BinaryLexicon.LANG_RU).isEmpty())
 
-        for (ch in novelWord) controller.onTextKeyCommitted(ch.toString(), editor)
+        // With auto-correction off, typo "тебк" still never enters PersonalDictionary or personal bigrams
+        controller.autoCorrectEnabled = false
+        for (ch in "привет") controller.onTextKeyCommitted(ch.toString(), editor)
         controller.onSpacePressed(editor) { false }
-        assertTrue(dict.isWhitelisted(novelWord, BinaryLexicon.LANG_RU))
-        assertEquals(1, dict.totalLearnedWords())
+        for (ch in "тебк") controller.onTextKeyCommitted(ch.toString(), editor)
+        controller.onSpacePressed(editor) { false }
+        assertFalse(dict.isWhitelisted("тебк", BinaryLexicon.LANG_RU))
+        assertTrue(dict.nextWordsAfter("привет", BinaryLexicon.LANG_RU).isEmpty())
+        controller.autoCorrectEnabled = true
 
-        // Now typing prefix 'квазитр' immediately offers 'квазитроник' in the suggestion strip
-        for (ch in "квазитр") controller.onTextKeyCommitted(ch.toString(), editor)
+        // Explicit tap on «…» chip DOES whitelist the word and enables bigrams with it
+        val ruExplicit = FakeEditor("привет ")
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, ruExplicit)
+        for (ch in "тебк") controller.onTextKeyCommitted(ch.toString(), ruExplicit)
+        assertEquals("«тебк»", controller.currentEvaluation.slots[0].text)
+        controller.onSuggestionSlotTapped(0, ruExplicit) { false }
+        assertTrue(dict.isWhitelisted("тебк", BinaryLexicon.LANG_RU))
+        assertEquals(listOf("тебк" to 1), dict.nextWordsAfter("привет", BinaryLexicon.LANG_RU))
+
+        // EN + ET layout: valid 1-letter EN ('I', 'a') and Estonian words record bigrams,
+        // while single-letter Latin corpus abbreviations ('b', 'x') do NOT
+        val enEditor = FakeEditor()
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, enEditor)
+        for (word in listOf("I", "love", "b", "x", "tere", "hommikust")) {
+            for (ch in word) controller.onTextKeyCommitted(ch.toString(), enEditor)
+            controller.onSpacePressed(enEditor) { false }
+        }
+        assertEquals(listOf("love" to 1), dict.nextWordsAfter("i", BinaryLexicon.LANG_EN))
+        assertTrue(dict.nextWordsAfter("love", BinaryLexicon.LANG_EN).isEmpty())
+        assertTrue(dict.nextWordsAfter("b", BinaryLexicon.LANG_EN).isEmpty())
+        assertTrue(dict.nextWordsAfter("x", BinaryLexicon.LANG_EN).isEmpty())
+        assertEquals(listOf("hommikust" to 1), dict.nextWordsAfter("tere", BinaryLexicon.LANG_EN))
+
+        // Bilingual EN -> ET personal bigram ("in Ülemiste") surfaces in EN next-word predictions
+        val bilingualEditor = FakeEditor()
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, bilingualEditor)
+        for (ch in "in") controller.onTextKeyCommitted(ch.toString(), bilingualEditor)
+        controller.onSpacePressed(bilingualEditor) { false }
+        for (ch in "ulemiste") controller.onTextKeyCommitted(ch.toString(), bilingualEditor)
+        controller.onSpacePressed(bilingualEditor) { false }
+        assertEquals("in Ülemiste ", bilingualEditor.visibleText)
+        val afterIn = engine.predictNextWord(Language.EN, listOf("in"), capitalizeNext = false)
         assertTrue(
-            "Expected learned '$novelWord' in suggestions, got ${controller.currentEvaluation.slots.map { it.text }}",
-            controller.currentEvaluation.slots.any { it.text == novelWord },
+            "Expected bilingual personal bigram 'Ülemiste' after 'in ', got ${afterIn.slots.map { it.text }}",
+            afterIn.slots.any { it.text == "Ülemiste" },
         )
-        controller.onSpacePressed(editor) { false }
 
-        // Incognito mode (IME_FLAG_NO_PERSONALIZED_LEARNING) never stages or learns novel words
-        val incogEditor = FakeEditor()
+        // Multi-word cloud suggestions with digits/punctuation do not stitch non-adjacent words into bogus bigrams
+        val cloudFakeHttp = OkHttpClient.Builder()
+            .dispatcher(Dispatcher(DirectExecutorService()))
+            .addInterceptor { chain ->
+                val payload = """{"candidates":[{"content":{"parts":[{"text":"[\"at 5 pm\"]"}]}}]}"""
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(payload.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val cloudScheduler = DeterministicScheduler()
+        val cloudCtrl = TypingSessionController(
+            getEngine = { engine },
+            assistant = GeminiTextAssistant(postToMain = { it() }, httpClient = cloudFakeHttp),
+            scheduleDelayed = cloudScheduler::schedule,
+            cancelScheduled = cloudScheduler::cancel,
+        ).apply { apiKeyProvider = { "test-key" } }
+        val cloudEditor = FakeEditor()
+        cloudCtrl.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, cloudEditor)
+        for (ch in "meet") cloudCtrl.onTextKeyCommitted(ch.toString(), cloudEditor)
+        cloudCtrl.onSpacePressed(cloudEditor) { false }
+        cloudScheduler.runAllDue()
+        val phraseIdx = cloudCtrl.currentEvaluation.slots.indexOfFirst { it.text == "at 5 pm" }
+        assertTrue("Expected cloud phrase 'at 5 pm' in slots", phraseIdx >= 0)
+        cloudCtrl.onSuggestionSlotTapped(phraseIdx, cloudEditor) { false }
+        assertEquals(listOf("at" to 1), dict.nextWordsAfter("meet", BinaryLexicon.LANG_EN))
+        assertTrue(
+            "Digit '5' must break adjacency so 'at -> pm' is never recorded",
+            dict.nextWordsAfter("at", BinaryLexicon.LANG_EN).isEmpty(),
+        )
+
+        // Incognito mode suppresses both explicit «…» learning and bigram recording
+        val incogEditor = FakeEditor("привет ")
         controller.onStartInput(
             inputType = KeyboardState.TYPE_CLASS_TEXT,
             imeOptions = TypingSessionController.IME_FLAG_NO_PERSONALIZED_LEARNING,
@@ -685,12 +799,11 @@ class TypingSessionControllerTest {
             page = KeyboardPage.LETTERS,
             editor = incogEditor,
         )
-        repeat(3) {
-            for (ch in "нейропульсар") controller.onTextKeyCommitted(ch.toString(), incogEditor)
-            controller.onSpacePressed(incogEditor) { false }
-        }
-        assertFalse(dict.isStagedCandidate("нейропульсар", BinaryLexicon.LANG_RU))
-        assertFalse(dict.isWhitelisted("нейропульсар", BinaryLexicon.LANG_RU))
+        for (ch in "еще") controller.onTextKeyCommitted(ch.toString(), incogEditor)
+        assertEquals("«еще»", controller.currentEvaluation.slots[0].text)
+        controller.onSuggestionSlotTapped(0, incogEditor) { false }
+        assertFalse(dict.isWhitelisted("еще", BinaryLexicon.LANG_RU))
+        assertFalse(dict.nextWordsAfter("привет", BinaryLexicon.LANG_RU).any { it.first == "еще" })
     }
 
     @Test
@@ -773,20 +886,22 @@ class TypingSessionControllerTest {
         )
 
         assertFalse(controller.isPersonalizedLearningAllowed)
-        for (ch in "Zyxelnet") {
+        for (ch in "aitah") {
             controller.onTextKeyCommitted(ch.toString(), editor)
         }
-        controller.onSpacePressed(editor) { false }
-        for (ch in "Zyxelnet") {
-            controller.onTextKeyCommitted(ch.toString(), editor)
-        }
-        controller.onSpacePressed(editor) { false }
+        assertEquals("«aitah»", controller.currentEvaluation.slots[0].text)
+        controller.onSuggestionSlotTapped(0, editor) { false }
         assertEquals(0, personal.totalLearnedWords())
         assertTrue(scheduled.isEmpty())
 
-        // Once unlocked, learning resumes cleanly
+        // Once unlocked, explicit «…» learning resumes cleanly
         controller.userUnlocked = true
         assertTrue(controller.isPersonalizedLearningAllowed)
+        for (ch in "aitah") {
+            controller.onTextKeyCommitted(ch.toString(), editor)
+        }
+        controller.onSuggestionSlotTapped(0, editor) { false }
+        assertTrue(personal.isWhitelisted("aitah", BinaryLexicon.LANG_EN))
     }
 
     @Test
@@ -866,14 +981,14 @@ class TypingSessionControllerTest {
         controller.onSpacePressed(editor) { false }
         assertEquals("Live on Padriku ", editor.visibleText)
 
-        // One-tap Backspace reverts to literal "padriku" and Space confirms lowercase in PersonalDictionary
+        // One-tap Backspace reverts to literal "padriku" and Space commits lowercase once without overwriting "Padriku"
         assertTrue(controller.onBackspacePressed(editor))
         assertEquals("Live on padriku", editor.visibleText)
         assertNull(controller.currentEvaluation.autoCommitCandidate)
 
         controller.onSpacePressed(editor) { false }
         assertEquals("Live on padriku ", editor.visibleText)
-        assertEquals("padriku", dict.findWord("padriku", BinaryLexicon.LANG_EN)?.display)
+        assertEquals("Padriku", dict.findWord("padriku", BinaryLexicon.LANG_EN)?.display)
     }
 
     @Test
@@ -1059,5 +1174,289 @@ class TypingSessionControllerTest {
             editor = symEditor,
         )
         assertEquals("", symEditor.composing)
+    }
+
+    @Test
+    fun wordUnderCursorShowsSuggestionsAtLeftMiddleAndRightBoundariesWithoutComposing() {
+        val engine = newEngine()
+        val controller = TypingSessionController(getEngine = { engine })
+        val editor = FakeEditor()
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, editor)
+
+        // Exact reported scenario: type "тебе" + Space -> "тебе |", then tap back by 1 char to "тебе| " and into "те|бе "
+        for (ch in "тебе") controller.onTextKeyCommitted(ch.toString(), editor)
+        val liveTebeSlots = controller.currentEvaluation.slots.map { it.text }
+        assertTrue("Expected live suggestions for 'тебе': $liveTebeSlots", liveTebeSlots.isNotEmpty())
+        assertFalse("Zero raw-prefix echo: 'тебе' itself must not be echoed", liveTebeSlots.contains("тебе"))
+
+        controller.onSpacePressed(editor) { false }
+        assertEquals("тебе ", editor.visibleText)
+        // Consume Space's own selection echo (4 -> 5)
+        assertTrue(
+            controller.onSelectionUpdated(4, 4, 5, 5, -1, -1, editor),
+        )
+
+        // 1-char move left from "тебе |" (5) to right edge "тебе| " (4) must refresh suggestions
+        editor.setCursor("тебе", " ")
+        assertFalse(controller.onSelectionUpdated(5, 5, 4, 4, -1, -1, editor))
+        assertEquals("", editor.composing)
+        assertFalse(controller.hasActiveComposing)
+        assertNull(controller.currentEvaluation.autoCommitCandidate)
+        assertEquals(liveTebeSlots, controller.currentEvaluation.slots.map { it.text })
+
+        // Middle of word "те|бе " and left edge "|тебе " show the exact same word suggestions passively
+        editor.setCursor("те", "бе ")
+        controller.onSelectionUpdated(4, 4, 2, 2, -1, -1, editor)
+        assertEquals("", editor.composing)
+        assertEquals(liveTebeSlots, controller.currentEvaluation.slots.map { it.text })
+
+        editor.setCursor("", "тебе ")
+        controller.onSelectionUpdated(2, 2, 0, 0, -1, -1, editor)
+        assertEquals("", editor.composing)
+        assertEquals(liveTebeSlots, controller.currentEvaluation.slots.map { it.text })
+
+        // Typo & 'ё' words under cursor show primary repair in center WITHOUT Sapphire auto-commit or «…» chip
+        val typoEditor = FakeEditor().apply { setCursor("привет те", "бк") }
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, typoEditor)
+        assertEquals("", typoEditor.composing)
+        assertNull(controller.currentEvaluation.autoCommitCandidate)
+        assertFalse(controller.currentEvaluation.slots.any { it.isLiteralKeep })
+        assertEquals(
+            "тебе",
+            controller.currentEvaluation.slots[controller.currentEvaluation.centerIndex].text,
+        )
+
+        // Spacebar trackpad release onto left boundary "привет |еще" populates 'ещё' without auto-commit pill
+        controller.onCursorTrackpadStarted(typoEditor)
+        assertTrue(controller.currentEvaluation.isEmpty)
+        typoEditor.setCursor("привет ", "еще")
+        controller.onCursorTrackpadFinished(typoEditor)
+        assertNull(controller.currentEvaluation.autoCommitCandidate)
+        assertEquals(
+            "ещё",
+            controller.currentEvaluation.slots[controller.currentEvaluation.centerIndex].text,
+        )
+    }
+
+    @Test
+    fun tappingSuggestionOnWordUnderCursorReplacesWholeWordAtEndAndMidSentence() {
+        val dict = PersonalDictionary()
+        val engine = newEngine(dict)
+        val controller = TypingSessionController(getEngine = { engine })
+
+        // 1. End of text WITH existing trailing space: "те|бк " -> tap "тебе" -> "тебе |" (no double space + phantom space)
+        val endSpaceEditor = FakeEditor().apply { setCursor("те", "бк ") }
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, endSpaceEditor)
+        val tebeIdx = controller.currentEvaluation.slots.indexOfFirst { it.text == "тебе" }
+        assertTrue("Expected 'тебе' for 'тебк': ${controller.currentEvaluation.slots}", tebeIdx >= 0)
+
+        val committed1 = controller.onSuggestionSlotTapped(tebeIdx, endSpaceEditor) { false }
+        assertEquals("тебе ", committed1)
+        assertEquals("тебе ", endSpaceEditor.visibleText)
+        assertEquals("", endSpaceEditor.afterText)
+        // Phantom space absorbs closing punctuation cleanly
+        controller.onTextKeyCommitted("!", endSpaceEditor)
+        assertEquals("тебе!", endSpaceEditor.visibleText)
+        assertEquals(0, dict.totalLearnedWords())
+
+        // 2. End of text WITHOUT trailing space at left boundary: "привет |тебк" -> "привет тебе |"
+        val endNoSpaceEditor = FakeEditor().apply { setCursor("привет ", "тебк") }
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, endNoSpaceEditor)
+        val idx2 = controller.currentEvaluation.slots.indexOfFirst { it.text == "тебе" }
+        assertTrue(idx2 >= 0)
+        assertEquals("тебе ", controller.onSuggestionSlotTapped(idx2, endNoSpaceEditor) { false })
+        assertEquals("привет тебе ", endNoSpaceEditor.visibleText)
+        assertEquals("", endNoSpaceEditor.afterText)
+
+        // 3. Mid-sentence followed by another word: "привет те|бк друг" -> "привет тебе| друг" (no extra space)
+        val midEditor = FakeEditor().apply { setCursor("привет те", "бк друг") }
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, midEditor)
+        val idx3 = controller.currentEvaluation.slots.indexOfFirst { it.text == "тебе" }
+        assertTrue(idx3 >= 0)
+        assertEquals("тебе", controller.onSuggestionSlotTapped(idx3, midEditor) { false })
+        assertEquals("привет тебе друг", midEditor.visibleText)
+        assertEquals(" друг", midEditor.afterText)
+
+        // 4. Mid-sentence before comma & inside single quotes: preserves comma and quotes
+        val quoteEditor = FakeEditor().apply { setCursor("привет '", "тебк', друг") }
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, quoteEditor)
+        val idx4 = controller.currentEvaluation.slots.indexOfFirst { it.text == "тебе" }
+        assertTrue(idx4 >= 0)
+        assertEquals("тебе", controller.onSuggestionSlotTapped(idx4, quoteEditor) { false })
+        assertEquals("привет 'тебе', друг", quoteEditor.visibleText)
+        assertEquals("', друг", quoteEditor.afterText)
+
+        // 5. Mid-word typing & single Backspace keep passive suggestions updated live without composing
+        val editEditor = FakeEditor().apply { setCursor("привет т", "бк ") }
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, editEditor)
+        controller.onTextKeyCommitted("е", editEditor)
+        assertEquals("", editEditor.composing)
+        assertEquals("привет тебк ", editEditor.visibleText)
+        assertEquals("бк ", editEditor.afterText)
+        assertTrue(
+            "Expected 'тебе' after mid-word insertion -> 'тебк': ${controller.currentEvaluation.slots}",
+            controller.currentEvaluation.slots.any { it.text == "тебе" },
+        )
+
+        // Mid-word single Backspace ("привет тее|бк " -> "привет те|бк ") updates suggestions
+        editEditor.setCursor("привет тее", "бк ")
+        assertFalse(controller.onBackspacePressed(editEditor))
+        editEditor.deleteSurroundingText(1, 0)
+        controller.onAfterNormalBackspace(editEditor, isRepeat = false)
+        assertTrue(controller.currentEvaluation.slots.any { it.text == "тебе" })
+
+        // 6. Stale inspected word guard: if host app changed text underneath, tapping does not corrupt it
+        val staleEditor = FakeEditor().apply { setCursor("привет те", "бк") }
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, staleEditor)
+        val idx6 = controller.currentEvaluation.slots.indexOfFirst { it.text == "тебе" }
+        assertTrue(idx6 >= 0)
+        staleEditor.setCursor("совершенно ", "другой")
+        assertNull(controller.onSuggestionSlotTapped(idx6, staleEditor) { false })
+        assertEquals("совершенно другой", staleEditor.visibleText)
+    }
+
+    @Test
+    fun wordUnderCursorHandlesConnectorsSelectionsTokenHygieneAndSuppressesCloud() {
+        // 1. Contractions & hyphens resolve to full word at every offset 0..len
+        val dont = "don't"
+        for (pos in 0..dont.length) {
+            val found = TypingSessionController.extractWordUnderCursor(
+                before = "I " + dont.substring(0, pos),
+                after = dont.substring(pos) + " know",
+                language = Language.EN,
+            )
+            assertNotNull("Expected 'don't' at offset $pos", found)
+            assertEquals("don't", found?.word)
+            assertEquals(pos, found?.leftLength)
+            assertEquals(dont.length - pos, found?.rightLength)
+        }
+        val ktoto = "кто-то"
+        for (pos in 0..ktoto.length) {
+            val found = TypingSessionController.extractWordUnderCursor(
+                before = ktoto.substring(0, pos),
+                after = ktoto.substring(pos),
+                language = Language.RU,
+            )
+            assertEquals("кто-то", found?.word)
+        }
+
+        // Surrounding quotes stay outside the word; cursor outside quotes is NOT on a word
+        assertNull(TypingSessionController.extractWordUnderCursor("", "'тебе'", Language.RU))
+        assertEquals("тебе", TypingSessionController.extractWordUnderCursor("'", "тебе'", Language.RU)?.word)
+        assertEquals("тебе", TypingSessionController.extractWordUnderCursor("'тебе", "'", Language.RU)?.word)
+        assertNull(TypingSessionController.extractWordUnderCursor("'тебе'", "", Language.RU))
+
+        // Token hygiene rejects digits, underscores, cross-script tokens, and >48-char tokens
+        assertNull(TypingSessionController.extractWordUnderCursor("123", "тебе", Language.RU))
+        assertNull(TypingSessionController.extractWordUnderCursor("mp", "3", Language.EN))
+        assertNull(TypingSessionController.extractWordUnderCursor("foo_", "bar", Language.EN))
+        assertNull(TypingSessionController.extractWordUnderCursor("hello", "привет", Language.RU))
+        assertNull(TypingSessionController.extractWordUnderCursor("hello", "", Language.RU))
+        assertNull(TypingSessionController.extractWordUnderCursor("привет", "", Language.EN))
+        assertNull(TypingSessionController.extractWordUnderCursor("a".repeat(25), "b".repeat(24), Language.EN))
+
+        // 2. Active selection clears suggestions and blocks passive replacement
+        val engine = newEngine()
+        val deferredCloud = mutableListOf<() -> Unit>()
+        val fakeHttp = OkHttpClient.Builder()
+            .dispatcher(Dispatcher(DirectExecutorService()))
+            .addInterceptor { chain ->
+                val payload = """{"candidates":[{"content":{"parts":[{"text":"[\"облако\"]"}]}}]}"""
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(payload.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val assistant = GeminiTextAssistant(
+            postToMain = { block -> deferredCloud.add(block) },
+            httpClient = fakeHttp,
+        )
+        val scheduler = DeterministicScheduler()
+        val controller = TypingSessionController(
+            getEngine = { engine },
+            assistant = assistant,
+            scheduleDelayed = scheduler::schedule,
+            cancelScheduled = scheduler::cancel,
+        ).apply { apiKeyProvider = { "test-key" } }
+
+        val editor = FakeEditor().apply { setCursor("привет те", "бк") }
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, editor)
+        assertFalse(controller.currentEvaluation.isEmpty)
+
+        // Selecting a range clears passive suggestions
+        editor.selected = "те"
+        controller.onSelectionUpdated(9, 9, 7, 9, -1, -1, editor)
+        assertTrue(controller.currentEvaluation.isEmpty)
+        editor.selected = null
+
+        // 3. Splitting glued words with Space ("привет|тебк" -> "привет |тебк") shows word suggestions, NOT cloud next-word
+        editor.setCursor("привет", "тебк")
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, editor)
+        controller.onSpacePressed(editor) { false }
+        assertEquals("привет тебк", editor.visibleText)
+        assertEquals("тебк", editor.afterText)
+        assertEquals(0, scheduler.pending.size)
+        assertEquals(
+            "тебе",
+            controller.currentEvaluation.slots[controller.currentEvaluation.centerIndex].text,
+        )
+
+        // Late cloud response arriving after cursor moved onto a word must not overwrite word suggestions
+        editor.setCursor("привет ", "")
+        controller.onSpacePressed(editor) { false }
+        scheduler.runAllDue()
+        editor.setCursor("привет те", "бк")
+        controller.onSelectionUpdated(8, 8, 9, 9, -1, -1, editor)
+        val beforeLateCloud = controller.currentEvaluation.slots.map { it.text }
+        deferredCloud.forEach { it() }
+        deferredCloud.clear()
+        assertEquals(beforeLateCloud, controller.currentEvaluation.slots.map { it.text })
+
+        // 4. Hold-repeat Backspace echo does not flash word suggestions, while subsequent cursor jump refreshes normally
+        val repEditor = FakeEditor().apply { setCursor("привет тебк", "") }
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, repEditor)
+        controller.onBackspaceRepeat(repEditor, 1)
+        repEditor.deleteSurroundingText(1, 0)
+        controller.onAfterNormalBackspace(repEditor, isRepeat = true)
+        assertTrue(controller.currentEvaluation.isEmpty)
+        assertTrue(controller.onSelectionUpdated(11, 11, 10, 10, -1, -1, repEditor))
+        assertTrue(controller.currentEvaluation.isEmpty)
+
+        // Subsequent external cursor jump into "прив|ет" immediately populates word suggestions
+        repEditor.setCursor("прив", "ет теб")
+        assertFalse(controller.onSelectionUpdated(10, 10, 4, 4, -1, -1, repEditor))
+        assertFalse(controller.currentEvaluation.isEmpty)
+
+        // Hold-repeat Backspace draining composing word to empty suppresses selection echo flash
+        val drainEditor = FakeEditor("привет ")
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, drainEditor)
+        controller.onTextKeyCommitted("т", drainEditor)
+        assertEquals(0, controller.onBackspaceRepeat(drainEditor, 1))
+        assertTrue(controller.currentEvaluation.isEmpty)
+        assertTrue(controller.onSelectionUpdated(8, 8, 7, 7, -1, -1, drainEditor))
+        assertTrue(controller.currentEvaluation.isEmpty)
+
+        // Mid-word connector insertion ("don|t" + "'" -> "don'|t") preserves passive word suggestions
+        val connEditor = FakeEditor().apply { setCursor("I don", "t ") }
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, connEditor)
+        controller.onTextKeyCommitted("'", connEditor)
+        assertEquals("I don't ", connEditor.visibleText)
+        assertFalse(controller.currentEvaluation.isEmpty)
+
+        // Leaving Numpad restores word-under-cursor suggestions; same-length mid-sentence replacement does not swallow next jump
+        val navEditor = FakeEditor().apply { setCursor("привет тебе и тебк", " друг") }
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, navEditor)
+        controller.onLanguageOrPageChanged(Language.RU, KeyboardPage.NUMPAD, navEditor, finalizeComposing = true)
+        assertTrue(controller.currentEvaluation.isEmpty)
+        controller.onLanguageOrPageChanged(Language.RU, KeyboardPage.LETTERS, navEditor, finalizeComposing = false)
+        val tebeNavIdx = controller.currentEvaluation.slots.indexOfFirst { it.text == "тебе" }
+        assertTrue(tebeNavIdx >= 0)
+        assertEquals("тебе", controller.onSuggestionSlotTapped(tebeNavIdx, navEditor) { false })
+        navEditor.setCursor("привет тебе", " и тебе друг")
+        assertFalse(controller.onSelectionUpdated(18, 18, 11, 11, -1, -1, navEditor))
     }
 }
