@@ -98,7 +98,13 @@ class KeyboardState(
 
     private var isAutoShifted: Boolean = false
     private var autoCapsSuppressedForCursor: Boolean = false
-    private var lastShiftTapMs: Long = Long.MIN_VALUE
+    private var shiftHeld: Boolean = false
+    private var shiftHoldUsed: Boolean = false
+    private var lastShiftDownMs: Long = Long.MIN_VALUE
+    private var lastShiftReleaseMs: Long = Long.MIN_VALUE
+
+    val isShiftHeld: Boolean
+        get() = shiftHeld
 
     fun currentRows(
         metrics: KeyboardMetrics = Theme.PHONE_NORMAL_METRICS,
@@ -198,7 +204,10 @@ class KeyboardState(
         }
         isAutoShifted = false
         autoCapsSuppressedForCursor = false
-        lastShiftTapMs = Long.MIN_VALUE
+        shiftHeld = false
+        shiftHoldUsed = false
+        lastShiftDownMs = Long.MIN_VALUE
+        lastShiftReleaseMs = Long.MIN_VALUE
         if (shiftState == ShiftState.SHIFTED || page == KeyboardPage.NUMPAD) {
             shiftState = ShiftState.LOWER
         }
@@ -207,55 +216,121 @@ class KeyboardState(
 
     fun onShiftPressed() {
         val now = clockMs()
+        shiftHoldUsed = false
         when (shiftState) {
             ShiftState.LOWER -> {
-                val delta = now - lastShiftTapMs
+                val delta = now - lastShiftReleaseMs
                 if (autoCapsSuppressedForCursor &&
-                    lastShiftTapMs != Long.MIN_VALUE &&
+                    lastShiftReleaseMs != Long.MIN_VALUE &&
                     delta in 0L..Theme.DOUBLE_TAP_SHIFT_MS
                 ) {
                     // Rapid double-tap starting from auto-shifted locks Caps Lock
                     shiftState = ShiftState.CAPS_LOCK
                     isAutoShifted = false
                     autoCapsSuppressedForCursor = false
-                    lastShiftTapMs = Long.MIN_VALUE
+                    shiftHeld = false
+                    lastShiftDownMs = Long.MIN_VALUE
+                    lastShiftReleaseMs = Long.MIN_VALUE
                 } else {
-                    lastShiftTapMs = now
                     shiftState = ShiftState.SHIFTED
                     isAutoShifted = false
                     autoCapsSuppressedForCursor = false
+                    shiftHeld = true
+                    lastShiftDownMs = now
+                    lastShiftReleaseMs = Long.MIN_VALUE
                 }
             }
             ShiftState.SHIFTED -> {
-                val delta = now - lastShiftTapMs
+                val delta = now - lastShiftReleaseMs
                 if (!isAutoShifted &&
-                    lastShiftTapMs != Long.MIN_VALUE &&
+                    lastShiftReleaseMs != Long.MIN_VALUE &&
                     delta in 0L..Theme.DOUBLE_TAP_SHIFT_MS
                 ) {
                     shiftState = ShiftState.CAPS_LOCK
                     isAutoShifted = false
                     autoCapsSuppressedForCursor = false
-                    lastShiftTapMs = Long.MIN_VALUE
+                    shiftHeld = false
+                    lastShiftDownMs = Long.MIN_VALUE
+                    lastShiftReleaseMs = Long.MIN_VALUE
                 } else {
-                    lastShiftTapMs = if (isAutoShifted) now else Long.MIN_VALUE
-                    autoCapsSuppressedForCursor = isAutoShifted
+                    val wasAuto = isAutoShifted
+                    autoCapsSuppressedForCursor = wasAuto
                     shiftState = ShiftState.LOWER
                     isAutoShifted = false
+                    shiftHeld = wasAuto
+                    lastShiftDownMs = if (wasAuto) now else Long.MIN_VALUE
+                    lastShiftReleaseMs = Long.MIN_VALUE
                 }
             }
             ShiftState.CAPS_LOCK -> {
                 shiftState = ShiftState.LOWER
                 isAutoShifted = false
                 autoCapsSuppressedForCursor = true
-                lastShiftTapMs = Long.MIN_VALUE
+                shiftHeld = false
+                lastShiftDownMs = Long.MIN_VALUE
+                lastShiftReleaseMs = Long.MIN_VALUE
             }
         }
+    }
+
+    /**
+     * Marks an active Shift press as a hold-chord (two-finger uppercase typing) or Shift-drag
+     * gesture. Returns `true` if [shiftState] changed (e.g. restoring uppercase from an
+     * auto-shifted start) so callers can refresh key labels before resolving the target key.
+     */
+    fun onShiftHoldActivated(): Boolean {
+        if (!shiftHeld) return false
+        shiftHoldUsed = true
+        lastShiftDownMs = Long.MIN_VALUE
+        lastShiftReleaseMs = Long.MIN_VALUE
+        if (shiftState == ShiftState.LOWER) {
+            shiftState = ShiftState.SHIFTED
+            isAutoShifted = false
+            autoCapsSuppressedForCursor = false
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Finishes an active Shift touch (`ACTION_UP`, `ACTION_POINTER_UP`, or cancellation).
+     * Returns `true` if [shiftState] changed and the keyboard layout should refresh.
+     */
+    fun onShiftReleased(cancelled: Boolean = false): Boolean {
+        val now = clockMs()
+        val wasHeld = shiftHeld
+        val wasHoldUsed = shiftHoldUsed
+        val downMs = lastShiftDownMs
+        shiftHeld = false
+        shiftHoldUsed = false
+        lastShiftDownMs = Long.MIN_VALUE
+
+        if (cancelled || wasHoldUsed) {
+            lastShiftReleaseMs = Long.MIN_VALUE
+            if (wasHoldUsed && shiftState == ShiftState.SHIFTED) {
+                shiftState = ShiftState.LOWER
+                isAutoShifted = false
+                return true
+            }
+            return false
+        }
+
+        val quickTap = wasHeld &&
+            downMs != Long.MIN_VALUE &&
+            (now - downMs) in 0L..Theme.DOUBLE_TAP_SHIFT_MAX_HOLD_MS
+        lastShiftReleaseMs = if (quickTap && (shiftState == ShiftState.SHIFTED || autoCapsSuppressedForCursor)) {
+            now
+        } else {
+            Long.MIN_VALUE
+        }
+        return false
     }
 
     fun onCharacterCommitted() {
         autoCapsSuppressedForCursor = false
         toolbarExpanded = false
-        if (shiftState == ShiftState.SHIFTED) {
+        lastShiftReleaseMs = Long.MIN_VALUE
+        if (shiftState == ShiftState.SHIFTED && !shiftHeld) {
             shiftState = ShiftState.LOWER
             isAutoShifted = false
         }
@@ -264,14 +339,17 @@ class KeyboardState(
     fun onTextModified() {
         autoCapsSuppressedForCursor = false
         toolbarExpanded = false
+        lastShiftReleaseMs = Long.MIN_VALUE
     }
 
     fun onCursorMoved() {
-        autoCapsSuppressedForCursor = false
+        if (!shiftHeld) {
+            autoCapsSuppressedForCursor = false
+        }
     }
 
     fun applyAutoCaps(shouldCapitalize: Boolean) {
-        if (shiftState == ShiftState.CAPS_LOCK) return
+        if (shiftState == ShiftState.CAPS_LOCK || shiftHeld) return
 
         if (!autoCapitalizationEnabled || page == KeyboardPage.NUMPAD) {
             if (isAutoShifted && shiftState == ShiftState.SHIFTED) {
@@ -300,7 +378,8 @@ class KeyboardState(
         language = if (language == Language.EN) Language.RU else Language.EN
         page = KeyboardPage.LETTERS
         toolbarExpanded = false
-        if (!isAutoShifted && shiftState == ShiftState.SHIFTED) {
+        lastShiftReleaseMs = Long.MIN_VALUE
+        if (!isAutoShifted && !shiftHeld && shiftState == ShiftState.SHIFTED) {
             shiftState = ShiftState.LOWER
         }
     }
@@ -308,6 +387,17 @@ class KeyboardState(
     fun onSwitchPage(target: KeyboardPage) {
         page = target
         toolbarExpanded = false
+        lastShiftReleaseMs = Long.MIN_VALUE
+        if (target != KeyboardPage.LETTERS) {
+            val wasHoldUsed = shiftHoldUsed
+            shiftHeld = false
+            shiftHoldUsed = false
+            lastShiftDownMs = Long.MIN_VALUE
+            if (wasHoldUsed && shiftState == ShiftState.SHIFTED) {
+                shiftState = ShiftState.LOWER
+                isAutoShifted = false
+            }
+        }
     }
 
     companion object {

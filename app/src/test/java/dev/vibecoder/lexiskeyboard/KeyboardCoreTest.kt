@@ -25,18 +25,25 @@ class KeyboardCoreTest {
 
         // First tap -> SHIFTED
         state.onShiftPressed()
+        now = 1_090L
+        state.onShiftReleased()
         assertEquals(ShiftState.SHIFTED, state.shiftState)
 
         // Character commit clears one-shot SHIFTED
         state.onCharacterCommitted()
         assertEquals(ShiftState.LOWER, state.shiftState)
 
-        // Double tap within 300ms -> CAPS_LOCK
+        // Casual double-tap (120ms tap hold + 250ms release-to-press gap = 370ms down-to-down) -> CAPS_LOCK
         now = 2_000L
         state.onShiftPressed()
         assertEquals(ShiftState.SHIFTED, state.shiftState)
-        now = 2_200L
+        now = 2_120L
+        state.onShiftReleased()
+        now = 2_370L
         state.onShiftPressed()
+        assertEquals(ShiftState.CAPS_LOCK, state.shiftState)
+        now = 2_450L
+        state.onShiftReleased()
         assertEquals(ShiftState.CAPS_LOCK, state.shiftState)
 
         // Character commit preserves CAPS_LOCK
@@ -44,16 +51,103 @@ class KeyboardCoreTest {
         assertEquals(ShiftState.CAPS_LOCK, state.shiftState)
 
         // Next tap clears CAPS_LOCK
-        now = 2_500L
+        now = 2_600L
         state.onShiftPressed()
         assertEquals(ShiftState.LOWER, state.shiftState)
+        now = 2_680L
+        state.onShiftReleased()
+        assertEquals(ShiftState.LOWER, state.shiftState)
 
-        // Slow second tap (>300ms) cancels SHIFTED instead of locking Caps
+        // Slow second tap (>350ms after release) cancels SHIFTED instead of locking Caps
         now = 5_000L
         state.onShiftPressed()
         assertEquals(ShiftState.SHIFTED, state.shiftState)
-        now = 5_450L
+        now = 5_100L
+        state.onShiftReleased()
+        now = 5_500L
         state.onShiftPressed()
+        assertEquals(ShiftState.LOWER, state.shiftState)
+        now = 5_580L
+        state.onShiftReleased()
+
+        // Long-held unused Shift (>400ms hold) does not arm double-tap Caps Lock
+        now = 7_000L
+        state.onShiftPressed()
+        now = 7_500L
+        state.onShiftReleased()
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+        now = 7_600L
+        state.onShiftPressed()
+        assertEquals(ShiftState.LOWER, state.shiftState)
+
+        // Typing a character between two fast Shift taps does not lock Caps Lock
+        now = 9_000L
+        state.onShiftPressed()
+        now = 9_080L
+        state.onShiftReleased()
+        state.onCharacterCommitted()
+        now = 9_200L
+        state.onShiftPressed()
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+        now = 9_260L
+        state.onShiftReleased()
+
+        // Delayed selection update callback between Shift taps must not break double-tap Caps Lock
+        state.onCursorMoved()
+        now = 9_400L
+        state.onShiftPressed()
+        assertEquals(ShiftState.CAPS_LOCK, state.shiftState)
+    }
+
+    @Test
+    fun shiftHoldChordingAndDragKeepUppercaseUntilRelease() {
+        var now = 1_000L
+        val state = KeyboardState(clockMs = { now }, autoCapitalizationEnabled = true)
+
+        // Two-finger chording from LOWER keeps SHIFTED across multiple commits and auto-caps updates
+        state.onShiftPressed()
+        assertTrue(state.isShiftHeld)
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+        assertFalse(state.onShiftHoldActivated())
+
+        state.onCharacterCommitted()
+        state.applyAutoCaps(false)
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+        state.onCharacterCommitted()
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+
+        // Releasing Shift returns to LOWER and does not arm double-tap
+        now = 1_150L
+        assertTrue(state.onShiftReleased())
+        assertFalse(state.isShiftHeld)
+        assertEquals(ShiftState.LOWER, state.shiftState)
+        now = 1_250L
+        state.onShiftPressed()
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+        state.onShiftReleased(cancelled = true)
+        state.onCharacterCommitted()
+        assertEquals(ShiftState.LOWER, state.shiftState)
+
+        // Chording / Shift-drag starting from auto-shifted restores uppercase on hold activation
+        state.applyAutoCaps(true)
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+        now = 2_000L
+        state.onShiftPressed()
+        assertEquals(ShiftState.LOWER, state.shiftState)
+        assertTrue(state.isShiftHeld)
+        assertTrue(state.onShiftHoldActivated())
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+        state.onCharacterCommitted()
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+        assertTrue(state.onShiftReleased())
+        assertEquals(ShiftState.LOWER, state.shiftState)
+
+        // Switching away from LETTERS while holding Shift clears held state safely
+        now = 3_000L
+        state.onShiftPressed()
+        state.onShiftHoldActivated()
+        state.onSwitchPage(KeyboardPage.SYMBOLS_1)
+        assertFalse(state.isShiftHeld)
         assertEquals(ShiftState.LOWER, state.shiftState)
     }
 
@@ -111,6 +205,8 @@ class KeyboardCoreTest {
         // Single tap on Shift dismisses auto-shift and keeps it suppressed at the same cursor
         now = 2_000L
         state.onShiftPressed()
+        now = 2_080L
+        state.onShiftReleased()
         assertEquals(ShiftState.LOWER, state.shiftState)
         state.applyAutoCaps(true)
         assertEquals(ShiftState.LOWER, state.shiftState)
@@ -124,9 +220,13 @@ class KeyboardCoreTest {
         now = 3_000L
         state.onShiftPressed()
         assertEquals(ShiftState.LOWER, state.shiftState)
-        now = 3_180L
+        now = 3_110L
+        state.onShiftReleased()
+        now = 3_360L
         state.onShiftPressed()
         assertEquals(ShiftState.CAPS_LOCK, state.shiftState)
+        now = 3_440L
+        state.onShiftReleased()
 
         // Auto-caps never downgrades Caps Lock
         state.applyAutoCaps(false)
@@ -135,6 +235,8 @@ class KeyboardCoreTest {
         // Turning off Caps Lock suppresses immediate re-shift at the same cursor
         now = 4_000L
         state.onShiftPressed()
+        now = 4_080L
+        state.onShiftReleased()
         assertEquals(ShiftState.LOWER, state.shiftState)
         state.applyAutoCaps(true)
         assertEquals(ShiftState.LOWER, state.shiftState)
@@ -146,6 +248,7 @@ class KeyboardCoreTest {
 
         // User manually taps Shift mid-sentence
         state.onShiftPressed()
+        state.onShiftReleased()
         assertEquals(ShiftState.SHIFTED, state.shiftState)
 
         // A delayed selection update reporting shouldCapitalize = false must not cancel manual Shift

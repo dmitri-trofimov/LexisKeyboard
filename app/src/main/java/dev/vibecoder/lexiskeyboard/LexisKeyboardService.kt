@@ -574,7 +574,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         } else {
             false
         }
-        if (oldSelStart != newSelStart || oldSelEnd != newSelEnd) {
+        if (!wasInternalEcho && (oldSelStart != newSelStart || oldSelEnd != newSelEnd)) {
             state.onCursorMoved()
         }
         if (!wasInternalEcho && !voiceInputController.hasActiveComposing && !typingController.hasActiveComposing) {
@@ -998,6 +998,20 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             KeyAction.SwitchToSymbols2 -> switchPage(KeyboardPage.SYMBOLS_2, finalizeComposing = false, syncCaps = false)
             KeyAction.SwitchToLetters -> switchPage(KeyboardPage.LETTERS, finalizeComposing = false, syncCaps = true)
             KeyAction.SwitchToNumpad -> switchPage(KeyboardPage.NUMPAD, finalizeComposing = true, syncCaps = false)
+        }
+    }
+
+    override fun onShiftHoldActivated(): Boolean {
+        val changed = state.onShiftHoldActivated()
+        if (changed) {
+            keyboardView?.refreshLayout()
+        }
+        return changed
+    }
+
+    override fun onShiftReleased(cancelled: Boolean) {
+        if (state.onShiftReleased(cancelled = cancelled)) {
+            keyboardView?.refreshLayout()
         }
     }
 

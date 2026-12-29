@@ -153,7 +153,8 @@ object Theme {
     const val TEXT_POPUP_DP: Float = 30.0f
 
     // Interaction timings
-    const val DOUBLE_TAP_SHIFT_MS: Long = 300L
+    const val DOUBLE_TAP_SHIFT_MS: Long = 350L
+    const val DOUBLE_TAP_SHIFT_MAX_HOLD_MS: Long = 400L
     const val LONG_PRESS_DELAY_MS: Long = 250L
     const val BACKSPACE_INITIAL_DELAY_MS: Long = 350L
     const val BACKSPACE_REPEAT_INTERVAL_MS: Long = 55L

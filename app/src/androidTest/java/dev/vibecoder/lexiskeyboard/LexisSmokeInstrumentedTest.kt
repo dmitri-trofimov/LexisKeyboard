@@ -473,6 +473,8 @@ class LexisSmokeInstrumentedTest {
         override fun onSpaceTrackpadStart(): InputController.TrackpadBounds = InputController.TrackpadBounds()
         override fun onSpaceTrackpadStep(direction: Int): Boolean = false
         override fun onSpaceTrackpadEnd() = Unit
+        override fun onShiftHoldActivated(): Boolean = false
+        override fun onShiftReleased(cancelled: Boolean) = Unit
         override fun onStartVoiceInput() = Unit
         override fun onVoiceMicTapped() = Unit
         override fun onVoiceCloseTapped() = Unit

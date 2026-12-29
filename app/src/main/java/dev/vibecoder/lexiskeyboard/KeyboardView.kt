@@ -66,6 +66,8 @@ class KeyboardView(
         fun onSpaceTrackpadStart(): InputController.TrackpadBounds
         fun onSpaceTrackpadStep(direction: Int): Boolean
         fun onSpaceTrackpadEnd()
+        fun onShiftHoldActivated(): Boolean
+        fun onShiftReleased(cancelled: Boolean)
         fun onStartVoiceInput()
         fun onVoiceMicTapped()
         fun onVoiceCloseTapped()
@@ -163,6 +165,10 @@ class KeyboardView(
     private var spaceDownX: Float = 0f
     private var spaceDownY: Float = 0f
     private val spaceTrackpadScroller = InputController.SpaceTrackpadScroller()
+    private var shiftPointerId: Int = MotionEvent.INVALID_POINTER_ID
+    private var inShiftDrag: Boolean = false
+    private var shiftDownX: Float = 0f
+    private var shiftDownY: Float = 0f
 
     private var inTopBarGesture: Boolean = false
     private var activeTopBarTarget: TopBarTarget? = null
@@ -470,6 +476,10 @@ class KeyboardView(
         if (!state.templatesPanelVisible) {
             templatesScrollY = 0f
         }
+        if (state.page != KeyboardPage.LETTERS && shiftPointerId != MotionEvent.INVALID_POINTER_ID) {
+            shiftPointerId = MotionEvent.INVALID_POINTER_ID
+            inShiftDrag = false
+        }
         syncToolbarExpandAnimation(animate = false)
         syncVoiceAnimator()
         syncAiAnimator()
@@ -513,6 +523,9 @@ class KeyboardView(
         popupOverlay.dismiss()
         val wasBackspaceSwipe = inBackspaceSwipe
         val wasSpaceTrackpad = inSpaceTrackpad
+        val hadHeldShift = shiftPointerId != MotionEvent.INVALID_POINTER_ID
+        shiftPointerId = MotionEvent.INVALID_POINTER_ID
+        inShiftDrag = false
         clearKeyGestureState()
         activeVoiceTarget = null
         inTopBarGesture = false
@@ -532,6 +545,9 @@ class KeyboardView(
         }
         if (wasSpaceTrackpad) {
             listener.onSpaceTrackpadEnd()
+        }
+        if (hadHeldShift) {
+            listener.onShiftReleased(cancelled = true)
         }
         syncVoiceAnimator()
         invalidate()
@@ -614,8 +630,10 @@ class KeyboardView(
         val radius = m.keyCornerRadiusDp * d
 
         val pressedId = activeKey?.id ?: -1
+        val shiftHeldVisual = shiftPointerId != MotionEvent.INVALID_POINTER_ID && !inShiftDrag
         for (key in placedKeys) {
-            val pressed = key.id == pressedId
+            val pressed = key.id == pressedId ||
+                (shiftHeldVisual && key.spec.action == KeyAction.Shift)
             keyPaint.color = resolveKeyBackground(key.spec.style, pressed)
             val contentColor = resolveKeyContentColor(key.spec.style)
             drawRectF.set(
@@ -1647,17 +1665,39 @@ class KeyboardView(
                 if (inSpaceTrackpad || inBackspaceSwipe || inLongPressPicker) {
                     return true
                 }
-                // Multi-touch fast typing: commit current held key immediately before activating new key
                 val idx = event.actionIndex
+                val newX = event.getX(idx)
                 val newY = event.getY(idx)
+                val holdingShiftForChord = shiftPointerId != MotionEvent.INVALID_POINTER_ID && !inShiftDrag
+                if (holdingShiftForChord && activePointerId == shiftPointerId) {
+                    // Keep Shift held on its pointer while another finger types uppercase letters
+                    if (newY >= topBarBottomPx &&
+                        !state.clipboardPanelVisible &&
+                        !state.templatesPanelVisible &&
+                        !state.voiceUiState.visible
+                    ) {
+                        clearKeyGestureState()
+                        listener.onShiftHoldActivated()
+                        startPointerOnKey(event.getPointerId(idx), newX, newY)
+                    }
+                    return true
+                }
+                // Multi-touch fast typing: commit current held key immediately before activating new key
+                val wasShiftDragPointer = inShiftDrag && activePointerId == shiftPointerId
                 finishActivePointer(commit = true)
+                if (wasShiftDragPointer) {
+                    releaseHeldShiftIfNeeded(cancelled = false)
+                }
                 if (newY >= topBarBottomPx &&
                     !state.clipboardPanelVisible &&
                     !state.templatesPanelVisible &&
                     !state.voiceUiState.visible
                 ) {
+                    if (holdingShiftForChord) {
+                        listener.onShiftHoldActivated()
+                    }
                     val pointerId = event.getPointerId(idx)
-                    startPointerOnKey(pointerId, event.getX(idx), newY)
+                    startPointerOnKey(pointerId, newX, newY)
                 }
                 return true
             }
@@ -1722,6 +1762,59 @@ class KeyboardView(
                             }
                         }
                     }
+                } else if (inShiftDrag) {
+                    val hovered = LayoutEngine.findKeyAt(placedKeys, x, y)
+                    when {
+                        hovered == null -> {
+                            if (activeKey != null) {
+                                cancelTimers()
+                                popupOverlay.hide()
+                                activeKey = null
+                                activeActionConsumedOnDown = true
+                                invalidate()
+                            }
+                        }
+                        hovered.spec.action is KeyAction.CommitText -> {
+                            if (hovered.id != activeKey?.id) {
+                                activeActionConsumedOnDown = false
+                                switchHoveredKey(hovered)
+                            }
+                        }
+                        hovered.spec.action == KeyAction.Shift -> {
+                            if (activeKey?.id != hovered.id) {
+                                cancelTimers()
+                                popupOverlay.hide()
+                                activeKey = hovered
+                                activeActionConsumedOnDown = true
+                                invalidate()
+                            }
+                        }
+                        else -> {
+                            if (activeKey != null) {
+                                cancelTimers()
+                                popupOverlay.hide()
+                                activeKey = null
+                                activeActionConsumedOnDown = true
+                                invalidate()
+                            }
+                        }
+                    }
+                } else if (shiftPointerId == activePointerId &&
+                    activeKey?.spec?.action == KeyAction.Shift &&
+                    hypot(x - shiftDownX, y - shiftDownY) >= touchSlopPx
+                ) {
+                    val hovered = LayoutEngine.findKeyAt(placedKeys, x, y)
+                    if (hovered != null && hovered.spec.action is KeyAction.CommitText && state.isShiftHeld) {
+                        inShiftDrag = true
+                        listener.onShiftHoldActivated()
+                        val upperHovered = LayoutEngine.findKeyAt(placedKeys, x, y)
+                        if (upperHovered != null && upperHovered.spec.action is KeyAction.CommitText) {
+                            activeActionConsumedOnDown = false
+                            switchHoveredKey(upperHovered)
+                        } else {
+                            inShiftDrag = false
+                        }
+                    }
                 } else if (!activeActionConsumedOnDown) {
                     val current = activeKey
                     val hovered = LayoutEngine.findKeyAt(placedKeys, x, y)
@@ -1734,19 +1827,25 @@ class KeyboardView(
 
             MotionEvent.ACTION_POINTER_UP -> {
                 val idx = event.actionIndex
-                if (event.getPointerId(idx) == activePointerId) {
+                val pointerId = event.getPointerId(idx)
+                if (pointerId == activePointerId) {
                     finishActivePointer(commit = true)
+                }
+                if (pointerId == shiftPointerId) {
+                    releaseHeldShiftIfNeeded(cancelled = false)
                 }
                 return true
             }
 
             MotionEvent.ACTION_UP -> {
                 finishActivePointer(commit = true)
+                releaseHeldShiftIfNeeded(cancelled = false)
                 return true
             }
 
             MotionEvent.ACTION_CANCEL -> {
                 finishActivePointer(commit = false)
+                releaseHeldShiftIfNeeded(cancelled = true)
                 return true
             }
         }
@@ -2379,9 +2478,23 @@ class KeyboardView(
             }
             KeyAction.Shift -> {
                 popupOverlay.hide()
+                if (shiftPointerId != MotionEvent.INVALID_POINTER_ID && shiftPointerId != pointerId) {
+                    activeActionConsumedOnDown = true
+                    invalidate()
+                    return
+                }
                 // Apply Shift immediately on press so rapid two-thumb Shift+letter capitalizes reliably
                 activeActionConsumedOnDown = true
                 listener.onKeyAction(KeyAction.Shift)
+                if (state.isShiftHeld) {
+                    shiftPointerId = pointerId
+                    inShiftDrag = false
+                    shiftDownX = x
+                    shiftDownY = y
+                } else {
+                    shiftPointerId = MotionEvent.INVALID_POINTER_ID
+                    inShiftDrag = false
+                }
             }
             KeyAction.Space -> {
                 popupOverlay.hide()
@@ -2445,19 +2558,35 @@ class KeyboardView(
             if (pickedText != null) {
                 listener.onCommitText(pickedText)
             } else if (key != null && !wasConsumed) {
-                val m = currentMetrics()
-                val d = density
-                listener.onKeyAction(
-                    action = key.spec.action,
-                    touchXPx = commitX,
-                    touchYPx = commitY,
-                    viewWidthPx = width.toFloat(),
-                    density = d,
-                    viewHeightPx = height.toFloat(),
-                    topBarHeightPx = m.topBarHeightDp * d,
-                )
+                if (key.spec.action == KeyAction.Shift) {
+                    // Sliding from an adjacent key onto Shift lifts immediately; release Shift so shiftHeld cannot stick
+                    if (shiftPointerId == MotionEvent.INVALID_POINTER_ID) {
+                        listener.onKeyAction(KeyAction.Shift)
+                        listener.onShiftReleased(cancelled = false)
+                    }
+                } else {
+                    val m = currentMetrics()
+                    val d = density
+                    listener.onKeyAction(
+                        action = key.spec.action,
+                        touchXPx = commitX,
+                        touchYPx = commitY,
+                        viewWidthPx = width.toFloat(),
+                        density = d,
+                        viewHeightPx = height.toFloat(),
+                        topBarHeightPx = m.topBarHeightDp * d,
+                    )
+                }
             }
         }
+        invalidate()
+    }
+
+    private fun releaseHeldShiftIfNeeded(cancelled: Boolean) {
+        if (shiftPointerId == MotionEvent.INVALID_POINTER_ID) return
+        shiftPointerId = MotionEvent.INVALID_POINTER_ID
+        inShiftDrag = false
+        listener.onShiftReleased(cancelled = cancelled)
         invalidate()
     }
 
