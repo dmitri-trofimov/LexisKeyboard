@@ -5,7 +5,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.PowerManager
+import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -450,6 +452,560 @@ class LexisSmokeInstrumentedTest {
         }
     }
 
+    @Test
+    fun symbolsKeyDragAndTwoHandChordingOnRealKeyboardView() {
+        val dm = appContext.resources.displayMetrics
+        val displayWidthPx = dm.widthPixels
+        val displayHeightPx = dm.heightPixels
+        assertTrue(displayWidthPx > 0 && displayHeightPx > 0)
+
+        instrumentation.runOnMainSync {
+            val state = KeyboardState()
+            val clipboard = ClipboardController()
+            val autofill = InlineAutofillController()
+            val committed = mutableListOf<String>()
+            var spaceCount = 0
+            var backspaceCount = 0
+            var enterCount = 0
+            var trackpadActive = false
+            var trackpadSteps = 0
+            lateinit var keyboardView: KeyboardView
+
+            val listener = object : KeyboardView.Listener {
+                override fun onKeyAction(
+                    action: KeyAction,
+                    touchXPx: Float,
+                    touchYPx: Float,
+                    viewWidthPx: Float,
+                    density: Float,
+                    viewHeightPx: Float,
+                    topBarHeightPx: Float,
+                ) {
+                    when (action) {
+                        is KeyAction.CommitText -> {
+                            committed += action.text
+                            state.onCharacterCommitted()
+                        }
+                        KeyAction.Space -> {
+                            spaceCount++
+                            state.onCharacterCommitted()
+                        }
+                        KeyAction.Backspace -> {
+                            backspaceCount++
+                            state.onTextModified()
+                        }
+                        KeyAction.Enter -> {
+                            enterCount++
+                            state.onTextModified()
+                        }
+                        KeyAction.Shift -> {
+                            state.onShiftPressed()
+                            keyboardView.refreshLayout()
+                        }
+                        KeyAction.ToggleLanguage -> {
+                            state.onToggleLanguage()
+                            keyboardView.refreshLayout()
+                        }
+                        KeyAction.SwitchToSymbols1 -> {
+                            state.onSwitchPage(KeyboardPage.SYMBOLS_1)
+                            keyboardView.refreshLayout()
+                        }
+                        KeyAction.SwitchToSymbols2 -> {
+                            state.onSwitchPage(KeyboardPage.SYMBOLS_2)
+                            keyboardView.refreshLayout()
+                        }
+                        KeyAction.SwitchToLetters -> {
+                            state.onSwitchPage(KeyboardPage.LETTERS)
+                            keyboardView.refreshLayout()
+                        }
+                        KeyAction.SwitchToNumpad -> {
+                            state.onSwitchPage(KeyboardPage.NUMPAD)
+                            keyboardView.refreshLayout()
+                        }
+                    }
+                }
+
+                override fun onCommitText(text: String) {
+                    committed += text
+                    state.onCharacterCommitted()
+                }
+
+                override fun onSuggestionTapped(index: Int) = Unit
+                override fun onToggleToolbarExpanded() = Unit
+                override fun onCollapseToolbar() = Unit
+                override fun onTopBarLeftActionTapped() = Unit
+                override fun onBackspace(graphemeCount: Int, isRepeat: Boolean) {
+                    backspaceCount += graphemeCount
+                    state.onTextModified()
+                }
+
+                override fun onBackspaceSwipeStart(): Int = 3
+                override fun onBackspaceSwipeUpdate(step: Int): Boolean = true
+                override fun onBackspaceSwipeEnd(commit: Boolean) = Unit
+                override fun onSpaceTrackpadStart(): InputController.TrackpadBounds {
+                    trackpadActive = true
+                    return InputController.TrackpadBounds()
+                }
+
+                override fun onSpaceTrackpadStep(direction: Int): Boolean {
+                    trackpadSteps += direction
+                    return true
+                }
+
+                override fun onSpaceTrackpadEnd() {
+                    trackpadActive = false
+                }
+
+                override fun onShiftHoldActivated(): Boolean {
+                    val changed = state.onShiftHoldActivated()
+                    if (changed) keyboardView.refreshLayout()
+                    return changed
+                }
+
+                override fun onShiftReleased(cancelled: Boolean) {
+                    if (state.onShiftReleased(cancelled = cancelled)) {
+                        keyboardView.refreshLayout()
+                    }
+                }
+
+                override fun onSymbolsHoldStarted(): Boolean {
+                    val started = state.onSymbolsHoldStarted()
+                    keyboardView.refreshLayout()
+                    return started
+                }
+
+                override fun onSymbolsHoldActivated() {
+                    state.onSymbolsHoldActivated()
+                }
+
+                override fun onSymbolsReleased(cancelled: Boolean) {
+                    if (state.onSymbolsReleased(cancelled = cancelled)) {
+                        keyboardView.refreshLayout()
+                    }
+                }
+
+                override fun onStartVoiceInput() = Unit
+                override fun onVoiceMicTapped() = Unit
+                override fun onVoiceCloseTapped() = Unit
+                override fun onVoiceEnterTapped() = Unit
+                override fun onOpenSettings() = Unit
+                override fun onQuickPasteTapped() = Unit
+                override fun onToggleClipboardPanel() = Unit
+                override fun onClipboardEntryTapped(entry: ClipboardEntry) = Unit
+                override fun onClipboardEntryDeleted(entryId: Long) = Unit
+                override fun onClipboardClearAll() = Unit
+                override fun onToggleTemplatesPanel() = Unit
+                override fun onTemplateEntryTapped(entry: TemplateEntry) = Unit
+                override fun onOpenTemplatesManager() = Unit
+            }
+
+            keyboardView = KeyboardView(
+                context = appContext,
+                state = state,
+                clipboardController = clipboard,
+                inlineAutofillController = autofill,
+                listener = listener,
+            )
+            keyboardView.measure(
+                View.MeasureSpec.makeMeasureSpec(displayWidthPx, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(displayHeightPx, View.MeasureSpec.AT_MOST),
+            )
+            val measuredHeight = keyboardView.measuredHeight
+            keyboardView.layout(0, 0, displayWidthPx, measuredHeight)
+            val drawBitmap = createBitmap(displayWidthPx, measuredHeight)
+            val canvas = Canvas(drawBitmap)
+
+            fun keyCenter(
+                page: KeyboardPage,
+                predicate: (KeySpec) -> Boolean,
+            ): Pair<Float, Float> {
+                val m = Theme.resolveMetrics(appContext, state.heightPreset)
+                val keys = LayoutEngine.computeKeys(
+                    rows = Layouts.buildRows(state.language, page, state.shiftState, m, displayWidthPx / dm.density),
+                    totalWidthPx = displayWidthPx.toFloat(),
+                    density = dm.density,
+                    metrics = m,
+                )
+                val found = requireNotNull(keys.firstOrNull { predicate(it.spec) }) {
+                    "Key not found on $page"
+                }
+                return found.drawRect.centerX to found.drawRect.centerY
+            }
+
+            fun dispatchMulti(
+                downTime: Long,
+                eventTime: Long,
+                action: Int,
+                pointers: List<Triple<Int, Float, Float>>,
+            ) {
+                val props = Array(pointers.size) { i ->
+                    MotionEvent.PointerProperties().apply {
+                        id = pointers[i].first
+                        toolType = MotionEvent.TOOL_TYPE_FINGER
+                    }
+                }
+                val coords = Array(pointers.size) { i ->
+                    MotionEvent.PointerCoords().apply {
+                        x = pointers[i].second
+                        y = pointers[i].third
+                        pressure = 1f
+                        size = 1f
+                    }
+                }
+                val ev = MotionEvent.obtain(
+                    downTime,
+                    eventTime,
+                    action,
+                    pointers.size,
+                    props,
+                    coords,
+                    0,
+                    0,
+                    1f,
+                    1f,
+                    0,
+                    0,
+                    0,
+                    0,
+                )
+                try {
+                    keyboardView.onTouchEvent(ev)
+                    keyboardView.draw(canvas)
+                } finally {
+                    ev.recycle()
+                }
+            }
+
+            try {
+                val (symKeyX, symKeyY) = keyCenter(KeyboardPage.LETTERS) { it.action == KeyAction.SwitchToSymbols1 }
+                val (sym2SwitchX, sym2SwitchY) = keyCenter(KeyboardPage.SYMBOLS_1) { it.action == KeyAction.SwitchToSymbols2 }
+                val (numpadKeyX, numpadKeyY) = keyCenter(KeyboardPage.SYMBOLS_1) { it.action == KeyAction.SwitchToNumpad }
+                val (ampX, ampY) = keyCenter(KeyboardPage.SYMBOLS_1) { it.label == "&" }
+                val (atX, atY) = keyCenter(KeyboardPage.SYMBOLS_1) { it.label == "@" }
+                val (lparenX, lparenY) = keyCenter(KeyboardPage.SYMBOLS_1) { it.label == "(" }
+                val (rparenX, rparenY) = keyCenter(KeyboardPage.SYMBOLS_1) { it.label == ")" }
+                val (symSpaceX, symSpaceY) = keyCenter(KeyboardPage.SYMBOLS_1) { it.action == KeyAction.Space }
+                val (symBsX, symBsY) = keyCenter(KeyboardPage.SYMBOLS_1) { it.action == KeyAction.Backspace }
+                val (symEnterX, symEnterY) = keyCenter(KeyboardPage.SYMBOLS_1) { it.action == KeyAction.Enter }
+                val (degX, degY) = keyCenter(KeyboardPage.SYMBOLS_2) { it.label == "°" }
+                val (sym2Back1X, sym2Back1Y) = keyCenter(KeyboardPage.SYMBOLS_2) { it.action == KeyAction.SwitchToSymbols1 }
+                val (letterAX, letterAY) = keyCenter(KeyboardPage.LETTERS) { it.label == "a" }
+
+                var t = SystemClock.uptimeMillis()
+
+                // 1. Normal quick tap on #1?: switches on DOWN and stays on SYMBOLS_1 on UP
+                dispatchMulti(t, t, MotionEvent.ACTION_DOWN, listOf(Triple(0, symKeyX, symKeyY)))
+                assertEquals(KeyboardPage.SYMBOLS_1, state.page)
+                dispatchMulti(t, t + 40, MotionEvent.ACTION_UP, listOf(Triple(0, symKeyX, symKeyY)))
+                assertEquals(KeyboardPage.SYMBOLS_1, state.page)
+                assertTrue(committed.isEmpty())
+
+                // Return to LETTERS for gesture tests
+                state.onSwitchPage(KeyboardPage.LETTERS)
+                keyboardView.refreshLayout()
+
+                // 2. 1-finger drag across =\< onto & then @ commits @ and returns to LETTERS
+                t += 200
+                dispatchMulti(t, t, MotionEvent.ACTION_DOWN, listOf(Triple(0, symKeyX, symKeyY)))
+                assertEquals(KeyboardPage.SYMBOLS_1, state.page)
+                dispatchMulti(t, t + 20, MotionEvent.ACTION_MOVE, listOf(Triple(0, sym2SwitchX, sym2SwitchY)))
+                assertEquals("Crossing =\\< during drag must not switch page", KeyboardPage.SYMBOLS_1, state.page)
+                dispatchMulti(t, t + 40, MotionEvent.ACTION_MOVE, listOf(Triple(0, ampX, ampY)))
+                dispatchMulti(t, t + 60, MotionEvent.ACTION_MOVE, listOf(Triple(0, atX, atY)))
+                dispatchMulti(t, t + 80, MotionEvent.ACTION_UP, listOf(Triple(0, atX, atY)))
+                assertEquals(listOf("@"), committed)
+                assertEquals(KeyboardPage.LETTERS, state.page)
+
+                // 3. 1-finger drag cancel: drag onto @, then back to ABC corner -> commits nothing, returns to LETTERS
+                committed.clear()
+                t += 200
+                dispatchMulti(t, t, MotionEvent.ACTION_DOWN, listOf(Triple(0, symKeyX, symKeyY)))
+                dispatchMulti(t, t + 30, MotionEvent.ACTION_MOVE, listOf(Triple(0, atX, atY)))
+                dispatchMulti(t, t + 60, MotionEvent.ACTION_MOVE, listOf(Triple(0, symKeyX, symKeyY)))
+                dispatchMulti(t, t + 90, MotionEvent.ACTION_UP, listOf(Triple(0, symKeyX, symKeyY)))
+                assertTrue("Dragging back to #1?/ABC must cancel commit", committed.isEmpty())
+                assertEquals(KeyboardPage.LETTERS, state.page)
+
+                // 4. 1-finger drag cancel onto Space -> commits nothing, no space, returns to LETTERS
+                t += 200
+                dispatchMulti(t, t, MotionEvent.ACTION_DOWN, listOf(Triple(0, symKeyX, symKeyY)))
+                dispatchMulti(t, t + 30, MotionEvent.ACTION_MOVE, listOf(Triple(0, atX, atY)))
+                dispatchMulti(t, t + 60, MotionEvent.ACTION_MOVE, listOf(Triple(0, symSpaceX, symSpaceY)))
+                dispatchMulti(t, t + 90, MotionEvent.ACTION_UP, listOf(Triple(0, symSpaceX, symSpaceY)))
+                assertTrue(committed.isEmpty())
+                assertEquals(0, spaceCount)
+                assertEquals(KeyboardPage.LETTERS, state.page)
+
+                // 5. Left-edge ACTION_CANCEL immediately after DOWN rolls back to LETTERS
+                t += 200
+                dispatchMulti(t, t, MotionEvent.ACTION_DOWN, listOf(Triple(0, symKeyX, symKeyY)))
+                assertEquals(KeyboardPage.SYMBOLS_1, state.page)
+                dispatchMulti(t, t + 15, MotionEvent.ACTION_CANCEL, listOf(Triple(0, symKeyX, symKeyY)))
+                assertEquals(KeyboardPage.LETTERS, state.page)
+                assertFalse(state.isSymbolsHeld)
+
+                // 6. Two-hand chording: hold #1? (ptr 0), type ( + ) + Space + Backspace + Enter + =\< + ° + #1? + &
+                t += 200
+                dispatchMulti(t, t, MotionEvent.ACTION_DOWN, listOf(Triple(0, symKeyX, symKeyY)))
+                assertEquals(KeyboardPage.SYMBOLS_1, state.page)
+
+                fun chordTap(x: Float, y: Float) {
+                    t += 30
+                    dispatchMulti(
+                        t,
+                        t,
+                        MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                        listOf(Triple(0, symKeyX, symKeyY), Triple(1, x, y)),
+                    )
+                    t += 25
+                    dispatchMulti(
+                        t,
+                        t,
+                        MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                        listOf(Triple(0, symKeyX, symKeyY), Triple(1, x, y)),
+                    )
+                }
+
+                chordTap(lparenX, lparenY)
+                chordTap(rparenX, rparenY)
+                chordTap(symSpaceX, symSpaceY)
+                chordTap(symBsX, symBsY)
+                chordTap(symEnterX, symEnterY)
+                chordTap(sym2SwitchX, sym2SwitchY)
+                assertEquals(KeyboardPage.SYMBOLS_2, state.page)
+                chordTap(degX, degY)
+                chordTap(sym2Back1X, sym2Back1Y)
+                assertEquals(KeyboardPage.SYMBOLS_1, state.page)
+                chordTap(ampX, ampY)
+
+                // Release ptr 0 -> returns cleanly to LETTERS
+                t += 30
+                dispatchMulti(t, t, MotionEvent.ACTION_UP, listOf(Triple(0, symKeyX, symKeyY)))
+                assertEquals(listOf("(", ")", "°", "&"), committed)
+                assertEquals(1, spaceCount)
+                assertEquals(1, backspaceCount)
+                assertEquals(1, enterCount)
+                assertEquals(KeyboardPage.LETTERS, state.page)
+
+                // 7. Overlapping lift during two-hand chording: ptr 0 releases #1? BEFORE ptr 1 releases @
+                committed.clear()
+                t += 200
+                dispatchMulti(t, t, MotionEvent.ACTION_DOWN, listOf(Triple(0, symKeyX, symKeyY)))
+                dispatchMulti(
+                    t,
+                    t + 25,
+                    MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, symKeyX, symKeyY), Triple(1, atX, atY)),
+                )
+                // Lift ptr 0 (index 0) first -> commits @ immediately and switches back to LETTERS
+                dispatchMulti(
+                    t,
+                    t + 50,
+                    MotionEvent.ACTION_POINTER_UP or (0 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, symKeyX, symKeyY), Triple(1, atX, atY)),
+                )
+                assertEquals(listOf("@"), committed)
+                assertEquals(KeyboardPage.LETTERS, state.page)
+                // Slight jiggle & lift of ptr 1 must NOT commit a stray letter
+                dispatchMulti(t, t + 65, MotionEvent.ACTION_MOVE, listOf(Triple(1, atX + 20f, atY)))
+                dispatchMulti(t, t + 80, MotionEvent.ACTION_UP, listOf(Triple(1, atX + 20f, atY)))
+                assertEquals(listOf("@"), committed)
+
+                // 8. Overlapping lift during Space trackpad: releasing #1? mid-scrub keeps trackpad alive & drawn
+                trackpadSteps = 0
+                t += 200
+                dispatchMulti(t, t, MotionEvent.ACTION_DOWN, listOf(Triple(0, symKeyX, symKeyY)))
+                dispatchMulti(
+                    t,
+                    t + 25,
+                    MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, symKeyX, symKeyY), Triple(1, symSpaceX, symSpaceY)),
+                )
+                val scrubX1 = symSpaceX + 40f * dm.density
+                dispatchMulti(
+                    t,
+                    t + 50,
+                    MotionEvent.ACTION_MOVE,
+                    listOf(Triple(0, symKeyX, symKeyY), Triple(1, scrubX1, symSpaceY)),
+                )
+                assertTrue("Space trackpad must activate during chording", trackpadActive)
+                // Lift ptr 0 mid-scrub -> returns to LETTERS while trackpad continues smoothly
+                dispatchMulti(
+                    t,
+                    t + 75,
+                    MotionEvent.ACTION_POINTER_UP or (0 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, symKeyX, symKeyY), Triple(1, scrubX1, symSpaceY)),
+                )
+                assertEquals(KeyboardPage.LETTERS, state.page)
+                assertTrue("Trackpad must survive #1? release mid-scrub", trackpadActive)
+                val scrubX2 = scrubX1 + 25f * dm.density
+                dispatchMulti(t, t + 95, MotionEvent.ACTION_MOVE, listOf(Triple(1, scrubX2, symSpaceY)))
+                dispatchMulti(t, t + 115, MotionEvent.ACTION_UP, listOf(Triple(1, scrubX2, symSpaceY)))
+                assertFalse(trackpadActive)
+                assertTrue("Expected positive trackpad steps, got $trackpadSteps", trackpadSteps > 0)
+
+                // 9. Fast roll: ptr 0 on letter 'a', ptr 1 down on #1? -> commits 'a', arms #1?, drag to '&'
+                committed.clear()
+                t += 200
+                dispatchMulti(t, t, MotionEvent.ACTION_DOWN, listOf(Triple(0, letterAX, letterAY)))
+                dispatchMulti(
+                    t,
+                    t + 20,
+                    MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, letterAX, letterAY), Triple(1, symKeyX, symKeyY)),
+                )
+                assertEquals(listOf("a"), committed)
+                assertEquals(KeyboardPage.SYMBOLS_1, state.page)
+                // Ptr 0 lifts off 'a'; ptr 1 drags onto '&' and releases
+                dispatchMulti(
+                    t,
+                    t + 40,
+                    MotionEvent.ACTION_POINTER_UP or (0 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, letterAX, letterAY), Triple(1, symKeyX, symKeyY)),
+                )
+                dispatchMulti(t, t + 65, MotionEvent.ACTION_MOVE, listOf(Triple(1, ampX, ampY)))
+                dispatchMulti(t, t + 90, MotionEvent.ACTION_UP, listOf(Triple(1, ampX, ampY)))
+                assertEquals(listOf("a", "&"), committed)
+                assertEquals(KeyboardPage.LETTERS, state.page)
+
+                // 10. Chording + tapping 12/34 (Numpad) lands cleanly on NUMPAD even with overlapping release
+                t += 200
+                dispatchMulti(t, t, MotionEvent.ACTION_DOWN, listOf(Triple(0, symKeyX, symKeyY)))
+                dispatchMulti(
+                    t,
+                    t + 25,
+                    MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, symKeyX, symKeyY), Triple(1, numpadKeyX, numpadKeyY)),
+                )
+                dispatchMulti(
+                    t,
+                    t + 45,
+                    MotionEvent.ACTION_POINTER_UP or (0 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, symKeyX, symKeyY), Triple(1, numpadKeyX, numpadKeyY)),
+                )
+                dispatchMulti(t, t + 65, MotionEvent.ACTION_UP, listOf(Triple(1, numpadKeyX, numpadKeyY)))
+                assertEquals(KeyboardPage.NUMPAD, state.page)
+                assertFalse(state.isSymbolsHeld)
+
+                // 11. 1-finger drag + fast 2nd-finger roll onto a letter: commits @, switches to LETTERS, starts 'a'
+                state.onSwitchPage(KeyboardPage.LETTERS)
+                keyboardView.refreshLayout()
+                committed.clear()
+                t += 200
+                dispatchMulti(t, t, MotionEvent.ACTION_DOWN, listOf(Triple(0, symKeyX, symKeyY)))
+                dispatchMulti(t, t + 25, MotionEvent.ACTION_MOVE, listOf(Triple(0, atX, atY)))
+                dispatchMulti(
+                    t,
+                    t + 45,
+                    MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, atX, atY), Triple(1, letterAX, letterAY)),
+                )
+                assertEquals(listOf("@"), committed)
+                assertEquals(KeyboardPage.LETTERS, state.page)
+                dispatchMulti(
+                    t,
+                    t + 65,
+                    MotionEvent.ACTION_POINTER_UP or (0 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, atX, atY), Triple(1, letterAX, letterAY)),
+                )
+                dispatchMulti(t, t + 85, MotionEvent.ACTION_UP, listOf(Triple(1, letterAX, letterAY)))
+                assertEquals(listOf("@", "a"), committed)
+                assertEquals(KeyboardPage.LETTERS, state.page)
+
+                // 12. 3-finger fast roll during chording: ptr 0 holds #1?, ptr 1 down '(', ptr 2 down ')' before ptr 1 lifts
+                committed.clear()
+                t += 200
+                dispatchMulti(t, t, MotionEvent.ACTION_DOWN, listOf(Triple(0, symKeyX, symKeyY)))
+                dispatchMulti(
+                    t,
+                    t + 20,
+                    MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, symKeyX, symKeyY), Triple(1, lparenX, lparenY)),
+                )
+                dispatchMulti(
+                    t,
+                    t + 35,
+                    MotionEvent.ACTION_POINTER_DOWN or (2 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, symKeyX, symKeyY), Triple(1, lparenX, lparenY), Triple(2, rparenX, rparenY)),
+                )
+                assertEquals(listOf("("), committed)
+                dispatchMulti(
+                    t,
+                    t + 55,
+                    MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, symKeyX, symKeyY), Triple(1, lparenX, lparenY), Triple(2, rparenX, rparenY)),
+                )
+                dispatchMulti(
+                    t,
+                    t + 70,
+                    MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, symKeyX, symKeyY), Triple(2, rparenX, rparenY)),
+                )
+                assertEquals(listOf("(", ")"), committed)
+                assertEquals(KeyboardPage.SYMBOLS_1, state.page)
+                dispatchMulti(t, t + 90, MotionEvent.ACTION_UP, listOf(Triple(0, symKeyX, symKeyY)))
+                assertEquals(KeyboardPage.LETTERS, state.page)
+
+                // 13. Sliding from adjacent Globe onto #1? switches to SYMBOLS_1 without sticking isSymbolsHeld
+                val (globeX, globeY) = keyCenter(KeyboardPage.LETTERS) { it.action == KeyAction.ToggleLanguage }
+                t += 200
+                dispatchMulti(t, t, MotionEvent.ACTION_DOWN, listOf(Triple(0, globeX, globeY)))
+                dispatchMulti(t, t + 25, MotionEvent.ACTION_MOVE, listOf(Triple(0, symKeyX, symKeyY)))
+                dispatchMulti(t, t + 50, MotionEvent.ACTION_UP, listOf(Triple(0, symKeyX, symKeyY)))
+                assertEquals(KeyboardPage.SYMBOLS_1, state.page)
+                assertFalse("Sliding onto #1? must not leave isSymbolsHeld stuck", state.isSymbolsHeld)
+
+                // 14. Russian layout (11-column rows) #1? drag onto ₽ + chording
+                state.onSwitchPage(KeyboardPage.LETTERS)
+                state.onToggleLanguage()
+                keyboardView.refreshLayout()
+                assertEquals(Language.RU, state.language)
+                val (ruSymX, ruSymY) = keyCenter(KeyboardPage.LETTERS) { it.action == KeyAction.SwitchToSymbols1 }
+                val (rubleX, rubleY) = keyCenter(KeyboardPage.SYMBOLS_1) { it.label == "₽" }
+                committed.clear()
+                t += 200
+                dispatchMulti(t, t, MotionEvent.ACTION_DOWN, listOf(Triple(0, ruSymX, ruSymY)))
+                assertEquals(KeyboardPage.SYMBOLS_1, state.page)
+                dispatchMulti(t, t + 30, MotionEvent.ACTION_MOVE, listOf(Triple(0, rubleX, rubleY)))
+                dispatchMulti(t, t + 60, MotionEvent.ACTION_UP, listOf(Triple(0, rubleX, rubleY)))
+                assertEquals(listOf("₽"), committed)
+                assertEquals(KeyboardPage.LETTERS, state.page)
+                assertEquals(Language.RU, state.language)
+
+                // 15. Holding Shift (ptr 0) then tapping #1? (ptr 1) drops Shift hold cleanly and arms #1?
+                val (ruShiftX, ruShiftY) = keyCenter(KeyboardPage.LETTERS) { it.action == KeyAction.Shift }
+                t += 200
+                dispatchMulti(t, t, MotionEvent.ACTION_DOWN, listOf(Triple(0, ruShiftX, ruShiftY)))
+                assertTrue(state.isShiftHeld)
+                dispatchMulti(
+                    t,
+                    t + 25,
+                    MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, ruShiftX, ruShiftY), Triple(1, ruSymX, ruSymY)),
+                )
+                assertFalse(state.isShiftHeld)
+                assertTrue(state.isSymbolsHeld)
+                assertEquals(KeyboardPage.SYMBOLS_1, state.page)
+                // Lift Shift (ptr 0) first, then drag #1? (ptr 1) onto ₽
+                committed.clear()
+                dispatchMulti(
+                    t,
+                    t + 45,
+                    MotionEvent.ACTION_POINTER_UP or (0 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, ruShiftX, ruShiftY), Triple(1, ruSymX, ruSymY)),
+                )
+                dispatchMulti(t, t + 70, MotionEvent.ACTION_MOVE, listOf(Triple(1, rubleX, rubleY)))
+                dispatchMulti(t, t + 95, MotionEvent.ACTION_UP, listOf(Triple(1, rubleX, rubleY)))
+                assertEquals(listOf("₽"), committed)
+                assertEquals(KeyboardPage.LETTERS, state.page)
+                assertEquals(ShiftState.LOWER, state.shiftState)
+            } finally {
+                keyboardView.resetTouchState()
+                drawBitmap.recycle()
+            }
+        }
+    }
+
     private object NoOpKeyboardListener : KeyboardView.Listener {
         override fun onKeyAction(
             action: KeyAction,
@@ -475,6 +1031,9 @@ class LexisSmokeInstrumentedTest {
         override fun onSpaceTrackpadEnd() = Unit
         override fun onShiftHoldActivated(): Boolean = false
         override fun onShiftReleased(cancelled: Boolean) = Unit
+        override fun onSymbolsHoldStarted(): Boolean = false
+        override fun onSymbolsHoldActivated() = Unit
+        override fun onSymbolsReleased(cancelled: Boolean) = Unit
         override fun onStartVoiceInput() = Unit
         override fun onVoiceMicTapped() = Unit
         override fun onVoiceCloseTapped() = Unit

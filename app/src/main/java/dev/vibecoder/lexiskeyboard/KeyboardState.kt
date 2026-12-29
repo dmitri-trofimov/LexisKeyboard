@@ -100,11 +100,16 @@ class KeyboardState(
     private var autoCapsSuppressedForCursor: Boolean = false
     private var shiftHeld: Boolean = false
     private var shiftHoldUsed: Boolean = false
+    private var symbolsHeld: Boolean = false
+    private var symbolsHoldUsed: Boolean = false
     private var lastShiftDownMs: Long = Long.MIN_VALUE
     private var lastShiftReleaseMs: Long = Long.MIN_VALUE
 
     val isShiftHeld: Boolean
         get() = shiftHeld
+
+    val isSymbolsHeld: Boolean
+        get() = symbolsHeld
 
     fun currentRows(
         metrics: KeyboardMetrics = Theme.PHONE_NORMAL_METRICS,
@@ -206,6 +211,8 @@ class KeyboardState(
         autoCapsSuppressedForCursor = false
         shiftHeld = false
         shiftHoldUsed = false
+        symbolsHeld = false
+        symbolsHoldUsed = false
         lastShiftDownMs = Long.MIN_VALUE
         lastShiftReleaseMs = Long.MIN_VALUE
         if (shiftState == ShiftState.SHIFTED || page == KeyboardPage.NUMPAD) {
@@ -377,11 +384,50 @@ class KeyboardState(
     fun onToggleLanguage() {
         language = if (language == Language.EN) Language.RU else Language.EN
         page = KeyboardPage.LETTERS
+        symbolsHeld = false
+        symbolsHoldUsed = false
         toolbarExpanded = false
         lastShiftReleaseMs = Long.MIN_VALUE
         if (!isAutoShifted && !shiftHeld && shiftState == ShiftState.SHIFTED) {
             shiftState = ShiftState.LOWER
         }
+    }
+
+    /**
+     * Switches from [KeyboardPage.LETTERS] to [KeyboardPage.SYMBOLS_1] while arming a temporary
+     * hold session for 1-finger `#1?`-drag or two-hand chording.
+     */
+    fun onSymbolsHoldStarted(): Boolean {
+        val fromLetters = page == KeyboardPage.LETTERS
+        onSwitchPage(KeyboardPage.SYMBOLS_1)
+        if (fromLetters) {
+            symbolsHeld = true
+            symbolsHoldUsed = false
+        }
+        return fromLetters
+    }
+
+    fun onSymbolsHoldActivated() {
+        if (symbolsHeld) {
+            symbolsHoldUsed = true
+        }
+    }
+
+    /**
+     * Finishes an active `#1?` touch (`ACTION_UP`, `ACTION_POINTER_UP`, or cancellation).
+     * Returns `true` if [page] returned to [KeyboardPage.LETTERS] and the keyboard layout should refresh.
+     */
+    fun onSymbolsReleased(cancelled: Boolean = false): Boolean {
+        val wasHeld = symbolsHeld
+        val wasHoldUsed = symbolsHoldUsed
+        symbolsHeld = false
+        symbolsHoldUsed = false
+        if (!wasHeld) return false
+        if ((cancelled || wasHoldUsed) && (page == KeyboardPage.SYMBOLS_1 || page == KeyboardPage.SYMBOLS_2)) {
+            onSwitchPage(KeyboardPage.LETTERS)
+            return true
+        }
+        return false
     }
 
     fun onSwitchPage(target: KeyboardPage) {
@@ -397,6 +443,10 @@ class KeyboardState(
                 shiftState = ShiftState.LOWER
                 isAutoShifted = false
             }
+        }
+        if (target != KeyboardPage.SYMBOLS_1 && target != KeyboardPage.SYMBOLS_2) {
+            symbolsHeld = false
+            symbolsHoldUsed = false
         }
     }
 

@@ -68,6 +68,9 @@ class KeyboardView(
         fun onSpaceTrackpadEnd()
         fun onShiftHoldActivated(): Boolean
         fun onShiftReleased(cancelled: Boolean)
+        fun onSymbolsHoldStarted(): Boolean
+        fun onSymbolsHoldActivated()
+        fun onSymbolsReleased(cancelled: Boolean)
         fun onStartVoiceInput()
         fun onVoiceMicTapped()
         fun onVoiceCloseTapped()
@@ -169,6 +172,10 @@ class KeyboardView(
     private var inShiftDrag: Boolean = false
     private var shiftDownX: Float = 0f
     private var shiftDownY: Float = 0f
+    private var symbolsPointerId: Int = MotionEvent.INVALID_POINTER_ID
+    private var inSymbolsDrag: Boolean = false
+    private var symbolsDownX: Float = 0f
+    private var symbolsDownY: Float = 0f
 
     private var inTopBarGesture: Boolean = false
     private var activeTopBarTarget: TopBarTarget? = null
@@ -480,6 +487,13 @@ class KeyboardView(
             shiftPointerId = MotionEvent.INVALID_POINTER_ID
             inShiftDrag = false
         }
+        if (state.page != KeyboardPage.SYMBOLS_1 &&
+            state.page != KeyboardPage.SYMBOLS_2 &&
+            symbolsPointerId != MotionEvent.INVALID_POINTER_ID
+        ) {
+            symbolsPointerId = MotionEvent.INVALID_POINTER_ID
+            inSymbolsDrag = false
+        }
         syncToolbarExpandAnimation(animate = false)
         syncVoiceAnimator()
         syncAiAnimator()
@@ -526,6 +540,9 @@ class KeyboardView(
         val hadHeldShift = shiftPointerId != MotionEvent.INVALID_POINTER_ID
         shiftPointerId = MotionEvent.INVALID_POINTER_ID
         inShiftDrag = false
+        val hadHeldSymbols = symbolsPointerId != MotionEvent.INVALID_POINTER_ID
+        symbolsPointerId = MotionEvent.INVALID_POINTER_ID
+        inSymbolsDrag = false
         clearKeyGestureState()
         activeVoiceTarget = null
         inTopBarGesture = false
@@ -548,6 +565,9 @@ class KeyboardView(
         }
         if (hadHeldShift) {
             listener.onShiftReleased(cancelled = true)
+        }
+        if (hadHeldSymbols) {
+            listener.onSymbolsReleased(cancelled = true)
         }
         syncVoiceAnimator()
         invalidate()
@@ -630,10 +650,15 @@ class KeyboardView(
         val radius = m.keyCornerRadiusDp * d
 
         val pressedId = activeKey?.id ?: -1
+        val pressedAction = activeKey?.spec?.action
         val shiftHeldVisual = shiftPointerId != MotionEvent.INVALID_POINTER_ID && !inShiftDrag
+        val symbolsHeldVisual = symbolsPointerId != MotionEvent.INVALID_POINTER_ID && !inSymbolsDrag
         for (key in placedKeys) {
-            val pressed = key.id == pressedId ||
-                (shiftHeldVisual && key.spec.action == KeyAction.Shift)
+            val pressed = (key.id == pressedId && key.spec.action == pressedAction) ||
+                (shiftHeldVisual && key.spec.action == KeyAction.Shift) ||
+                (symbolsHeldVisual && key.spec.action == KeyAction.SwitchToLetters) ||
+                (inSpaceTrackpad && key.spec.style == KeyStyle.SPACE) ||
+                (inBackspaceSwipe && key.spec.action == KeyAction.Backspace)
             keyPaint.color = resolveKeyBackground(key.spec.style, pressed)
             val contentColor = resolveKeyContentColor(key.spec.style)
             drawRectF.set(
@@ -1682,11 +1707,29 @@ class KeyboardView(
                     }
                     return true
                 }
+                val holdingSymbolsForChord = symbolsPointerId != MotionEvent.INVALID_POINTER_ID && !inSymbolsDrag
+                if (holdingSymbolsForChord && activePointerId == symbolsPointerId) {
+                    // Keep #1? held on its pointer while another finger types symbols
+                    if (newY >= topBarBottomPx &&
+                        !state.clipboardPanelVisible &&
+                        !state.templatesPanelVisible &&
+                        !state.voiceUiState.visible
+                    ) {
+                        clearKeyGestureState()
+                        listener.onSymbolsHoldActivated()
+                        startPointerOnKey(event.getPointerId(idx), newX, newY)
+                    }
+                    return true
+                }
                 // Multi-touch fast typing: commit current held key immediately before activating new key
                 val wasShiftDragPointer = inShiftDrag && activePointerId == shiftPointerId
+                val wasSymbolsDragPointer = inSymbolsDrag && activePointerId == symbolsPointerId
                 finishActivePointer(commit = true)
                 if (wasShiftDragPointer) {
                     releaseHeldShiftIfNeeded(cancelled = false)
+                }
+                if (wasSymbolsDragPointer) {
+                    releaseHeldSymbolsIfNeeded(cancelled = false)
                 }
                 if (newY >= topBarBottomPx &&
                     !state.clipboardPanelVisible &&
@@ -1695,6 +1738,9 @@ class KeyboardView(
                 ) {
                     if (holdingShiftForChord) {
                         listener.onShiftHoldActivated()
+                    }
+                    if (holdingSymbolsForChord) {
+                        listener.onSymbolsHoldActivated()
                     }
                     val pointerId = event.getPointerId(idx)
                     startPointerOnKey(pointerId, newX, newY)
@@ -1763,42 +1809,9 @@ class KeyboardView(
                         }
                     }
                 } else if (inShiftDrag) {
-                    val hovered = LayoutEngine.findKeyAt(placedKeys, x, y)
-                    when {
-                        hovered == null -> {
-                            if (activeKey != null) {
-                                cancelTimers()
-                                popupOverlay.hide()
-                                activeKey = null
-                                activeActionConsumedOnDown = true
-                                invalidate()
-                            }
-                        }
-                        hovered.spec.action is KeyAction.CommitText -> {
-                            if (hovered.id != activeKey?.id) {
-                                activeActionConsumedOnDown = false
-                                switchHoveredKey(hovered)
-                            }
-                        }
-                        hovered.spec.action == KeyAction.Shift -> {
-                            if (activeKey?.id != hovered.id) {
-                                cancelTimers()
-                                popupOverlay.hide()
-                                activeKey = hovered
-                                activeActionConsumedOnDown = true
-                                invalidate()
-                            }
-                        }
-                        else -> {
-                            if (activeKey != null) {
-                                cancelTimers()
-                                popupOverlay.hide()
-                                activeKey = null
-                                activeActionConsumedOnDown = true
-                                invalidate()
-                            }
-                        }
-                    }
+                    updateModifierDragHover(x, y, originAction = KeyAction.Shift)
+                } else if (inSymbolsDrag) {
+                    updateModifierDragHover(x, y, originAction = KeyAction.SwitchToLetters)
                 } else if (shiftPointerId == activePointerId &&
                     activeKey?.spec?.action == KeyAction.Shift &&
                     hypot(x - shiftDownX, y - shiftDownY) >= touchSlopPx
@@ -1814,6 +1827,16 @@ class KeyboardView(
                         } else {
                             inShiftDrag = false
                         }
+                    }
+                } else if (symbolsPointerId == activePointerId &&
+                    hypot(x - symbolsDownX, y - symbolsDownY) >= touchSlopPx
+                ) {
+                    val hovered = LayoutEngine.findKeyAt(placedKeys, x, y)
+                    if (hovered != null && hovered.spec.action is KeyAction.CommitText && state.isSymbolsHeld) {
+                        inSymbolsDrag = true
+                        listener.onSymbolsHoldActivated()
+                        activeActionConsumedOnDown = false
+                        switchHoveredKey(hovered)
                     }
                 } else if (!activeActionConsumedOnDown) {
                     val current = activeKey
@@ -1834,18 +1857,31 @@ class KeyboardView(
                 if (pointerId == shiftPointerId) {
                     releaseHeldShiftIfNeeded(cancelled = false)
                 }
+                if (pointerId == symbolsPointerId) {
+                    // Commit any held chord key before returning to letters so overlapping thumb lifts never drop or morph it
+                    if (activePointerId != MotionEvent.INVALID_POINTER_ID &&
+                        !inLongPressPicker &&
+                        !inBackspaceSwipe &&
+                        !inSpaceTrackpad
+                    ) {
+                        finishActivePointer(commit = true)
+                    }
+                    releaseHeldSymbolsIfNeeded(cancelled = false)
+                }
                 return true
             }
 
             MotionEvent.ACTION_UP -> {
                 finishActivePointer(commit = true)
                 releaseHeldShiftIfNeeded(cancelled = false)
+                releaseHeldSymbolsIfNeeded(cancelled = false)
                 return true
             }
 
             MotionEvent.ACTION_CANCEL -> {
                 finishActivePointer(commit = false)
                 releaseHeldShiftIfNeeded(cancelled = true)
+                releaseHeldSymbolsIfNeeded(cancelled = true)
                 return true
             }
         }
@@ -2496,6 +2532,30 @@ class KeyboardView(
                     inShiftDrag = false
                 }
             }
+            KeyAction.SwitchToSymbols1 -> {
+                popupOverlay.hide()
+                if (state.page == KeyboardPage.LETTERS) {
+                    // Switch immediately on press so symbols appear right away for drag and two-hand chording
+                    activeActionConsumedOnDown = true
+                    listener.onSymbolsHoldStarted()
+                    if (state.isSymbolsHeld) {
+                        symbolsPointerId = pointerId
+                        inSymbolsDrag = false
+                        symbolsDownX = x
+                        symbolsDownY = y
+                        activeKey = LayoutEngine.findKeyAt(placedKeys, x, y)
+                    } else {
+                        symbolsPointerId = MotionEvent.INVALID_POINTER_ID
+                        inSymbolsDrag = false
+                    }
+                }
+            }
+            KeyAction.SwitchToLetters -> {
+                popupOverlay.hide()
+                if (symbolsPointerId != MotionEvent.INVALID_POINTER_ID && symbolsPointerId != pointerId) {
+                    activeActionConsumedOnDown = true
+                }
+            }
             KeyAction.Space -> {
                 popupOverlay.hide()
                 spaceTrackpadEligible = key.spec.style == KeyStyle.SPACE && state.page != KeyboardPage.NUMPAD
@@ -2527,8 +2587,47 @@ class KeyboardView(
         invalidate()
     }
 
+    private fun updateModifierDragHover(x: Float, y: Float, originAction: KeyAction) {
+        val hovered = LayoutEngine.findKeyAt(placedKeys, x, y)
+        when {
+            hovered == null -> {
+                if (activeKey != null) {
+                    cancelTimers()
+                    popupOverlay.hide()
+                    activeKey = null
+                    activeActionConsumedOnDown = true
+                    invalidate()
+                }
+            }
+            hovered.spec.action is KeyAction.CommitText -> {
+                if (hovered.id != activeKey?.id) {
+                    activeActionConsumedOnDown = false
+                    switchHoveredKey(hovered)
+                }
+            }
+            hovered.spec.action == originAction -> {
+                if (activeKey?.id != hovered.id) {
+                    cancelTimers()
+                    popupOverlay.hide()
+                    activeKey = hovered
+                    activeActionConsumedOnDown = true
+                    invalidate()
+                }
+            }
+            else -> {
+                if (activeKey != null) {
+                    cancelTimers()
+                    popupOverlay.hide()
+                    activeKey = null
+                    activeActionConsumedOnDown = true
+                    invalidate()
+                }
+            }
+        }
+    }
+
     private fun scheduleKeyLongPressIfApplicable(key: PlacedKey) {
-        if (!inShiftDrag && key.spec.popup != null) {
+        if (!inShiftDrag && !inSymbolsDrag && key.spec.popup != null) {
             postDelayed(longPressRunnable, Theme.LONG_PRESS_DELAY_MS)
         }
     }
@@ -2589,6 +2688,14 @@ class KeyboardView(
         shiftPointerId = MotionEvent.INVALID_POINTER_ID
         inShiftDrag = false
         listener.onShiftReleased(cancelled = cancelled)
+        invalidate()
+    }
+
+    private fun releaseHeldSymbolsIfNeeded(cancelled: Boolean) {
+        if (symbolsPointerId == MotionEvent.INVALID_POINTER_ID) return
+        symbolsPointerId = MotionEvent.INVALID_POINTER_ID
+        inSymbolsDrag = false
+        listener.onSymbolsReleased(cancelled = cancelled)
         invalidate()
     }
 

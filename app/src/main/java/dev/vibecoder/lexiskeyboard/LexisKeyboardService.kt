@@ -1015,12 +1015,35 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
+    override fun onSymbolsHoldStarted(): Boolean {
+        val started = state.onSymbolsHoldStarted()
+        completePageSwitch(finalizeComposing = false, syncCaps = false)
+        return started
+    }
+
+    override fun onSymbolsHoldActivated() {
+        state.onSymbolsHoldActivated()
+    }
+
+    override fun onSymbolsReleased(cancelled: Boolean) {
+        if (state.onSymbolsReleased(cancelled = cancelled)) {
+            completePageSwitch(finalizeComposing = false, syncCaps = true)
+        }
+    }
+
     private fun switchPage(
         page: KeyboardPage,
         finalizeComposing: Boolean,
         syncCaps: Boolean,
     ) {
         state.onSwitchPage(page)
+        completePageSwitch(finalizeComposing = finalizeComposing, syncCaps = syncCaps)
+    }
+
+    private fun completePageSwitch(
+        finalizeComposing: Boolean,
+        syncCaps: Boolean,
+    ) {
         typingController.onLanguageOrPageChanged(
             language = state.language,
             page = state.page,

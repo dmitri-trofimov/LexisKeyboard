@@ -152,6 +152,82 @@ class KeyboardCoreTest {
     }
 
     @Test
+    fun symbolsHoldTapDragChordCancelAndReset() {
+        val state = KeyboardState()
+
+        // Normal single tap on #1? from LETTERS stays on SYMBOLS_1 on release
+        assertTrue(state.onSymbolsHoldStarted())
+        assertEquals(KeyboardPage.SYMBOLS_1, state.page)
+        assertTrue(state.isSymbolsHeld)
+        assertFalse(state.onSymbolsReleased(cancelled = false))
+        assertFalse(state.isSymbolsHeld)
+        assertEquals(KeyboardPage.SYMBOLS_1, state.page)
+
+        // Return to LETTERS and verify 1-finger drag / 2-hand chord returns to LETTERS on release
+        state.onSwitchPage(KeyboardPage.LETTERS)
+        assertTrue(state.onSymbolsHoldStarted())
+        state.onSymbolsHoldActivated()
+        state.onCharacterCommitted()
+        assertEquals(KeyboardPage.SYMBOLS_1, state.page)
+        assertTrue(state.isSymbolsHeld)
+
+        // Switching to SYMBOLS_2 and back while holding #1? preserves the hold session
+        state.onSwitchPage(KeyboardPage.SYMBOLS_2)
+        assertTrue(state.isSymbolsHeld)
+        state.onCharacterCommitted()
+        assertTrue(state.onSymbolsReleased(cancelled = false))
+        assertFalse(state.isSymbolsHeld)
+        assertEquals(KeyboardPage.LETTERS, state.page)
+
+        // Cancelling an unused #1? press (e.g. Android left-edge Back gesture) rolls back to LETTERS
+        assertTrue(state.onSymbolsHoldStarted())
+        assertEquals(KeyboardPage.SYMBOLS_1, state.page)
+        assertTrue(state.onSymbolsReleased(cancelled = true))
+        assertFalse(state.isSymbolsHeld)
+        assertEquals(KeyboardPage.LETTERS, state.page)
+
+        // Starting #1? from NUMPAD or SYMBOLS_2 does not arm a temporary hold session
+        state.onSwitchPage(KeyboardPage.NUMPAD)
+        assertFalse(state.onSymbolsHoldStarted())
+        assertEquals(KeyboardPage.SYMBOLS_1, state.page)
+        assertFalse(state.isSymbolsHeld)
+        assertFalse(state.onSymbolsReleased(cancelled = true))
+        assertEquals(KeyboardPage.SYMBOLS_1, state.page)
+
+        state.onSwitchPage(KeyboardPage.SYMBOLS_2)
+        assertFalse(state.onSymbolsHoldStarted())
+        assertEquals(KeyboardPage.SYMBOLS_1, state.page)
+        assertFalse(state.isSymbolsHeld)
+
+        // Switching to NUMPAD, toggling language, or starting new input clears any active #1? hold
+        state.onSwitchPage(KeyboardPage.LETTERS)
+        assertTrue(state.onSymbolsHoldStarted())
+        state.onSymbolsHoldActivated()
+        state.onSwitchPage(KeyboardPage.NUMPAD)
+        assertFalse(state.isSymbolsHeld)
+        assertFalse(state.onSymbolsReleased(cancelled = false))
+        assertEquals(KeyboardPage.NUMPAD, state.page)
+
+        state.onSwitchPage(KeyboardPage.LETTERS)
+        assertTrue(state.onSymbolsHoldStarted())
+        state.onToggleLanguage()
+        assertFalse(state.isSymbolsHeld)
+        assertEquals(KeyboardPage.LETTERS, state.page)
+
+        assertTrue(state.onSymbolsHoldStarted())
+        state.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0)
+        assertFalse(state.isSymbolsHeld)
+        assertEquals(KeyboardPage.LETTERS, state.page)
+
+        // Pressing #1? while holding Shift drops Shift hold and arms Symbols hold cleanly
+        state.onShiftPressed()
+        assertTrue(state.isShiftHeld)
+        assertTrue(state.onSymbolsHoldStarted())
+        assertFalse(state.isShiftHeld)
+        assertTrue(state.isSymbolsHeld)
+    }
+
+    @Test
     fun languageToggleSwitchesBetweenEnglishAndRussianAndResetsPage() {
         val state = KeyboardState()
         state.onSwitchPage(KeyboardPage.SYMBOLS_1)
