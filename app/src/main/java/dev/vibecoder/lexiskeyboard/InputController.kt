@@ -13,6 +13,7 @@ class InputController {
     data class TextPrefix(
         val text: CharSequence,
         val truncated: Boolean,
+        val deleted: Boolean = true,
     )
 
     data class BackspaceRepeatStep(
@@ -49,7 +50,7 @@ class InputController {
         fun textBeforeCursor(maxChars: Int): CharSequence?
         fun textAfterCursor(maxChars: Int): CharSequence?
         fun setSelection(start: Int, end: Int): Boolean
-        fun sendDpadHorizontal(moveRight: Boolean)
+        fun sendDpadHorizontal(moveRight: Boolean, select: Boolean = false)
     }
 
     /**
@@ -86,10 +87,16 @@ class InputController {
             blockedRight = initialBounds.blockedRight
         }
 
+        fun syncBounds(bounds: TrackpadBounds) {
+            blockedLeft = bounds.blockedLeft
+            blockedRight = bounds.blockedRight
+        }
+
         fun update(
             x: Float,
             stepPx: Float,
             reversalHysteresisPx: Float,
+            onWallHit: (() -> Unit)? = null,
             executeStep: (Int) -> Boolean,
         ): Int {
             if (stepPx <= 0f) return 0
@@ -120,7 +127,11 @@ class InputController {
                     rulerCommittedPx += dir * stepPx
                     accepted++
                 } else {
+                    val newlyBlocked = if (dir < 0) !blockedLeft else !blockedRight
                     if (dir < 0) blockedLeft = true else blockedRight = true
+                    if (newlyBlocked) {
+                        onWallHit?.invoke()
+                    }
                     anchorX = x
                     break
                 }
@@ -151,6 +162,10 @@ class InputController {
     private var trackpadStartOffset: Int = 0
     private var trackpadSelStart: Int = -1
     private var trackpadSelEnd: Int = -1
+    private var trackpadAnchor: Int = -1
+    private var trackpadFocus: Int = -1
+    private var trackpadSelectMode: Boolean = false
+    private var trackpadFallbackSelectDir: Int = 0
 
     val isBackspaceSwipeActive: Boolean
         get() = swipeActive
@@ -185,7 +200,11 @@ class InputController {
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
             return before?.let {
-                TextPrefix(it, truncated = it.length >= AutoCapitalizer.MAX_LOOKBACK_CHARS)
+                TextPrefix(
+                    text = it,
+                    truncated = it.length >= AutoCapitalizer.MAX_LOOKBACK_CHARS,
+                    deleted = it.isNotEmpty(),
+                )
             }
         }
     }
@@ -285,86 +304,202 @@ class InputController {
         swipeSelectionApplied = false
     }
 
-    fun startSpaceTrackpad(target: SpaceTrackpadTarget): TrackpadBounds {
+    fun startSpaceTrackpad(
+        target: SpaceTrackpadTarget,
+        selectMode: Boolean = false,
+    ): TrackpadBounds {
         spaceTrackpadActive = true
+        trackpadSelectMode = selectMode
+        trackpadFallbackSelectDir = 0
         val snapshot = target.extractedTextSnapshot()
         if (snapshot != null && snapshot.selectionStart >= 0 && snapshot.selectionEnd >= 0) {
             val text = snapshot.text
-            val selStart = min(snapshot.selectionStart, snapshot.selectionEnd).coerceIn(0, text.length)
-            val selEnd = max(snapshot.selectionStart, snapshot.selectionEnd).coerceIn(selStart, text.length)
+            val rawStart = snapshot.selectionStart.coerceIn(0, text.length)
+            val rawEnd = snapshot.selectionEnd.coerceIn(0, text.length)
+            val selStart = min(rawStart, rawEnd)
+            val selEnd = max(rawStart, rawEnd)
             trackpadText = text
             trackpadStartOffset = snapshot.startOffset
             trackpadSelStart = selStart
             trackpadSelEnd = selEnd
-            val collapsed = selStart == selEnd
-            return TrackpadBounds(
-                blockedLeft = collapsed && selStart <= 0,
-                blockedRight = collapsed && selEnd >= text.length,
-            )
+            if (selectMode) {
+                if (rawStart == rawEnd || rawStart > rawEnd) {
+                    trackpadAnchor = rawStart
+                    trackpadFocus = rawEnd
+                } else {
+                    trackpadAnchor = -1
+                    trackpadFocus = -1
+                }
+            } else {
+                trackpadAnchor = -1
+                trackpadFocus = -1
+            }
+            return computeTrackpadBounds()
         } else {
             trackpadText = null
             trackpadStartOffset = 0
             trackpadSelStart = -1
             trackpadSelEnd = -1
+            trackpadAnchor = -1
+            trackpadFocus = -1
             return TrackpadBounds()
         }
     }
 
     /**
-     * Moves the cursor by one grapheme cluster in [direction] (`< 0` left, `> 0` right), or
-     * collapses an active text selection toward that edge on the first step. Returns `true` only
-     * when the cursor/selection actually changed, and `false` when clamped at text boundaries.
+     * Switches an active trackpad session between collapsed cursor movement and Shift-selection
+     * extension without dropping the current editor snapshot or ruler continuity.
+     */
+    fun setSpaceTrackpadSelectMode(selectMode: Boolean): TrackpadBounds {
+        if (!spaceTrackpadActive || trackpadSelectMode == selectMode) {
+            return computeTrackpadBounds()
+        }
+        trackpadSelectMode = selectMode
+        trackpadFallbackSelectDir = 0
+        if (selectMode && trackpadSelStart >= 0 && trackpadSelEnd >= trackpadSelStart) {
+            if (trackpadSelStart == trackpadSelEnd) {
+                trackpadAnchor = trackpadSelStart
+                trackpadFocus = trackpadSelEnd
+            } else {
+                trackpadAnchor = -1
+                trackpadFocus = -1
+            }
+        } else {
+            trackpadAnchor = -1
+            trackpadFocus = -1
+        }
+        return computeTrackpadBounds()
+    }
+
+    private fun computeTrackpadBounds(): TrackpadBounds {
+        val text = trackpadText ?: return TrackpadBounds()
+        if (trackpadSelStart < 0 || trackpadSelEnd < trackpadSelStart) return TrackpadBounds()
+        return if (trackpadSelectMode) {
+            if (trackpadFocus >= 0) {
+                TrackpadBounds(
+                    blockedLeft = trackpadFocus <= 0,
+                    blockedRight = trackpadFocus >= text.length,
+                )
+            } else {
+                TrackpadBounds(
+                    blockedLeft = trackpadSelStart <= 0,
+                    blockedRight = trackpadSelEnd >= text.length,
+                )
+            }
+        } else {
+            val collapsed = trackpadSelStart == trackpadSelEnd
+            TrackpadBounds(
+                blockedLeft = collapsed && trackpadSelStart <= 0,
+                blockedRight = collapsed && trackpadSelEnd >= text.length,
+            )
+        }
+    }
+
+    /**
+     * Moves the cursor (or the moving selection edge when Shift-selecting) by one grapheme cluster
+     * in [direction] (`< 0` left, `> 0` right). In normal cursor mode, collapses an active selection
+     * toward that edge on the first step. Returns `true` only when the cursor/selection actually
+     * changed, and `false` when clamped at text boundaries.
      */
     fun stepSpaceTrackpad(target: SpaceTrackpadTarget, direction: Int): Boolean {
         if (!spaceTrackpadActive || direction == 0) return false
         val text = trackpadText
         if (text != null && trackpadSelStart >= 0 && trackpadSelEnd >= trackpadSelStart) {
-            val newPos = if (trackpadSelStart < trackpadSelEnd) {
-                if (direction < 0) trackpadSelStart else trackpadSelEnd
-            } else {
-                val cursor = trackpadSelEnd
-                if (direction < 0) {
-                    if (cursor <= 0) return false
-                    val winStart = (cursor - TRACKPAD_CLUSTER_WINDOW_CHARS).coerceAtLeast(0)
-                    val len = computeDeleteLength(text.subSequence(winStart, cursor)).coerceAtLeast(1)
-                    (cursor - len).coerceAtLeast(0)
+            if (trackpadSelectMode) {
+                val anchor: Int
+                val focus: Int
+                if (trackpadAnchor >= 0 && trackpadFocus >= 0) {
+                    anchor = trackpadAnchor
+                    focus = trackpadFocus
+                } else if (direction < 0) {
+                    anchor = trackpadSelEnd
+                    focus = trackpadSelStart
                 } else {
-                    if (cursor >= text.length) return false
-                    val winEnd = (cursor + TRACKPAD_CLUSTER_WINDOW_CHARS).coerceAtMost(text.length)
-                    val len = computeForwardClusterLength(text.subSequence(cursor, winEnd)).coerceAtLeast(1)
-                    (cursor + len).coerceAtMost(text.length)
+                    anchor = trackpadSelStart
+                    focus = trackpadSelEnd
                 }
-            }
-            val absPos = trackpadStartOffset + newPos
-            if (target.setSelection(absPos, absPos)) {
-                trackpadSelStart = newPos
-                trackpadSelEnd = newPos
-                return true
+                val newFocus = stepGraphemeIndex(text, focus, direction) ?: return false
+                val newSelStart = min(anchor, newFocus)
+                val newSelEnd = max(anchor, newFocus)
+                if (target.setSelection(trackpadStartOffset + newSelStart, trackpadStartOffset + newSelEnd)) {
+                    trackpadAnchor = anchor
+                    trackpadFocus = newFocus
+                    trackpadSelStart = newSelStart
+                    trackpadSelEnd = newSelEnd
+                    return true
+                }
+            } else {
+                val newPos = if (trackpadSelStart < trackpadSelEnd) {
+                    if (direction < 0) trackpadSelStart else trackpadSelEnd
+                } else {
+                    stepGraphemeIndex(text, trackpadSelEnd, direction) ?: return false
+                }
+                val absPos = trackpadStartOffset + newPos
+                if (target.setSelection(absPos, absPos)) {
+                    trackpadSelStart = newPos
+                    trackpadSelEnd = newPos
+                    return true
+                }
             }
             // Editor rejected setSelection -> drop snapshot and try safe DPAD fallback
             trackpadText = null
             trackpadStartOffset = 0
             trackpadSelStart = -1
             trackpadSelEnd = -1
+            trackpadAnchor = -1
+            trackpadFocus = -1
         }
 
         val hasSelection = !target.selectedText().isNullOrEmpty()
+        if (!hasSelection) {
+            trackpadFallbackSelectDir = 0
+        }
+        val dirSign = if (direction < 0) -1 else 1
         return if (direction < 0) {
-            if (!hasSelection && target.textBeforeCursor(2).isNullOrEmpty()) {
+            val extendingTowardWall = !hasSelection ||
+                (trackpadSelectMode && (trackpadFallbackSelectDir == 0 || trackpadFallbackSelectDir == -1))
+            if (extendingTowardWall && target.textBeforeCursor(2).isNullOrEmpty()) {
                 false
             } else {
-                target.sendDpadHorizontal(moveRight = false)
+                if (trackpadSelectMode && trackpadFallbackSelectDir == 0) {
+                    trackpadFallbackSelectDir = dirSign
+                }
+                target.sendDpadHorizontal(moveRight = false, select = trackpadSelectMode)
                 true
             }
         } else {
-            if (!hasSelection && target.textAfterCursor(2).isNullOrEmpty()) {
+            val extendingTowardWall = !hasSelection ||
+                (trackpadSelectMode && (trackpadFallbackSelectDir == 0 || trackpadFallbackSelectDir == 1))
+            if (extendingTowardWall && target.textAfterCursor(2).isNullOrEmpty()) {
                 false
             } else {
-                target.sendDpadHorizontal(moveRight = true)
+                if (trackpadSelectMode && trackpadFallbackSelectDir == 0) {
+                    trackpadFallbackSelectDir = dirSign
+                }
+                target.sendDpadHorizontal(moveRight = true, select = trackpadSelectMode)
                 true
             }
         }
     }
+
+    private fun stepGraphemeIndex(text: String, cursor: Int, direction: Int): Int? =
+        if (direction < 0) {
+            if (cursor <= 0) {
+                null
+            } else {
+                val winStart = (cursor - TRACKPAD_CLUSTER_WINDOW_CHARS).coerceAtLeast(0)
+                val len = computeDeleteLength(text.subSequence(winStart, cursor)).coerceAtLeast(1)
+                (cursor - len).coerceAtLeast(0)
+            }
+        } else {
+            if (cursor >= text.length) {
+                null
+            } else {
+                val winEnd = (cursor + TRACKPAD_CLUSTER_WINDOW_CHARS).coerceAtMost(text.length)
+                val len = computeForwardClusterLength(text.subSequence(cursor, winEnd)).coerceAtLeast(1)
+                (cursor + len).coerceAtMost(text.length)
+            }
+        }
 
     fun finishSpaceTrackpad() {
         spaceTrackpadActive = false
@@ -372,6 +507,10 @@ class InputController {
         trackpadStartOffset = 0
         trackpadSelStart = -1
         trackpadSelEnd = -1
+        trackpadAnchor = -1
+        trackpadFocus = -1
+        trackpadSelectMode = false
+        trackpadFallbackSelectDir = 0
     }
 
     /**

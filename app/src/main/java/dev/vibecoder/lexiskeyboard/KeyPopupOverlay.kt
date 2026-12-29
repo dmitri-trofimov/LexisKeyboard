@@ -188,8 +188,8 @@ class KeyPopupOverlay(private val context: Context) {
         notifyShowingIfChanged()
     }
 
-    fun updateSelection(pointerXInAnchor: Float, pointerYInAnchor: Float) {
-        val layout = resolvedLayout ?: return
+    fun updateSelection(pointerXInAnchor: Float, pointerYInAnchor: Float): Boolean {
+        val layout = resolvedLayout ?: return false
         val hit = layout.resolveCell(
             pointerX = pointerXInAnchor,
             pointerY = pointerYInAnchor,
@@ -206,7 +206,9 @@ class KeyPopupOverlay(private val context: Context) {
             selectedRow = newRow
             selectedCol = newCol
             popupView.updateSelected(selectedRow, selectedCol)
+            return newRow != NO_SELECTION && newCol != NO_SELECTION
         }
+        return false
     }
 
     fun selectedText(): String? {

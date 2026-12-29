@@ -13,10 +13,8 @@ import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
-import android.os.Build
 import android.os.SystemClock
 import android.text.TextPaint
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -42,6 +40,7 @@ class KeyboardView(
     private val inlineAutofillController: InlineAutofillController,
     private val listener: Listener,
     private val templateStore: TemplateStore = TemplateStore(),
+    private val hapticEngine: HapticEngine = HapticEngine(HapticEngine.NO_OP_BACKEND),
 ) : View(context) {
 
     interface Listener {
@@ -60,11 +59,12 @@ class KeyboardView(
         fun onCollapseToolbar()
         fun onAddWordToDictionary()
         fun onTopBarLeftActionTapped()
-        fun onBackspace(graphemeCount: Int = 1, isRepeat: Boolean = false)
+        fun onBackspace(graphemeCount: Int = 1, isRepeat: Boolean = false): Boolean
         fun onBackspaceSwipeStart(): Int
         fun onBackspaceSwipeUpdate(step: Int): Boolean
         fun onBackspaceSwipeEnd(commit: Boolean)
-        fun onSpaceTrackpadStart(): InputController.TrackpadBounds
+        fun onSpaceTrackpadStart(selectMode: Boolean = false): InputController.TrackpadBounds
+        fun onSpaceTrackpadSelectModeChanged(selectMode: Boolean): InputController.TrackpadBounds
         fun onSpaceTrackpadStep(direction: Int): Boolean
         fun onSpaceTrackpadEnd()
         fun onShiftHoldActivated(): Boolean
@@ -167,6 +167,8 @@ class KeyboardView(
     private var backspaceDownY: Float = 0f
     private var spaceTrackpadEligible: Boolean = false
     private var inSpaceTrackpad: Boolean = false
+    private var spaceTrackpadSelectMode: Boolean = false
+    private var spaceTrackpadShiftEngagedMidScrub: Boolean = false
     private var spaceDownX: Float = 0f
     private var spaceDownY: Float = 0f
     private val spaceTrackpadScroller = InputController.SpaceTrackpadScroller()
@@ -420,7 +422,7 @@ class KeyboardView(
         pickerOriginX = lastTouchX
         pickerOriginY = lastTouchY
         pickerUnlockedMove = false
-        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        hapticEngine.perform(HapticEvent.LONG_PRESS)
         popupOverlay.showPicker(this, key.drawRect, popup, pickerOriginY)
         invalidate()
     }
@@ -449,10 +451,13 @@ class KeyboardView(
             backspaceDeferredDelete = false
             backspaceRepeatCount++
             val step = InputController.computeBackspaceRepeatStep(backspaceRepeatCount)
-            if (firstDeferredTick) {
+            val deleted = if (firstDeferredTick) {
                 listener.onBackspace(graphemeCount = 1, isRepeat = false)
             } else {
                 listener.onBackspace(graphemeCount = step.graphemeCount, isRepeat = true)
+            }
+            if (deleted) {
+                hapticEngine.perform(HapticEvent.BACKSPACE_REPEAT)
             }
             postDelayed(this, step.delayMs)
         }
@@ -488,6 +493,7 @@ class KeyboardView(
         if (state.page != KeyboardPage.LETTERS && shiftPointerId != MotionEvent.INVALID_POINTER_ID) {
             shiftPointerId = MotionEvent.INVALID_POINTER_ID
             inShiftDrag = false
+            spaceTrackpadShiftEngagedMidScrub = false
         }
         if (state.page != KeyboardPage.SYMBOLS_1 &&
             state.page != KeyboardPage.SYMBOLS_2 &&
@@ -530,6 +536,7 @@ class KeyboardView(
         backspaceSwipeMaxSteps = 0
         spaceTrackpadEligible = false
         inSpaceTrackpad = false
+        spaceTrackpadSelectMode = false
         spaceTrackpadScroller.reset()
     }
 
@@ -540,8 +547,10 @@ class KeyboardView(
         val wasBackspaceSwipe = inBackspaceSwipe
         val wasSpaceTrackpad = inSpaceTrackpad
         val hadHeldShift = shiftPointerId != MotionEvent.INVALID_POINTER_ID
+        val wasMidScrubShift = spaceTrackpadShiftEngagedMidScrub
         shiftPointerId = MotionEvent.INVALID_POINTER_ID
         inShiftDrag = false
+        spaceTrackpadShiftEngagedMidScrub = false
         val hadHeldSymbols = symbolsPointerId != MotionEvent.INVALID_POINTER_ID
         symbolsPointerId = MotionEvent.INVALID_POINTER_ID
         inSymbolsDrag = false
@@ -565,7 +574,7 @@ class KeyboardView(
         if (wasSpaceTrackpad) {
             listener.onSpaceTrackpadEnd()
         }
-        if (hadHeldShift) {
+        if (hadHeldShift && !wasMidScrubShift) {
             listener.onShiftReleased(cancelled = true)
         }
         if (hadHeldSymbols) {
@@ -730,9 +739,15 @@ class KeyboardView(
                     if (x < innerLeft - 2f * d || x > innerRight + 2f * d) continue
                     val isMajor = k.mod(5) == 0
                     val halfH = if (isMajor) 5.5f * d else 3.1f * d
-                    iconStrokePaint.color = if (isMajor) Theme.TEXT_SPACE else Theme.TEXT_MOD
-                    iconStrokePaint.alpha = if (isMajor) 225 else 150
-                    iconStrokePaint.strokeWidth = if (isMajor) 1.5f * d else 1.2f * d
+                    if (spaceTrackpadSelectMode) {
+                        iconStrokePaint.color = if (isMajor) Theme.KEY_ENTER_BG else Theme.TEXT_SPACE
+                        iconStrokePaint.alpha = if (isMajor) 255 else 165
+                        iconStrokePaint.strokeWidth = if (isMajor) 1.7f * d else 1.25f * d
+                    } else {
+                        iconStrokePaint.color = if (isMajor) Theme.TEXT_SPACE else Theme.TEXT_MOD
+                        iconStrokePaint.alpha = if (isMajor) 225 else 150
+                        iconStrokePaint.strokeWidth = if (isMajor) 1.5f * d else 1.2f * d
+                    }
                     drawLine(x, cy - halfH, x, cy + halfH, iconStrokePaint)
                 }
                 iconStrokePaint.alpha = 255
@@ -752,9 +767,11 @@ class KeyboardView(
             rect.right - halfStroke,
             rect.bottom - halfStroke,
         )
-        pillBorderPaint.strokeWidth = 1f * d
+        pillBorderPaint.color = if (spaceTrackpadSelectMode) Theme.KEY_ENTER_BG else Theme.POPUP_SELECTED_BG
+        pillBorderPaint.strokeWidth = (if (spaceTrackpadSelectMode) 1.25f else 1f) * d
         pillBorderPaint.alpha = 255
         canvas.drawRoundRect(drawRectF, radius, radius, pillBorderPaint)
+        pillBorderPaint.color = Theme.POPUP_SELECTED_BG
     }
 
     private fun resolveHintTextSizeDp(hint: String, metrics: KeyboardMetrics): Float = when (hint) {
@@ -1705,7 +1722,26 @@ class KeyboardView(
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
-                if (inSpaceTrackpad || inBackspaceSwipe || inLongPressPicker) {
+                if (inSpaceTrackpad) {
+                    val idx = event.actionIndex
+                    val newX = event.getX(idx)
+                    val newY = event.getY(idx)
+                    if (shiftPointerId == MotionEvent.INVALID_POINTER_ID && newY >= topBarBottomPx) {
+                        val hit = LayoutEngine.findKeyAt(placedKeys, newX, newY)
+                        if (hit?.spec?.action == KeyAction.Shift) {
+                            shiftPointerId = event.getPointerId(idx)
+                            inShiftDrag = false
+                            spaceTrackpadSelectMode = true
+                            spaceTrackpadShiftEngagedMidScrub = true
+                            hapticEngine.perform(HapticEvent.MODIFIER_TAP)
+                            val bounds = listener.onSpaceTrackpadSelectModeChanged(true)
+                            spaceTrackpadScroller.syncBounds(bounds)
+                            invalidate()
+                        }
+                    }
+                    return true
+                }
+                if (inBackspaceSwipe || inLongPressPicker) {
                     return true
                 }
                 val idx = event.actionIndex
@@ -1713,15 +1749,25 @@ class KeyboardView(
                 val newY = event.getY(idx)
                 val holdingShiftForChord = shiftPointerId != MotionEvent.INVALID_POINTER_ID && !inShiftDrag
                 if (holdingShiftForChord && activePointerId == shiftPointerId) {
-                    // Keep Shift held on its pointer while another finger types uppercase letters
+                    // Keep Shift held on its pointer while another finger types uppercase letters or grabs Space
                     if (newY >= topBarBottomPx &&
                         !state.clipboardPanelVisible &&
                         !state.templatesPanelVisible &&
                         !state.voiceUiState.visible
                     ) {
-                        clearKeyGestureState()
-                        listener.onShiftHoldActivated()
-                        startPointerOnKey(event.getPointerId(idx), newX, newY)
+                        val hit = LayoutEngine.findKeyAt(placedKeys, newX, newY)
+                        val isSpaceTrackpadChord = hit?.spec?.action == KeyAction.Space && state.page != KeyboardPage.NUMPAD
+                        if (state.isShiftHeld || isSpaceTrackpadChord) {
+                            clearKeyGestureState()
+                            if (state.isShiftHeld) {
+                                listener.onShiftHoldActivated()
+                            }
+                            startPointerOnKey(event.getPointerId(idx), newX, newY)
+                        } else {
+                            clearKeyGestureState()
+                            releaseHeldShiftIfNeeded(cancelled = false)
+                            startPointerOnKey(event.getPointerId(idx), newX, newY)
+                        }
                     }
                     return true
                 }
@@ -1754,7 +1800,7 @@ class KeyboardView(
                     !state.templatesPanelVisible &&
                     !state.voiceUiState.visible
                 ) {
-                    if (holdingShiftForChord) {
+                    if (holdingShiftForChord && state.isShiftHeld) {
                         listener.onShiftHoldActivated()
                     }
                     if (holdingSymbolsForChord) {
@@ -1780,7 +1826,9 @@ class KeyboardView(
                         pickerUnlockedMove = true
                     }
                     if (pickerUnlockedMove) {
-                        popupOverlay.updateSelection(x, y)
+                        if (popupOverlay.updateSelection(x, y)) {
+                            hapticEngine.perform(HapticEvent.PICKER_STEP)
+                        }
                     }
                 } else if (inBackspaceSwipe) {
                     updateBackspaceSwipeFromTouch(x)
@@ -1812,8 +1860,10 @@ class KeyboardView(
                     val activationPx = spaceTrackpadActivationPx()
                     if (adx >= activationPx && adx > ady * 1.35f) {
                         inSpaceTrackpad = true
+                        val selectMode = shiftPointerId != MotionEvent.INVALID_POINTER_ID && !inShiftDrag
+                        spaceTrackpadSelectMode = selectMode
                         popupOverlay.hide()
-                        val initialBounds = listener.onSpaceTrackpadStart()
+                        val initialBounds = listener.onSpaceTrackpadStart(selectMode)
                         val stepPx = Theme.SPACE_TRACKPAD_STEP_DP * density
                         spaceTrackpadScroller.onActivated(spaceDownX, x, stepPx, initialBounds)
                         updateSpaceTrackpadFromTouch(x)
@@ -1873,6 +1923,11 @@ class KeyboardView(
                     finishActivePointer(commit = true)
                 }
                 if (pointerId == shiftPointerId) {
+                    if (inSpaceTrackpad && spaceTrackpadSelectMode) {
+                        spaceTrackpadSelectMode = false
+                        val bounds = listener.onSpaceTrackpadSelectModeChanged(false)
+                        spaceTrackpadScroller.syncBounds(bounds)
+                    }
                     releaseHeldShiftIfNeeded(cancelled = false)
                 }
                 if (pointerId == symbolsPointerId) {
@@ -1924,7 +1979,7 @@ class KeyboardView(
                 suggestionTouchDownX = event.x
                 suggestionLastMoveX = event.x
                 if (target != null) {
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    hapticEngine.perform(HapticEvent.MODIFIER_TAP)
                 }
                 invalidate()
                 return true
@@ -2212,7 +2267,7 @@ class KeyboardView(
                 activeClipboardTarget = hit.first
                 activeClipboardCardIndex = hit.second
                 if (hit.first != null) {
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    hapticEngine.perform(HapticEvent.MODIFIER_TAP)
                 }
                 invalidate()
                 return true
@@ -2363,7 +2418,7 @@ class KeyboardView(
                 activeTemplatesTarget = hit.first
                 activeTemplatesCardIndex = hit.second
                 if (hit.first != null) {
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    hapticEngine.perform(HapticEvent.MODIFIER_TAP)
                 }
                 invalidate()
                 return true
@@ -2509,7 +2564,7 @@ class KeyboardView(
 
         activePointerId = pointerId
         activeKey = key
-        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        hapticEngine.perform(hapticEventForKey(key.spec.style))
 
         when (key.spec.action) {
             KeyAction.Backspace -> {
@@ -2540,17 +2595,14 @@ class KeyboardView(
                     return
                 }
                 // Apply Shift immediately on press so rapid two-thumb Shift+letter capitalizes reliably
+                // Always track shiftPointerId while held so Shift+Spacebar selection works from any ShiftState
                 activeActionConsumedOnDown = true
                 listener.onKeyAction(KeyAction.Shift)
-                if (state.isShiftHeld) {
-                    shiftPointerId = pointerId
-                    inShiftDrag = false
-                    shiftDownX = x
-                    shiftDownY = y
-                } else {
-                    shiftPointerId = MotionEvent.INVALID_POINTER_ID
-                    inShiftDrag = false
-                }
+                shiftPointerId = pointerId
+                inShiftDrag = false
+                spaceTrackpadShiftEngagedMidScrub = false
+                shiftDownX = x
+                shiftDownY = y
             }
             KeyAction.SwitchToSymbols1 -> {
                 popupOverlay.hide()
@@ -2705,9 +2757,13 @@ class KeyboardView(
 
     private fun releaseHeldShiftIfNeeded(cancelled: Boolean) {
         if (shiftPointerId == MotionEvent.INVALID_POINTER_ID) return
+        val wasMidScrub = spaceTrackpadShiftEngagedMidScrub
         shiftPointerId = MotionEvent.INVALID_POINTER_ID
         inShiftDrag = false
-        listener.onShiftReleased(cancelled = cancelled)
+        spaceTrackpadShiftEngagedMidScrub = false
+        if (!wasMidScrub) {
+            listener.onShiftReleased(cancelled = cancelled)
+        }
         invalidate()
     }
 
@@ -2729,11 +2785,19 @@ class KeyboardView(
         val d = density
         val stepPx = Theme.SPACE_TRACKPAD_STEP_DP * d
         val hystPx = Theme.SPACE_TRACKPAD_REVERSAL_HYSTERESIS_DP * d
-        val steps = spaceTrackpadScroller.update(x, stepPx, hystPx) { dir ->
+        var hitWall = false
+        val steps = spaceTrackpadScroller.update(
+            x = x,
+            stepPx = stepPx,
+            reversalHysteresisPx = hystPx,
+            onWallHit = { hitWall = true },
+        ) { dir ->
             listener.onSpaceTrackpadStep(dir)
         }
-        if (steps > 0) {
-            performSelectionStepHaptic()
+        if (hitWall) {
+            hapticEngine.perform(HapticEvent.BOUNDARY_THUD)
+        } else if (steps > 0) {
+            hapticEngine.perform(HapticEvent.SCRUB_TICK)
         }
         invalidate()
     }
@@ -2758,18 +2822,14 @@ class KeyboardView(
         if (nextStep != backspaceSwipeStep) {
             backspaceSwipeStep = nextStep
             if (listener.onBackspaceSwipeUpdate(nextStep)) {
-                performSelectionStepHaptic()
+                hapticEngine.perform(HapticEvent.SCRUB_TICK)
             }
         }
     }
 
-    private fun performSelectionStepHaptic() {
-        val feedback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            HapticFeedbackConstants.TEXT_HANDLE_MOVE
-        } else {
-            HapticFeedbackConstants.CLOCK_TICK
-        }
-        performHapticFeedback(feedback)
+    private fun hapticEventForKey(style: KeyStyle): HapticEvent = when (style) {
+        KeyStyle.CHARACTER, KeyStyle.DIGIT, KeyStyle.PUNCTUATION -> HapticEvent.KEY_TAP
+        KeyStyle.MODIFIER, KeyStyle.SPACE, KeyStyle.ENTER -> HapticEvent.MODIFIER_TAP
     }
 
     private fun handleVoicePanelTouch(event: MotionEvent): Boolean {
@@ -2783,7 +2843,7 @@ class KeyboardView(
                 activePointerId = event.getPointerId(0)
                 activeVoiceTarget = target
                 if (target != null) {
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    hapticEngine.perform(HapticEvent.MODIFIER_TAP)
                     if (target == VoiceTarget.BACKSPACE) {
                         backspaceRepeatCount = 0
                         backspaceDeferredDelete = false

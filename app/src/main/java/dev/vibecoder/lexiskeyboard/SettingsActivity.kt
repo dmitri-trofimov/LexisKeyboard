@@ -141,6 +141,8 @@ private data class SettingsUiState(
     val autoCapitalizationEnabled: Boolean = KeyboardSettings.DEFAULT_AUTO_CAPITALIZATION,
     val doubleSpacePeriodEnabled: Boolean = KeyboardSettings.DEFAULT_DOUBLE_SPACE_PERIOD,
     val heightPreset: KeyboardHeightPreset = KeyboardSettings.DEFAULT_KEYBOARD_HEIGHT_PRESET,
+    val hapticPreset: HapticFeedbackPreset = KeyboardSettings.DEFAULT_HAPTIC_FEEDBACK_PRESET,
+    val hasVibrator: Boolean = true,
     val personalWords: List<PersonalDictionary.LearnedWord> = emptyList(),
     val templates: List<TemplateEntry> = emptyList(),
     val cloudSuggestionsEnabled: Boolean = KeyboardSettings.DEFAULT_CLOUD_SUGGESTIONS_ENABLED,
@@ -353,6 +355,8 @@ class SettingsActivity : ComponentActivity() {
             autoCapitalizationEnabled = KeyboardSettings.isAutoCapitalizationEnabled(this),
             doubleSpacePeriodEnabled = KeyboardSettings.isDoubleSpacePeriodEnabled(this),
             heightPreset = KeyboardSettings.getKeyboardHeightPreset(this),
+            hapticPreset = KeyboardSettings.getHapticFeedbackPreset(this),
+            hasVibrator = HapticEngine.hasVibrator(this),
             personalWords = if (::personalDictionary.isInitialized) {
                 personalDictionary.allLearnedWords()
             } else {
@@ -610,6 +614,19 @@ private fun SettingsScreen(
                         }
                     },
                 )
+
+                if (state.hasVibrator) {
+                    val previewHaptics = remember(context) { HapticEngine.create(context) }
+                    HapticFeedbackCard(
+                        selectedPreset = state.hapticPreset,
+                        onPresetSelected = { preset ->
+                            previewHaptics.preview(preset)
+                            onUpdate({ it.copy(hapticPreset = preset) }) {
+                                KeyboardSettings.setHapticFeedbackPreset(context, preset)
+                            }
+                        },
+                    )
+                }
 
                 SettingSwitchCard(
                     title = stringResource(R.string.settings_suggestions_title),
@@ -1216,11 +1233,47 @@ private fun KeyboardHeightCard(
     selectedPreset: KeyboardHeightPreset,
     onPresetSelected: (KeyboardHeightPreset) -> Unit,
 ) {
-    val options = listOf(
-        KeyboardHeightPreset.COMPACT to R.string.settings_height_compact,
-        KeyboardHeightPreset.NORMAL to R.string.settings_height_normal,
-        KeyboardHeightPreset.TALL to R.string.settings_height_tall,
+    ConnectedPresetCard(
+        titleRes = R.string.settings_height_title,
+        summaryRes = R.string.settings_height_summary,
+        options = listOf(
+            KeyboardHeightPreset.COMPACT to R.string.settings_height_compact,
+            KeyboardHeightPreset.NORMAL to R.string.settings_height_normal,
+            KeyboardHeightPreset.TALL to R.string.settings_height_tall,
+        ),
+        selectedOption = selectedPreset,
+        onOptionSelected = onPresetSelected,
     )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun HapticFeedbackCard(
+    selectedPreset: HapticFeedbackPreset,
+    onPresetSelected: (HapticFeedbackPreset) -> Unit,
+) {
+    ConnectedPresetCard(
+        titleRes = R.string.settings_haptic_title,
+        summaryRes = R.string.settings_haptic_summary,
+        options = listOf(
+            HapticFeedbackPreset.OFF to R.string.settings_haptic_off,
+            HapticFeedbackPreset.LIGHT to R.string.settings_haptic_light,
+            HapticFeedbackPreset.CRISP to R.string.settings_haptic_crisp,
+        ),
+        selectedOption = selectedPreset,
+        onOptionSelected = onPresetSelected,
+    )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun <T> ConnectedPresetCard(
+    titleRes: Int,
+    summaryRes: Int,
+    options: List<Pair<T, Int>>,
+    selectedOption: T,
+    onOptionSelected: (T) -> Unit,
+) {
     SettingsCard {
         Column(
             modifier = Modifier
@@ -1230,12 +1283,12 @@ private fun KeyboardHeightCard(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = stringResource(R.string.settings_height_title),
+                    text = stringResource(titleRes),
                     style = MaterialTheme.typography.titleMediumEmphasized,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = stringResource(R.string.settings_height_summary),
+                    text = stringResource(summaryRes),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1251,14 +1304,14 @@ private fun KeyboardHeightCard(
                     .selectableGroup(),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                options.forEachIndexed { index, (preset, labelRes) ->
-                    val selected = preset == selectedPreset
+                options.forEachIndexed { index, (option, labelRes) ->
+                    val selected = option == selectedOption
                     val isFirst = index == 0
                     val isLast = index == options.lastIndex
                     val innerCorner by animateDpAsState(
                         targetValue = if (selected) 20.dp else 8.dp,
                         animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-                        label = "heightGroupInnerCorner",
+                        label = "presetGroupInnerCorner",
                     )
                     val startRadius = if (isFirst) 20.dp else innerCorner
                     val endRadius = if (isLast) 20.dp else innerCorner
@@ -1275,7 +1328,7 @@ private fun KeyboardHeightCard(
                             MaterialTheme.colorScheme.surfaceContainerHighest
                         },
                         animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
-                        label = "heightGroupContainerColor",
+                        label = "presetGroupContainerColor",
                     )
                     val contentColor by animateColorAsState(
                         targetValue = if (selected) {
@@ -1284,7 +1337,7 @@ private fun KeyboardHeightCard(
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                         animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
-                        label = "heightGroupContentColor",
+                        label = "presetGroupContentColor",
                     )
 
                     Box(
@@ -1296,7 +1349,7 @@ private fun KeyboardHeightCard(
                                 role = Role.RadioButton,
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
-                                onClick = { onPresetSelected(preset) },
+                                onClick = { onOptionSelected(option) },
                             ),
                         contentAlignment = Alignment.Center,
                     ) {

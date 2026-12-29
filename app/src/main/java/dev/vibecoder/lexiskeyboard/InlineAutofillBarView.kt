@@ -12,7 +12,6 @@ import android.graphics.Typeface
 import android.os.Build
 import android.text.TextPaint
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
@@ -112,6 +111,7 @@ class InlineAutofillBarView(
     private val clipboardController: ClipboardController,
     private val inlineAutofillController: InlineAutofillController,
     private val onQuickPasteTapped: () -> Unit,
+    private val onChipTapHaptic: () -> Unit = {},
 ) : LinearLayout(context) {
 
     private val density: Float
@@ -150,6 +150,7 @@ class InlineAutofillBarView(
         state = state,
         labelProvider = { state.language.pasteLabel },
         onTap = onQuickPasteTapped,
+        onTapHaptic = onChipTapHaptic,
     )
 
     private val scrollableInlineViews = ArrayList<InlineContentView>(InlineAutofillController.MAX_SUGGESTION_COUNT)
@@ -363,6 +364,7 @@ class InlineAutofillBarView(
         private val state: KeyboardState,
         private val labelProvider: () -> String,
         onTap: () -> Unit,
+        private val onTapHaptic: () -> Unit,
     ) : View(context) {
 
         private val density: Float
@@ -417,7 +419,7 @@ class InlineAutofillBarView(
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onTapHaptic()
             }
             return super.onTouchEvent(event)
         }

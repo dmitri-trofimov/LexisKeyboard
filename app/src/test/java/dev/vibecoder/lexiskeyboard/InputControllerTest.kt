@@ -258,7 +258,7 @@ class InputControllerTest {
         var selStart: Int = initialSelStart
         var selEnd: Int = initialCursor
         var setSelectionCalls: Int = 0
-        val dpadEvents = mutableListOf<Boolean>()
+        val dpadEvents = mutableListOf<Pair<Boolean, Boolean>>()
 
         override fun extractedTextSnapshot(): InputController.ExtractedSnapshot? =
             if (supportExtractedText) {
@@ -272,22 +272,28 @@ class InputControllerTest {
                 null
             }
 
-        override fun selectedText(): CharSequence? =
-            if (selStart < selEnd) text.substring(selStart, selEnd) else ""
+        override fun selectedText(): CharSequence? {
+            val lo = minOf(selStart, selEnd)
+            val hi = maxOf(selStart, selEnd)
+            return if (lo < hi) text.substring(lo, hi) else ""
+        }
 
         override fun textBeforeCursor(maxChars: Int): CharSequence {
-            val start = (selStart - maxChars).coerceAtLeast(0)
-            return text.substring(start, selStart)
+            val lo = minOf(selStart, selEnd)
+            val start = (lo - maxChars).coerceAtLeast(0)
+            return text.substring(start, lo)
         }
 
         override fun textAfterCursor(maxChars: Int): CharSequence {
-            val end = (selEnd + maxChars).coerceAtMost(text.length)
-            return text.substring(selEnd, end)
+            val hi = maxOf(selStart, selEnd)
+            val end = (hi + maxChars).coerceAtMost(text.length)
+            return text.substring(hi, end)
         }
 
         override fun setSelection(start: Int, end: Int): Boolean {
             setSelectionCalls++
             if (!honorSetSelection) return false
+            assertTrue("InputConnection.setSelection must receive normalized start <= end", start <= end)
             val relStart = (start - startOffset).coerceIn(0, text.length)
             val relEnd = (end - startOffset).coerceIn(relStart, text.length)
             selStart = relStart
@@ -295,9 +301,15 @@ class InputControllerTest {
             return true
         }
 
-        override fun sendDpadHorizontal(moveRight: Boolean) {
-            dpadEvents.add(moveRight)
-            if (selStart < selEnd) {
+        override fun sendDpadHorizontal(moveRight: Boolean, select: Boolean) {
+            dpadEvents.add(moveRight to select)
+            if (select) {
+                if (moveRight && selEnd < text.length) {
+                    selEnd++
+                } else if (!moveRight && selStart > 0) {
+                    selStart--
+                }
+            } else if (selStart < selEnd) {
                 val edge = if (moveRight) selEnd else selStart
                 selStart = edge
                 selEnd = edge
@@ -406,7 +418,7 @@ class InputControllerTest {
         // Stepping left twice reaches index 0 cleanly
         assertTrue(controller.stepSpaceTrackpad(fallback, -1))
         assertTrue(controller.stepSpaceTrackpad(fallback, -1))
-        assertEquals(listOf(false, false), fallback.dpadEvents)
+        assertEquals(listOf(false to false, false to false), fallback.dpadEvents)
 
         // Left at start of text must NOT send DPAD_LEFT
         assertFalse(controller.stepSpaceTrackpad(fallback, -1))
@@ -414,7 +426,7 @@ class InputControllerTest {
 
         // Stepping right works again
         assertTrue(controller.stepSpaceTrackpad(fallback, +1))
-        assertEquals(listOf(false, false, true), fallback.dpadEvents)
+        assertEquals(listOf(false to false, false to false, true to false), fallback.dpadEvents)
         controller.finishSpaceTrackpad()
 
         // Editor returning snapshot but rejecting setSelection falls back smoothly
@@ -426,7 +438,7 @@ class InputControllerTest {
         )
         controller.startSpaceTrackpad(rejectSelect)
         assertTrue(controller.stepSpaceTrackpad(rejectSelect, -1))
-        assertEquals(listOf(false), rejectSelect.dpadEvents)
+        assertEquals(listOf(false to false), rejectSelect.dpadEvents)
         assertFalse(controller.stepSpaceTrackpad(rejectSelect, -1))
         controller.finishSpaceTrackpad()
     }
@@ -448,28 +460,28 @@ class InputControllerTest {
 
         // Activate moving left: firstMoveX = 89f from downX = 100f -> immediate 1st step left (2 -> 1)
         scroller.onActivated(downX = 100f, firstMoveX = 89f, stepPx = stepPx)
-        assertEquals(1, scroller.update(89f, stepPx, hystPx, ::step))
+        assertEquals(1, scroller.update(89f, stepPx, hystPx, executeStep = ::step))
         assertEquals(1, cursor)
 
         // Small rightward jitter (e.g. 11f < stepPx + hystPx = 13f) must NOT reverse step
-        assertEquals(0, scroller.update(100f, stepPx, hystPx, ::step))
+        assertEquals(0, scroller.update(100f, stepPx, hystPx, executeStep = ::step))
         assertEquals(1, cursor)
 
         // Crossing stepPx + hystPx (89 + 13 = 102f) reverses cleanly (1 -> 2)
-        assertEquals(1, scroller.update(102f, stepPx, hystPx, ::step))
+        assertEquals(1, scroller.update(102f, stepPx, hystPx, executeStep = ::step))
         assertEquals(2, cursor)
 
         // Pushing 50 px past the right wall locks visual ruler offset and emits 0 steps
         val offsetAtWall = scroller.visualRulerOffsetPx(102f, stepPx)
-        assertEquals(0, scroller.update(112f, stepPx, hystPx, ::step))
-        assertEquals(0, scroller.update(160f, stepPx, hystPx, ::step))
+        assertEquals(0, scroller.update(112f, stepPx, hystPx, executeStep = ::step))
+        assertEquals(0, scroller.update(160f, stepPx, hystPx, executeStep = ::step))
         assertEquals(2, cursor)
         assertEquals(offsetAtWall, scroller.visualRulerOffsetPx(160f, stepPx), 0.01f)
 
         // Reversing left from x=160f responds immediately within 1 reversed threshold (160 - 13 = 147f)
         // with zero dead slack from the 50 px overscroll past the wall
-        assertEquals(0, scroller.update(148f, stepPx, hystPx, ::step))
-        assertEquals(1, scroller.update(147f, stepPx, hystPx, ::step))
+        assertEquals(0, scroller.update(148f, stepPx, hystPx, executeStep = ::step))
+        assertEquals(1, scroller.update(147f, stepPx, hystPx, executeStep = ::step))
         assertEquals(1, cursor)
     }
 
@@ -494,6 +506,137 @@ class InputControllerTest {
             assertEquals(0f, scroller.visualRulerOffsetPx(x, stepPx), 0.001f)
         }
         controller.finishSpaceTrackpad()
+    }
+
+    @Test
+    fun shiftSpaceTrackpadSelectsBidirectionallyAcrossAnchorAndHandlesMidScrubTransitions() {
+        val controller = InputController()
+        val family = "\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67"
+        val sample = "a${family}bc"
+        val anchorIdx = 1 + family.length // between family and 'b'
+        val target = FakeTrackpadTarget(sample, initialCursor = anchorIdx, startOffset = 5)
+
+        // 1. Pre-held Shift from collapsed caret selects left across ZWJ cluster, shrinks, then crosses anchor right
+        val bounds = controller.startSpaceTrackpad(target, selectMode = true)
+        assertFalse(bounds.blockedLeft)
+        assertFalse(bounds.blockedRight)
+
+        assertTrue(controller.stepSpaceTrackpad(target, -1))
+        assertEquals(1, target.selStart)
+        assertEquals(anchorIdx, target.selEnd)
+        assertEquals(family, target.selectedText())
+
+        assertTrue(controller.stepSpaceTrackpad(target, -1))
+        assertEquals(0, target.selStart)
+        assertEquals(anchorIdx, target.selEnd)
+        assertFalse(controller.stepSpaceTrackpad(target, -1)) // hit start wall
+
+        // Reverse right: shrinks back across 'a', collapses at anchor, then extends right across 'b'
+        assertTrue(controller.stepSpaceTrackpad(target, +1))
+        assertEquals(1, target.selStart)
+        assertEquals(anchorIdx, target.selEnd)
+
+        assertTrue(controller.stepSpaceTrackpad(target, +1))
+        assertEquals(anchorIdx, target.selStart)
+        assertEquals(anchorIdx, target.selEnd)
+
+        assertTrue(controller.stepSpaceTrackpad(target, +1))
+        assertEquals(anchorIdx, target.selStart)
+        assertEquals(anchorIdx + 1, target.selEnd)
+        assertEquals("b", target.selectedText())
+
+        // Releasing Shift mid-scrub returns to collapsed cursor mode: next step collapses toward edge
+        controller.setSpaceTrackpadSelectMode(false)
+        assertTrue(controller.stepSpaceTrackpad(target, +1))
+        assertEquals(anchorIdx + 1, target.selStart)
+        assertEquals(anchorIdx + 1, target.selEnd)
+
+        // Engaging Shift again mid-scrub locks anchor at current caret (anchorIdx + 1)
+        val midBounds = controller.setSpaceTrackpadSelectMode(true)
+        assertFalse(midBounds.blockedRight)
+        assertTrue(controller.stepSpaceTrackpad(target, +1))
+        assertEquals("c", target.selectedText())
+        assertFalse(controller.stepSpaceTrackpad(target, +1))
+        controller.finishSpaceTrackpad()
+
+        // 2. Pre-existing normalized selection [6, 11] ("world") extends left on initial left drag and right on initial right drag
+        val extendLeft = FakeTrackpadTarget("Hello world!", initialSelStart = 6, initialCursor = 11)
+        controller.startSpaceTrackpad(extendLeft, selectMode = true)
+        assertTrue(controller.stepSpaceTrackpad(extendLeft, -1))
+        assertEquals(" world", extendLeft.selectedText())
+        // Reversing right shrinks back toward anchor (11)
+        assertTrue(controller.stepSpaceTrackpad(extendLeft, +1))
+        assertEquals("world", extendLeft.selectedText())
+        controller.finishSpaceTrackpad()
+
+        val extendRight = FakeTrackpadTarget("Hello world!", initialSelStart = 6, initialCursor = 11)
+        controller.startSpaceTrackpad(extendRight, selectMode = true)
+        assertTrue(controller.stepSpaceTrackpad(extendRight, +1))
+        assertEquals("world!", extendRight.selectedText())
+        controller.finishSpaceTrackpad()
+
+        // 3. Explicit backward selection reported by editor (selectionStart > selectionEnd) preserves anchor & focus
+        val backward = FakeTrackpadTarget("abcdef", initialSelStart = 4, initialCursor = 2)
+        controller.startSpaceTrackpad(backward, selectMode = true)
+        assertTrue(controller.stepSpaceTrackpad(backward, +1))
+        assertEquals(3, backward.selStart)
+        assertEquals(4, backward.selEnd)
+        controller.finishSpaceTrackpad()
+
+        // 4. Fallback editor without ExtractedText sends Shift-modified DPAD events and clamps at walls
+        val dpadSelect = FakeTrackpadTarget("hi", initialCursor = 2, supportExtractedText = false)
+        controller.startSpaceTrackpad(dpadSelect, selectMode = true)
+        assertTrue(controller.stepSpaceTrackpad(dpadSelect, -1))
+        assertTrue(controller.stepSpaceTrackpad(dpadSelect, -1))
+        // At start wall with "hi" selected, further left Shift-DPAD must stop cleanly
+        assertFalse(controller.stepSpaceTrackpad(dpadSelect, -1))
+        assertEquals(listOf(false to true, false to true), dpadSelect.dpadEvents)
+        // Reversing right while selection is non-empty is still allowed
+        assertTrue(controller.stepSpaceTrackpad(dpadSelect, +1))
+        assertEquals(listOf(false to true, false to true, true to true), dpadSelect.dpadEvents)
+        controller.finishSpaceTrackpad()
+    }
+
+    @Test
+    fun spaceTrackpadScrollerFiresWallHitOncePerContactAndRespectsSyncBounds() {
+        val scroller = InputController.SpaceTrackpadScroller()
+        val stepPx = 10f
+        val hystPx = 3f
+        var cursor = 1
+        val maxCursor = 2
+        var wallHits = 0
+
+        fun step(dir: Int): Boolean {
+            val next = cursor + dir
+            if (next !in 0..maxCursor) return false
+            cursor = next
+            return true
+        }
+
+        scroller.onActivated(downX = 100f, firstMoveX = 111f, stepPx = stepPx)
+        assertEquals(1, scroller.update(111f, stepPx, hystPx, onWallHit = { wallHits++ }, executeStep = ::step))
+        assertEquals(2, cursor)
+        assertEquals(0, wallHits)
+
+        // Pushing into right wall triggers onWallHit exactly once, even across repeated overscroll moves
+        assertEquals(0, scroller.update(122f, stepPx, hystPx, onWallHit = { wallHits++ }, executeStep = ::step))
+        assertEquals(1, wallHits)
+        assertEquals(0, scroller.update(140f, stepPx, hystPx, onWallHit = { wallHits++ }, executeStep = ::step))
+        assertEquals(0, scroller.update(170f, stepPx, hystPx, onWallHit = { wallHits++ }, executeStep = ::step))
+        assertEquals(1, wallHits)
+
+        // Moving away clears the wall so hitting it again fires one new thud
+        assertEquals(1, scroller.update(157f, stepPx, hystPx, onWallHit = { wallHits++ }, executeStep = ::step))
+        assertEquals(1, cursor)
+        assertEquals(1, scroller.update(170f, stepPx, hystPx, onWallHit = { wallHits++ }, executeStep = ::step))
+        assertEquals(2, cursor)
+        assertEquals(0, scroller.update(181f, stepPx, hystPx, onWallHit = { wallHits++ }, executeStep = ::step))
+        assertEquals(2, wallHits)
+
+        // Syncing mid-scrub bounds immediately locks/unlocks wall clamping
+        scroller.syncBounds(InputController.TrackpadBounds(blockedLeft = true, blockedRight = false))
+        assertEquals(0, scroller.update(160f, stepPx, hystPx, onWallHit = { wallHits++ }, executeStep = ::step))
+        assertEquals(2, wallHits)
     }
 
     @Test

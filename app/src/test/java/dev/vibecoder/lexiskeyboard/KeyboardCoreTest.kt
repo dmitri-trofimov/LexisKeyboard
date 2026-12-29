@@ -1316,6 +1316,58 @@ class KeyboardCoreTest {
         state.updateVoiceUiState(visible = true, phase = VoicePhase.CONNECTING)
         assertFalse(state.isAddWordToDictionaryVisible)
     }
+
+    @Test
+    fun shiftTrackpadSelectConsumesHoldPreservesCapsLockAndAvoidsDoubleTapLock() {
+        var nowMs = 1_000L
+        val state = KeyboardState(clockMs = { nowMs })
+
+        // 1. From LOWER: Shift + trackpad select drops back to LOWER on release and never arms double-tap Caps Lock
+        state.onShiftPressed()
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+        assertFalse(state.onShiftTrackpadSelectStarted())
+        nowMs += 80L
+        assertTrue(state.onShiftReleased(cancelled = false))
+        assertEquals(ShiftState.LOWER, state.shiftState)
+        // Immediate next tap within 350 ms enters single SHIFTED, NOT CAPS_LOCK
+        nowMs += 80L
+        state.onShiftPressed()
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+        nowMs += 80L
+        state.onShiftReleased(cancelled = false)
+
+        // 2. From CAPS_LOCK: Shift + trackpad select restores and preserves CAPS_LOCK on release
+        nowMs += 80L
+        state.onShiftPressed()
+        assertEquals(ShiftState.CAPS_LOCK, state.shiftState)
+        state.onShiftReleased(cancelled = false)
+
+        nowMs += 500L
+        state.onShiftPressed()
+        assertEquals(ShiftState.LOWER, state.shiftState)
+        assertTrue(state.onShiftTrackpadSelectStarted())
+        assertEquals(ShiftState.CAPS_LOCK, state.shiftState)
+        assertFalse(state.onShiftReleased(cancelled = false))
+        assertEquals(ShiftState.CAPS_LOCK, state.shiftState)
+
+        // Plain tap without trackpad still exits CAPS_LOCK cleanly
+        nowMs += 500L
+        state.onShiftPressed()
+        assertEquals(ShiftState.LOWER, state.shiftState)
+        state.onShiftReleased(cancelled = false)
+        assertEquals(ShiftState.LOWER, state.shiftState)
+
+        // Mid-scrub re-entry without an active Shift press must not clear auto-caps suppression
+        state.onCursorMoved()
+        state.applyAutoCaps(true)
+        assertEquals(ShiftState.SHIFTED, state.shiftState)
+        state.onShiftPressed() // cancels auto-caps
+        state.onShiftReleased(cancelled = false)
+        assertEquals(ShiftState.LOWER, state.shiftState)
+        assertFalse(state.onShiftTrackpadSelectStarted())
+        state.applyAutoCaps(true)
+        assertEquals(ShiftState.LOWER, state.shiftState)
+    }
 }
 
 private val KeyboardState.Companion.IME_ACTION_NONE_FALLBACK: Int

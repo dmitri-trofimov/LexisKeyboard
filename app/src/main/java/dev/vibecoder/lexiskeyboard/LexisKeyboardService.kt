@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Size
 import android.view.KeyEvent
 import android.view.View
@@ -48,6 +49,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     private var userUnlockedReceiverRegistered: Boolean = false
     private lateinit var personalDictionary: PersonalDictionary
     private lateinit var templateStore: TemplateStore
+    private lateinit var hapticEngine: HapticEngine
     private val typingController: TypingSessionController = TypingSessionController(
         getEngine = { predictionEngine },
         assistant = geminiTextAssistant,
@@ -239,11 +241,13 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             override fun setSelection(start: Int, end: Int): Boolean =
                 currentInputConnection?.setSelection(start, end) == true
 
-            override fun sendDpadHorizontal(moveRight: Boolean) {
+            override fun sendDpadHorizontal(moveRight: Boolean, select: Boolean) {
                 val ic = currentInputConnection ?: return
                 val code = if (moveRight) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
-                ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
-                ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+                val now = SystemClock.uptimeMillis()
+                val meta = if (select) KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON else 0
+                ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0, meta))
+                ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0, meta))
             }
         }
 
@@ -270,6 +274,11 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                 inlineBarView?.requestLayout()
                 keyboardView?.requestLayout()
                 keyboardView?.refreshLayout()
+            }
+            KeyboardSettings.KEY_HAPTIC_FEEDBACK_PRESET -> {
+                if (::hapticEngine.isInitialized) {
+                    hapticEngine.preset = KeyboardSettings.getHapticFeedbackPreset(this)
+                }
             }
             KeyboardSettings.KEY_SUGGESTIONS_ENABLED,
             KeyboardSettings.KEY_AUTOCORRECT_ENABLED,
@@ -315,6 +324,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         personalDictionary = PersonalDictionary.shared(this)
         personalDictionary.addListener(personalDictionaryListener)
         templateStore = TemplateStore.create(this)
+        hapticEngine = HapticEngine.create(this, KeyboardSettings.getHapticFeedbackPreset(this))
         typingController.userUnlocked = userUnlocked
         syncTypingSettingsFromPrefs()
         startPredictionEngineLoader()
@@ -440,6 +450,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             inlineAutofillController = inlineAutofillController,
             listener = this,
             templateStore = templateStore,
+            hapticEngine = hapticEngine,
         )
         val bar = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             InlineAutofillBarView(
@@ -448,6 +459,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                 clipboardController = clipboardController,
                 inlineAutofillController = inlineAutofillController,
                 onQuickPasteTapped = { onQuickPasteTapped() },
+                onChipTapHaptic = { hapticEngine.perform(HapticEvent.MODIFIER_TAP) },
             )
         } else {
             null
@@ -494,6 +506,9 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         val prevPreset = state.heightPreset
         val nextPreset = KeyboardSettings.getKeyboardHeightPreset(this)
         state.setHeightPreset(nextPreset)
+        if (::hapticEngine.isInitialized) {
+            hapticEngine.preset = KeyboardSettings.getHapticFeedbackPreset(this)
+        }
         state.setAutoCapitalizationEnabled(KeyboardSettings.isAutoCapitalizationEnabled(this))
         state.setVoiceInputEnabled(userUnlocked && KeyboardSettings.isVoiceInputEnabled(this))
         state.setTemplatesAvailable(userUnlocked)
@@ -1024,6 +1039,9 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     override fun onShiftReleased(cancelled: Boolean) {
         if (state.onShiftReleased(cancelled = cancelled)) {
             keyboardView?.refreshLayout()
+            if (!cancelled && !inputController.isSpaceTrackpadActive) {
+                syncAutoCapsFromConnection(forceRefresh = true)
+            }
         }
     }
 
@@ -1157,7 +1175,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
-    override fun onBackspace(graphemeCount: Int, isRepeat: Boolean) {
+    override fun onBackspace(graphemeCount: Int, isRepeat: Boolean): Boolean {
         if (voiceInputController.hasActiveComposing) {
             voiceInputController.flushPendingComposing(editorSink)
         }
@@ -1166,7 +1184,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                 state.onTextModified()
                 syncTypingAndTopBarUi()
                 syncAutoCapsFromConnection(forceRefresh = true)
-                return
+                return true
             }
             val predictedPrefix = inputController.deleteBackward(currentInputConnection, graphemeCount = 1)
             typingController.onAfterNormalBackspace(typingEditorAccessor, isRepeat = false)
@@ -1177,10 +1195,11 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             } else {
                 syncAutoCapsFromConnection(forceRefresh = true)
             }
-            return
+            return predictedPrefix?.deleted == true
         }
 
         val remaining = typingController.onBackspaceRepeat(typingEditorAccessor, graphemeCount)
+        val deletedComposing = remaining < graphemeCount
         val predictedPrefix = if (remaining > 0) {
             inputController.deleteBackward(currentInputConnection, graphemeCount = remaining)
         } else {
@@ -1196,6 +1215,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         } else {
             syncAutoCapsFromConnection(forceRefresh = true)
         }
+        return deletedComposing || predictedPrefix?.deleted == true
     }
 
     override fun onBackspaceSwipeStart(): Int {
@@ -1230,16 +1250,22 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
-    override fun onSpaceTrackpadStart(): InputController.TrackpadBounds {
+    override fun onSpaceTrackpadStart(selectMode: Boolean): InputController.TrackpadBounds {
         state.collapseToolbar()
         if (voiceInputController.hasActiveComposing) {
             voiceInputController.flushPendingComposing(editorSink)
         }
+        if (selectMode && state.onShiftTrackpadSelectStarted()) {
+            keyboardView?.refreshLayout()
+        }
         typingController.onCursorTrackpadStarted(typingEditorAccessor)
-        val bounds = inputController.startSpaceTrackpad(spaceTrackpadTarget)
+        val bounds = inputController.startSpaceTrackpad(spaceTrackpadTarget, selectMode = selectMode)
         syncTypingAndTopBarUi()
         return bounds
     }
+
+    override fun onSpaceTrackpadSelectModeChanged(selectMode: Boolean): InputController.TrackpadBounds =
+        inputController.setSpaceTrackpadSelectMode(selectMode)
 
     override fun onSpaceTrackpadStep(direction: Int): Boolean =
         inputController.stepSpaceTrackpad(spaceTrackpadTarget, direction)
@@ -1391,6 +1417,9 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
         typingController.userUnlocked = true
         state.setHeightPreset(KeyboardSettings.getKeyboardHeightPreset(this))
+        if (::hapticEngine.isInitialized) {
+            hapticEngine.preset = KeyboardSettings.getHapticFeedbackPreset(this)
+        }
         state.setAutoCapitalizationEnabled(KeyboardSettings.isAutoCapitalizationEnabled(this))
         state.setVoiceInputEnabled(KeyboardSettings.isVoiceInputEnabled(this))
         state.setTemplatesAvailable(true)

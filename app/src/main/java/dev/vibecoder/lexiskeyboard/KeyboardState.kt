@@ -111,6 +111,7 @@ class KeyboardState(
     private var autoCapsSuppressedForCursor: Boolean = false
     private var shiftHeld: Boolean = false
     private var shiftHoldUsed: Boolean = false
+    private var shiftDownFromCapsLock: Boolean = false
     private var symbolsHeld: Boolean = false
     private var symbolsHoldUsed: Boolean = false
     private var lastShiftDownMs: Long = Long.MIN_VALUE
@@ -223,6 +224,7 @@ class KeyboardState(
         autoCapsSuppressedForCursor = false
         shiftHeld = false
         shiftHoldUsed = false
+        shiftDownFromCapsLock = false
         symbolsHeld = false
         symbolsHoldUsed = false
         lastShiftDownMs = Long.MIN_VALUE
@@ -236,6 +238,7 @@ class KeyboardState(
     fun onShiftPressed() {
         val now = clockMs()
         shiftHoldUsed = false
+        shiftDownFromCapsLock = false
         when (shiftState) {
             ShiftState.LOWER -> {
                 val delta = now - lastShiftReleaseMs
@@ -286,10 +289,31 @@ class KeyboardState(
                 isAutoShifted = false
                 autoCapsSuppressedForCursor = true
                 shiftHeld = false
+                shiftDownFromCapsLock = true
                 lastShiftDownMs = Long.MIN_VALUE
                 lastShiftReleaseMs = Long.MIN_VALUE
             }
         }
+    }
+
+    /**
+     * Marks an active Shift press as a Spacebar trackpad selection modifier so releasing Shift
+     * never arms double-tap Caps Lock and preserves a pre-existing Caps Lock state.
+     * Returns `true` if [shiftState] changed (restoring [ShiftState.CAPS_LOCK]).
+     */
+    fun onShiftTrackpadSelectStarted(): Boolean {
+        if (!shiftHeld && !shiftDownFromCapsLock) return false
+        shiftHoldUsed = true
+        lastShiftDownMs = Long.MIN_VALUE
+        lastShiftReleaseMs = Long.MIN_VALUE
+        autoCapsSuppressedForCursor = false
+        if (shiftDownFromCapsLock) {
+            shiftDownFromCapsLock = false
+            shiftState = ShiftState.CAPS_LOCK
+            isAutoShifted = false
+            return true
+        }
+        return false
     }
 
     /**
@@ -300,6 +324,7 @@ class KeyboardState(
     fun onShiftHoldActivated(): Boolean {
         if (!shiftHeld) return false
         shiftHoldUsed = true
+        shiftDownFromCapsLock = false
         lastShiftDownMs = Long.MIN_VALUE
         lastShiftReleaseMs = Long.MIN_VALUE
         if (shiftState == ShiftState.LOWER) {
@@ -322,6 +347,7 @@ class KeyboardState(
         val downMs = lastShiftDownMs
         shiftHeld = false
         shiftHoldUsed = false
+        shiftDownFromCapsLock = false
         lastShiftDownMs = Long.MIN_VALUE
 
         if (cancelled || wasHoldUsed) {
@@ -347,6 +373,7 @@ class KeyboardState(
 
     fun onCharacterCommitted() {
         autoCapsSuppressedForCursor = false
+        shiftDownFromCapsLock = false
         toolbarExpanded = false
         lastShiftReleaseMs = Long.MIN_VALUE
         if (shiftState == ShiftState.SHIFTED && !shiftHeld) {
@@ -450,6 +477,7 @@ class KeyboardState(
             val wasHoldUsed = shiftHoldUsed
             shiftHeld = false
             shiftHoldUsed = false
+            shiftDownFromCapsLock = false
             lastShiftDownMs = Long.MIN_VALUE
             if (wasHoldUsed && shiftState == ShiftState.SHIFTED) {
                 shiftState = ShiftState.LOWER

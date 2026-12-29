@@ -47,6 +47,18 @@ enum class KeyboardHeightPreset(
     }
 }
 
+enum class HapticFeedbackPreset(val wireValue: String) {
+    OFF("OFF"),
+    LIGHT("LIGHT"),
+    CRISP("CRISP"),
+    ;
+
+    companion object {
+        fun fromStorage(raw: String?): HapticFeedbackPreset =
+            entries.firstOrNull { it.wireValue.equals(raw, ignoreCase = true) } ?: CRISP
+    }
+}
+
 object KeyboardSettings {
 
     private const val PREFS_NAME = "lexis_keyboard_prefs"
@@ -85,6 +97,9 @@ object KeyboardSettings {
 
     const val KEY_KEYBOARD_HEIGHT_PRESET = "keyboard_height_preset"
     val DEFAULT_KEYBOARD_HEIGHT_PRESET = KeyboardHeightPreset.NORMAL
+
+    const val KEY_HAPTIC_FEEDBACK_PRESET = "haptic_feedback_preset"
+    val DEFAULT_HAPTIC_FEEDBACK_PRESET = HapticFeedbackPreset.CRISP
 
     const val KEY_GEMINI_API_KEY_ENC = "gemini_api_key_enc"
 
@@ -177,6 +192,12 @@ object KeyboardSettings {
                         ce.getString(KEY_KEYBOARD_HEIGHT_PRESET, null),
                     ).wireValue,
                 )
+                putString(
+                    KEY_HAPTIC_FEEDBACK_PRESET,
+                    HapticFeedbackPreset.fromStorage(
+                        ce.getString(KEY_HAPTIC_FEEDBACK_PRESET, null),
+                    ).wireValue,
+                )
             }
             devicePrefsSynced = true
         }
@@ -261,6 +282,15 @@ object KeyboardSettings {
 
     fun setKeyboardHeightPreset(context: Context, preset: KeyboardHeightPreset) {
         editNonSensitive(context) { putString(KEY_KEYBOARD_HEIGHT_PRESET, preset.wireValue) }
+    }
+
+    fun getHapticFeedbackPreset(context: Context): HapticFeedbackPreset =
+        HapticFeedbackPreset.fromStorage(
+            readableNonSensitivePrefs(context)?.getString(KEY_HAPTIC_FEEDBACK_PRESET, null),
+        )
+
+    fun setHapticFeedbackPreset(context: Context, preset: HapticFeedbackPreset) {
+        editNonSensitive(context) { putString(KEY_HAPTIC_FEEDBACK_PRESET, preset.wireValue) }
     }
 
     fun getGeminiApiKey(context: Context): String {

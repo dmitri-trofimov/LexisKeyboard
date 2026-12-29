@@ -19,6 +19,11 @@
     <string name="settings_height_compact">Compact</string>
     <string name="settings_height_normal">Normal</string>
     <string name="settings_height_tall">Tall</string>
+    <string name="settings_haptic_title">Haptic feedback</string>
+    <string name="settings_haptic_summary">Mechanical click, picker detents, and trackpad stops</string>
+    <string name="settings_haptic_off">Off</string>
+    <string name="settings_haptic_light">Light</string>
+    <string name="settings_haptic_crisp">Crisp</string>
     <string name="settings_suggestions_title">Word suggestions</string>
     <string name="settings_suggestions_summary">Show completions, next-word predictions, and bilingual English + Estonian suggestions</string>
     <string name="settings_autocorrect_title">Auto-correction</string>

@@ -184,10 +184,12 @@ class LexisSmokeInstrumentedTest {
                 override fun setSelection(start: Int, end: Int): Boolean =
                     realIc.setSelection(start, end)
 
-                override fun sendDpadHorizontal(moveRight: Boolean) {
+                override fun sendDpadHorizontal(moveRight: Boolean, select: Boolean) {
                     val code = if (moveRight) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
-                    realIc.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
-                    realIc.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+                    val now = SystemClock.uptimeMillis()
+                    val meta = if (select) KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON else 0
+                    realIc.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0, meta))
+                    realIc.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0, meta))
                 }
             }
 
@@ -535,18 +537,22 @@ class LexisSmokeInstrumentedTest {
                 override fun onCollapseToolbar() = Unit
                 override fun onAddWordToDictionary() = Unit
                 override fun onTopBarLeftActionTapped() = Unit
-                override fun onBackspace(graphemeCount: Int, isRepeat: Boolean) {
+                override fun onBackspace(graphemeCount: Int, isRepeat: Boolean): Boolean {
                     backspaceCount += graphemeCount
                     state.onTextModified()
+                    return true
                 }
 
                 override fun onBackspaceSwipeStart(): Int = 3
                 override fun onBackspaceSwipeUpdate(step: Int): Boolean = true
                 override fun onBackspaceSwipeEnd(commit: Boolean) = Unit
-                override fun onSpaceTrackpadStart(): InputController.TrackpadBounds {
+                override fun onSpaceTrackpadStart(selectMode: Boolean): InputController.TrackpadBounds {
                     trackpadActive = true
                     return InputController.TrackpadBounds()
                 }
+
+                override fun onSpaceTrackpadSelectModeChanged(selectMode: Boolean): InputController.TrackpadBounds =
+                    InputController.TrackpadBounds()
 
                 override fun onSpaceTrackpadStep(direction: Int): Boolean {
                     trackpadSteps += direction
@@ -1024,11 +1030,12 @@ class LexisSmokeInstrumentedTest {
         override fun onCollapseToolbar() = Unit
         override fun onAddWordToDictionary() = Unit
         override fun onTopBarLeftActionTapped() = Unit
-        override fun onBackspace(graphemeCount: Int, isRepeat: Boolean) = Unit
+        override fun onBackspace(graphemeCount: Int, isRepeat: Boolean): Boolean = false
         override fun onBackspaceSwipeStart(): Int = 0
         override fun onBackspaceSwipeUpdate(step: Int): Boolean = false
         override fun onBackspaceSwipeEnd(commit: Boolean) = Unit
-        override fun onSpaceTrackpadStart(): InputController.TrackpadBounds = InputController.TrackpadBounds()
+        override fun onSpaceTrackpadStart(selectMode: Boolean): InputController.TrackpadBounds = InputController.TrackpadBounds()
+        override fun onSpaceTrackpadSelectModeChanged(selectMode: Boolean): InputController.TrackpadBounds = InputController.TrackpadBounds()
         override fun onSpaceTrackpadStep(direction: Int): Boolean = false
         override fun onSpaceTrackpadEnd() = Unit
         override fun onShiftHoldActivated(): Boolean = false
