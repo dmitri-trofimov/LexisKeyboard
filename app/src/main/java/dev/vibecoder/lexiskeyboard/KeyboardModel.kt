@@ -69,6 +69,7 @@ enum class KeyIcon {
 
 enum class ToolbarTool {
     SETTINGS,
+    ADD_TO_DICTIONARY,
     AI_PROOFREAD,
     CLIPBOARD_HISTORY,
     TEMPLATES,

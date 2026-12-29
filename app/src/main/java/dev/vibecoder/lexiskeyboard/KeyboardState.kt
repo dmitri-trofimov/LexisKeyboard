@@ -54,11 +54,20 @@ class KeyboardState(
     var aiProofreadUiState: AiProofreadUiState = AiProofreadUiState.HIDDEN
         private set
 
+    var addWordToDictionaryAvailable: Boolean = false
+        private set
+
     val isPasswordField: Boolean
         get() = isPasswordInputType(inputType)
 
     val isVoiceInputAvailable: Boolean
         get() = voiceInputEnabled && !isPasswordField && page != KeyboardPage.NUMPAD
+
+    val isAddWordToDictionaryVisible: Boolean
+        get() = addWordToDictionaryAvailable &&
+            !voiceUiState.visible &&
+            !clipboardPanelVisible &&
+            !templatesPanelVisible
 
     fun isShowingWordSuggestions(hasInlineAutofill: Boolean): Boolean =
         !voiceUiState.visible &&
@@ -71,10 +80,12 @@ class KeyboardState(
         evaluation: SuggestionEvaluation,
         hasComposing: Boolean,
         proofreadState: AiProofreadUiState,
+        canAddWord: Boolean = false,
     ) {
         suggestionEvaluation = evaluation
         hasActiveComposingWord = hasComposing
         aiProofreadUiState = proofreadState
+        addWordToDictionaryAvailable = canAddWord
         if (evaluation.isEmpty) {
             toolbarExpanded = false
         }
@@ -201,6 +212,7 @@ class KeyboardState(
         suggestionEvaluation = SuggestionEvaluation.EMPTY
         hasActiveComposingWord = false
         aiProofreadUiState = AiProofreadUiState.HIDDEN
+        addWordToDictionaryAvailable = false
         val inputClass = inputType and TYPE_MASK_CLASS
         page = if (inputClass == TYPE_CLASS_NUMBER || inputClass == TYPE_CLASS_PHONE) {
             KeyboardPage.NUMPAD

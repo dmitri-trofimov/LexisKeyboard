@@ -279,8 +279,9 @@ class PredictionEngine(
 
     /**
      * Evaluates active in-word typing (`taps` / `typedWord`) and produces Yandex-style 1–3 slots:
-     * - Zero raw-prefix echo during normal typing (`willAutoCorrect == false`)
+     * - Zero raw-prefix echo during normal typing of prefixes of known words (`willAutoCorrect == false`)
      * - Center Sapphire pill + left `«typed»` escape chip when `willAutoCorrect == true`
+     * - `«typed»` quick-add chip for eligible OOV words or words under the cursor when [learningAllowed] is true
      */
     fun evaluateComposing(
         language: Language,
@@ -290,6 +291,9 @@ class PredictionEngine(
         autoCorrectEnabled: Boolean,
         restoreRussianYoEnabled: Boolean,
         suppressedAutocorrectWord: String? = null,
+        learningAllowed: Boolean = true,
+        isWordUnderCursor: Boolean = false,
+        afterAutocorrectUndo: Boolean = false,
     ): SuggestionEvaluation {
         if (typedWord.isEmpty()) return SuggestionEvaluation.EMPTY
 
@@ -407,19 +411,20 @@ class PredictionEngine(
             addPersonalMatches(BinaryLexicon.LANG_ET)
         }
 
-        if (rawCandidates.isEmpty()) return SuggestionEvaluation.EMPTY
-
         // Deduplicate by formatted display string (keeping highest score), then sort once
-        val dedupMap = LinkedHashMap<String, ScoredWord>(rawCandidates.size)
-        for (sw in rawCandidates) {
-            val disp = applyCasing(sw.display, casing)
-            val existing = dedupMap[disp]
-            if (existing == null || sw.score > existing.score) {
-                dedupMap[disp] = if (disp == sw.display) sw else sw.copy(display = disp)
+        val ranked = if (rawCandidates.isEmpty()) {
+            emptyList()
+        } else {
+            val dedupMap = LinkedHashMap<String, ScoredWord>(rawCandidates.size)
+            for (sw in rawCandidates) {
+                val disp = applyCasing(sw.display, casing)
+                val existing = dedupMap[disp]
+                if (existing == null || sw.score > existing.score) {
+                    dedupMap[disp] = if (disp == sw.display) sw else sw.copy(display = disp)
+                }
             }
+            dedupMap.values.sortedByDescending { it.score }
         }
-        val ranked = dedupMap.values.sortedByDescending { it.score }
-        if (ranked.isEmpty()) return SuggestionEvaluation.EMPTY
 
         // Whitelist exact surface matches (respecting sentence-start/ALL_CAPS) while allowing saved
         // capitalized or accented personal words (e.g. "Padriku", "Алёна") to auto-restore on Space.
@@ -430,24 +435,11 @@ class PredictionEngine(
         val isWhitelisted = isExactPersonalSurfaceMatch(primaryLangCode) ||
             (language == Language.EN && isExactPersonalSurfaceMatch(BinaryLexicon.LANG_ET))
 
-        val exactEnId = if (language == Language.EN) enLexicon?.findExactSurfaceWordId(typedWord) ?: -1 else -1
-        val exactEtId = if (language == Language.EN) etLexicon?.findExactSurfaceWordId(typedWord) ?: -1 else -1
-        val exactRuId = if (language == Language.RU) ruLexicon?.findExactSurfaceWordId(typedWord) ?: -1 else -1
-
-        val enDawgTier = if (language == Language.EN) enLexicon?.findExactSurfaceInDawg(typedWord) ?: 0 else 0
-        val etDawgTier = if (language == Language.EN) etLexicon?.findExactSurfaceInDawg(typedWord) ?: 0 else 0
-        val ruDawgTier = if (language == Language.RU) ruLexicon?.findExactSurfaceInDawg(typedWord) ?: 0 else 0
-
-        val hasExactEn = exactEnId >= 0 || enDawgTier > 0
-        val hasExactEt = exactEtId >= 0 || etDawgTier > 0 || (language == Language.EN && isValidProductiveEstonianCompound(typedWord))
-        val hasExactRu = exactRuId >= 0 || ruDawgTier > 0 || (language == Language.RU && isValidProductiveRussianCompound(typedWord))
-
-        val top = ranked[0]
-        val secondScore = ranked.getOrNull(1)?.score ?: (top.score - 5f)
+        val top = ranked.firstOrNull()
 
         // Decide conservatively & intelligently whether Space should auto-correct to `top`
         val shouldAutoCorrect = run {
-            if (!autoCorrectEnabled || isWhitelisted || isMixedCamelCase) return@run false
+            if (top == null || !autoCorrectEnabled || isWhitelisted || isMixedCamelCase) return@run false
             if (suppressedAutocorrectWord != null &&
                 suppressedAutocorrectWord.equals(typedWord, ignoreCase = true)
             ) {
@@ -463,6 +455,19 @@ class PredictionEngine(
                 return@run true
             }
             if (typedWord.length < 2) return@run false
+
+            val exactEnId = if (language == Language.EN) enLexicon?.findExactSurfaceWordId(typedWord) ?: -1 else -1
+            val exactEtId = if (language == Language.EN) etLexicon?.findExactSurfaceWordId(typedWord) ?: -1 else -1
+            val exactRuId = if (language == Language.RU) ruLexicon?.findExactSurfaceWordId(typedWord) ?: -1 else -1
+
+            val enDawgTier = if (language == Language.EN) enLexicon?.findExactSurfaceInDawg(typedWord) ?: 0 else 0
+            val etDawgTier = if (language == Language.EN) etLexicon?.findExactSurfaceInDawg(typedWord) ?: 0 else 0
+            val ruDawgTier = if (language == Language.RU) ruLexicon?.findExactSurfaceInDawg(typedWord) ?: 0 else 0
+
+            val hasExactEn = exactEnId >= 0 || enDawgTier > 0
+            val hasExactEt = exactEtId >= 0 || etDawgTier > 0 || (language == Language.EN && isValidProductiveEstonianCompound(typedWord))
+            val hasExactRu = exactRuId >= 0 || ruDawgTier > 0 || (language == Language.RU && isValidProductiveRussianCompound(typedWord))
+            val secondScore = ranked.getOrNull(1)?.score ?: (top.score - 5f)
 
             // 2. Unambiguous diacritic / apostrophe / 'ё' / personal capitalization restoration (0 letter edits)
             if (top.isExactFoldMatch && top.editOps == 0 && !top.isPrefixCompletion) {
@@ -547,7 +552,7 @@ class PredictionEngine(
             top.editCost <= 3.6f && top.score >= -11.8f && (confidenceMargin >= 0.45f || top.score >= -7.8f)
         }
 
-        if (shouldAutoCorrect) {
+        if (shouldAutoCorrect && top != null) {
             val autoCand = SuggestionCandidate(
                 text = top.display,
                 score = top.score,
@@ -579,12 +584,54 @@ class PredictionEngine(
             )
         }
 
+        val isKnownStandardWord = !isMixedCamelCase && isKnownOrPersonalWord(language, typedWord)
+        val isEligibleForAddChip = when {
+            isWordUnderCursor -> !isKnownStandardWord
+            afterAutocorrectUndo -> true
+            else -> !isKnownStandardWord && (
+                (suppressedAutocorrectWord != null && suppressedAutocorrectWord.equals(typedWord, ignoreCase = true)) ||
+                    ranked.none { it.editOps == 0 && it.isPrefixCompletion }
+                )
+        }
+        val includeLiteralAddChip = learningAllowed &&
+            !isWhitelisted &&
+            isEligibleForAddChip &&
+            PersonalDictionary.validateWord(typedWord) == null
+
         // Normal typing (no forced Space replacement):
-        // STRICT RULE: NEVER echo the raw unfinished typed string in any slot!
+        // STRICT RULE: NEVER echo an unfinished raw prefix of a known word in any slot!
         val visibleWords = ranked
             .filter { it.display != typedWord }
-            .take(3)
+            .take(if (includeLiteralAddChip) 2 else 3)
             .map { SuggestionCandidate(text = it.display, score = it.score, langCode = it.langCode) }
+
+        if (includeLiteralAddChip) {
+            val baseScore = visibleWords.firstOrNull()?.score ?: 0f
+            val literalChip = SuggestionCandidate(
+                text = "«$typedWord»",
+                score = baseScore - 0.1f,
+                isLiteralKeep = true,
+                rawCommitText = typedWord,
+                langCode = primaryLangCode,
+            )
+            return when (visibleWords.size) {
+                0 -> SuggestionEvaluation(
+                    slots = listOf(literalChip),
+                    centerIndex = 0,
+                    autoCommitCandidate = null,
+                )
+                1 -> SuggestionEvaluation(
+                    slots = listOf(literalChip, visibleWords[0]),
+                    centerIndex = 1,
+                    autoCommitCandidate = null,
+                )
+                else -> SuggestionEvaluation(
+                    slots = listOf(literalChip, visibleWords[0], visibleWords[1]),
+                    centerIndex = 1,
+                    autoCommitCandidate = null,
+                )
+            }
+        }
 
         return arrangeYandexSlots(visibleWords)
     }

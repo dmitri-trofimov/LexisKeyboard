@@ -58,6 +58,7 @@ class KeyboardView(
         fun onSuggestionTapped(index: Int)
         fun onToggleToolbarExpanded()
         fun onCollapseToolbar()
+        fun onAddWordToDictionary()
         fun onTopBarLeftActionTapped()
         fun onBackspace(graphemeCount: Int = 1, isRepeat: Boolean = false)
         fun onBackspaceSwipeStart(): Int
@@ -90,6 +91,7 @@ class KeyboardView(
         TOGGLE_TOOLBAR,
         DISMISS_EXPANDED_TOOLBAR,
         TOOL_SETTINGS,
+        TOOL_ADD_WORD,
         TOOL_AI,
         TOOL_CLIPBOARD,
         TOOL_TEMPLATES,
@@ -831,6 +833,7 @@ class KeyboardView(
             clipboardPanelVisible = state.clipboardPanelVisible,
             templatesPanelVisible = state.templatesPanelVisible,
             templatesAvailable = state.templatesAvailable,
+            addWordAvailable = state.isAddWordToDictionaryVisible,
             quickPasteAvailable = quickPasteAvail,
             voiceInputAvailable = state.isVoiceInputAvailable,
             aiState = state.aiProofreadUiState,
@@ -1056,6 +1059,21 @@ class KeyboardView(
                                 drawCircle(cx, capCy, capHighlightR, keyPaint)
                             }
                             drawSettingsGearIcon(
+                                canvas = this,
+                                cx = cx,
+                                cy = capCy,
+                                scale = 1.04f * iconPopScale,
+                                color = Theme.TEXT_MOD,
+                                alpha = alpha,
+                            )
+                        }
+                        ToolbarTool.ADD_TO_DICTIONARY -> {
+                            if (activeTopBarTarget == TopBarTarget.TOOL_ADD_WORD) {
+                                keyPaint.color = Theme.KEY_PUNCT_BG
+                                keyPaint.alpha = alpha
+                                drawCircle(cx, capCy, capHighlightR, keyPaint)
+                            }
+                            drawAddDictionaryIcon(
                                 canvas = this,
                                 cx = cx,
                                 cy = capCy,
@@ -1959,6 +1977,7 @@ class KeyboardView(
                     TopBarTarget.TOGGLE_TOOLBAR -> listener.onToggleToolbarExpanded()
                     TopBarTarget.DISMISS_EXPANDED_TOOLBAR -> listener.onCollapseToolbar()
                     TopBarTarget.TOOL_SETTINGS -> listener.onOpenSettings()
+                    TopBarTarget.TOOL_ADD_WORD -> listener.onAddWordToDictionary()
                     TopBarTarget.TOOL_AI -> listener.onTopBarLeftActionTapped()
                     TopBarTarget.TOOL_CLIPBOARD -> listener.onToggleClipboardPanel()
                     TopBarTarget.TOOL_TEMPLATES -> listener.onToggleTemplatesPanel()
@@ -2054,6 +2073,7 @@ class KeyboardView(
 
     private fun toolTargetFor(tool: ToolbarTool): TopBarTarget = when (tool) {
         ToolbarTool.SETTINGS -> TopBarTarget.TOOL_SETTINGS
+        ToolbarTool.ADD_TO_DICTIONARY -> TopBarTarget.TOOL_ADD_WORD
         ToolbarTool.AI_PROOFREAD -> TopBarTarget.TOOL_AI
         ToolbarTool.CLIPBOARD_HISTORY -> TopBarTarget.TOOL_CLIPBOARD
         ToolbarTool.TEMPLATES -> TopBarTarget.TOOL_TEMPLATES
@@ -3231,6 +3251,52 @@ class KeyboardView(
         iconPath.close()
         canvas.drawPath(iconPath, iconStrokePaint)
         canvas.drawCircle(cx, cy, 3.1f * s, iconStrokePaint)
+    }
+
+    private fun drawAddDictionaryIcon(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        scale: Float,
+        color: Int = Theme.TEXT_MOD,
+        alpha: Int = 255,
+    ) {
+        val s = density * scale
+        iconStrokePaint.color = color
+        iconStrokePaint.alpha = alpha
+        iconStrokePaint.strokeWidth = 1.65f * s
+
+        val top = cy - 5.8f * s
+        val bot = cy + 5.6f * s
+        val left = cx - 8.2f * s
+        val spineX = cx - 0.6f * s
+        val right = cx + 7.0f * s
+
+        // Left page (full spread)
+        iconPath.reset()
+        iconPath.moveTo(spineX, top + 1.3f * s)
+        iconPath.quadTo(cx - 4.2f * s, top - 0.5f * s, left, top + 0.7f * s)
+        iconPath.lineTo(left, bot - 0.4f * s)
+        iconPath.quadTo(cx - 4.2f * s, bot - 1.6f * s, spineX, bot + 0.3f * s)
+        canvas.drawPath(iconPath, iconStrokePaint)
+
+        // Center spine
+        canvas.drawLine(spineX, top + 1.3f * s, spineX, bot + 0.3f * s, iconStrokePaint)
+
+        // Right page (stops cleanly above the bottom-right '+' pocket)
+        iconPath.reset()
+        iconPath.moveTo(spineX, top + 1.3f * s)
+        iconPath.quadTo(cx + 3.0f * s, top - 0.5f * s, right, top + 0.7f * s)
+        iconPath.lineTo(right, cy + 0.1f * s)
+        canvas.drawPath(iconPath, iconStrokePaint)
+
+        // Bottom-right '+' badge
+        val px = cx + 5.0f * s
+        val py = cy + 4.7f * s
+        val pr = 3.25f * s
+        iconStrokePaint.strokeWidth = 1.85f * s
+        canvas.drawLine(px - pr, py, px + pr, py, iconStrokePaint)
+        canvas.drawLine(px, py - pr, px, py + pr, iconStrokePaint)
     }
 
     private fun drawAiSparklesIcon(

@@ -1224,6 +1224,98 @@ class KeyboardCoreTest {
         assertEquals(3, res.slotLeftsPx.size)
         assertEquals(3, res.slotRightsPx.size)
     }
+
+    @Test
+    fun addWordCapsuleToolOrderingPanelSuppressionAnd360dpSixToolBounds() {
+        val d = 3.0f
+        val narrow360WidthPx = 360f * d
+        val edgePx = Theme.TOP_BAR_EDGE_MARGIN_DP * d
+
+        // 1. Collapsible 6-tool capsule on a narrow 360 dp phone fits cleanly inside [edge, width - edge]
+        // without overlapping the right-hand ( › ) toggle button
+        val sixToolsCollapsible = LayoutEngine.resolveTopBarLayout(
+            totalWidthPx = narrow360WidthPx,
+            density = d,
+            wordSuggestionsVisible = true,
+            inlineAutofillVisible = false,
+            clipboardPanelVisible = false,
+            templatesPanelVisible = false,
+            templatesAvailable = true,
+            addWordAvailable = true,
+            quickPasteAvailable = true,
+            voiceInputAvailable = true,
+            aiState = AiProofreadUiState.READY,
+            centerIndex = 1,
+            textWidthsAtMaxPx = floatArrayOf(50f * d, 65f * d, 50f * d),
+            textWidthsAtMinPx = floatArrayOf(45f * d, 58f * d, 45f * d),
+        )
+        assertTrue(sixToolsCollapsible.isCollapsible)
+        assertEquals(
+            listOf(
+                ToolbarTool.SETTINGS,
+                ToolbarTool.ADD_TO_DICTIONARY,
+                ToolbarTool.AI_PROOFREAD,
+                ToolbarTool.CLIPBOARD_HISTORY,
+                ToolbarTool.TEMPLATES,
+                ToolbarTool.VOICE_INPUT,
+            ),
+            sixToolsCollapsible.capsuleTools.map { it.tool },
+        )
+        assertTrue(
+            "6-tool expanded capsule left (${sixToolsCollapsible.capsuleExpandedRect.left}) must respect left edge ($edgePx) on 360 dp phone",
+            sixToolsCollapsible.capsuleExpandedRect.left >= edgePx,
+        )
+        assertEquals(narrow360WidthPx - edgePx, sixToolsCollapsible.capsuleExpandedRect.right, 0.01f)
+        for (i in sixToolsCollapsible.capsuleTools.indices) {
+            val rect = sixToolsCollapsible.capsuleTools[i].rect
+            assertEquals(Theme.TOP_BAR_CAPSULE_TOOL_WIDTH_DP * d, rect.width, 0.01f)
+            if (i > 0) {
+                assertEquals(sixToolsCollapsible.capsuleTools[i - 1].rect.right, rect.left, 0.01f)
+            }
+        }
+        assertTrue(
+            "Last tool must stay clear of the right-hand chevron toggle pocket",
+            sixToolsCollapsible.capsuleTools.last().rect.right < sixToolsCollapsible.toggleRect!!.left,
+        )
+
+        // 2. Idle 6-tool capsule (e.g. cursor touching a word with 0 suggestions) on 360 dp phone
+        val sixToolsIdle = LayoutEngine.resolveTopBarLayout(
+            totalWidthPx = narrow360WidthPx,
+            density = d,
+            wordSuggestionsVisible = false,
+            inlineAutofillVisible = false,
+            clipboardPanelVisible = false,
+            addWordAvailable = true,
+            quickPasteAvailable = true,
+            voiceInputAvailable = true,
+            aiState = AiProofreadUiState.READY,
+            centerIndex = 0,
+            textWidthsAtMaxPx = FloatArray(0),
+            textWidthsAtMinPx = FloatArray(0),
+        )
+        assertFalse(sixToolsIdle.isCollapsible)
+        assertEquals(6, sixToolsIdle.capsuleTools.size)
+        assertTrue(sixToolsIdle.capsuleExpandedRect.left >= edgePx)
+        assertTrue(sixToolsIdle.stripRect.right < sixToolsIdle.capsuleExpandedRect.left)
+
+        // 3. Opening Clipboard, Templates, or Voice panel hides ADD_TO_DICTIONARY
+        val state = KeyboardState()
+        state.updateTypingUi(
+            evaluation = SuggestionEvaluation.EMPTY,
+            hasComposing = false,
+            proofreadState = AiProofreadUiState.HIDDEN,
+            canAddWord = true,
+        )
+        assertTrue(state.isAddWordToDictionaryVisible)
+        state.toggleClipboardPanel()
+        assertFalse(state.isAddWordToDictionaryVisible)
+        state.toggleTemplatesPanel()
+        assertFalse(state.isAddWordToDictionaryVisible)
+        state.hideTemplatesPanel()
+        assertTrue(state.isAddWordToDictionaryVisible)
+        state.updateVoiceUiState(visible = true, phase = VoicePhase.CONNECTING)
+        assertFalse(state.isAddWordToDictionaryVisible)
+    }
 }
 
 private val KeyboardState.Companion.IME_ACTION_NONE_FALLBACK: Int

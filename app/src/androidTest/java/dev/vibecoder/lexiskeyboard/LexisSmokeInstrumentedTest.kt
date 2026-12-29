@@ -533,6 +533,7 @@ class LexisSmokeInstrumentedTest {
                 override fun onSuggestionTapped(index: Int) = Unit
                 override fun onToggleToolbarExpanded() = Unit
                 override fun onCollapseToolbar() = Unit
+                override fun onAddWordToDictionary() = Unit
                 override fun onTopBarLeftActionTapped() = Unit
                 override fun onBackspace(graphemeCount: Int, isRepeat: Boolean) {
                     backspaceCount += graphemeCount
@@ -1021,6 +1022,7 @@ class LexisSmokeInstrumentedTest {
         override fun onSuggestionTapped(index: Int) = Unit
         override fun onToggleToolbarExpanded() = Unit
         override fun onCollapseToolbar() = Unit
+        override fun onAddWordToDictionary() = Unit
         override fun onTopBarLeftActionTapped() = Unit
         override fun onBackspace(graphemeCount: Int, isRepeat: Boolean) = Unit
         override fun onBackspaceSwipeStart(): Int = 0

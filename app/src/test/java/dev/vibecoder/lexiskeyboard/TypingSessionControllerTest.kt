@@ -981,10 +981,11 @@ class TypingSessionControllerTest {
         controller.onSpacePressed(editor) { false }
         assertEquals("Live on Padriku ", editor.visibleText)
 
-        // One-tap Backspace reverts to literal "padriku" and Space commits lowercase once without overwriting "Padriku"
+        // One-tap Backspace reverts to literal "padriku", keeps «padriku» available, and Space commits lowercase once without overwriting "Padriku"
         assertTrue(controller.onBackspacePressed(editor))
         assertEquals("Live on padriku", editor.visibleText)
         assertNull(controller.currentEvaluation.autoCommitCandidate)
+        assertTrue(controller.currentEvaluation.slots.any { it.isLiteralKeep && it.text == "«padriku»" })
 
         controller.onSpacePressed(editor) { false }
         assertEquals("Live on padriku ", editor.visibleText)
@@ -1215,12 +1216,17 @@ class TypingSessionControllerTest {
         assertEquals("", editor.composing)
         assertEquals(liveTebeSlots, controller.currentEvaluation.slots.map { it.text })
 
-        // Typo & 'ё' words under cursor show primary repair in center WITHOUT Sapphire auto-commit or «…» chip
+        // Known word 'тебе' under cursor never shows «тебе»
+        assertFalse(controller.currentEvaluation.slots.any { it.isLiteralKeep })
+
+        // Unknown/typo & 'ё' words under cursor keep primary repair in center WITHOUT Sapphire auto-commit
+        // while offering in-place «word» learning in slot 0
         val typoEditor = FakeEditor().apply { setCursor("привет те", "бк") }
         controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, typoEditor)
         assertEquals("", typoEditor.composing)
         assertNull(controller.currentEvaluation.autoCommitCandidate)
-        assertFalse(controller.currentEvaluation.slots.any { it.isLiteralKeep })
+        assertEquals("«тебк»", controller.currentEvaluation.slots[0].text)
+        assertTrue(controller.currentEvaluation.slots[0].isLiteralKeep)
         assertEquals(
             "тебе",
             controller.currentEvaluation.slots[controller.currentEvaluation.centerIndex].text,
@@ -1458,5 +1464,177 @@ class TypingSessionControllerTest {
         assertEquals("тебе", controller.onSuggestionSlotTapped(tebeNavIdx, navEditor) { false })
         navEditor.setCursor("привет тебе", " и тебе друг")
         assertFalse(controller.onSelectionUpdated(18, 18, 11, 11, -1, -1, navEditor))
+    }
+
+    @Test
+    fun quickAddChipAfterUndoInPlaceCursorLearningAndCapsuleAddTool() {
+        val dict = PersonalDictionary()
+        val engine = newEngine(dict)
+        var uiCallbacks = 0
+        val controller = TypingSessionController(
+            getEngine = { engine },
+            onUiStateChanged = { uiCallbacks++ },
+        )
+
+        // 1. Backspace after Space autocorrection keeps «word» in slot 0 while suppressing forced Space replacement
+        val undoEditor = FakeEditor()
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, undoEditor)
+        for (ch in "aitah") controller.onTextKeyCommitted(ch.toString(), undoEditor)
+        assertEquals("«aitah»", controller.currentEvaluation.slots[0].text)
+        controller.onSpacePressed(undoEditor) { false }
+        assertEquals("aitäh ", undoEditor.visibleText)
+
+        assertTrue(controller.onBackspacePressed(undoEditor))
+        assertEquals("aitah", undoEditor.composing)
+        assertNull(controller.currentEvaluation.autoCommitCandidate)
+        assertEquals("«aitah»", controller.currentEvaluation.slots[0].text)
+        assertTrue(controller.currentEvaluation.slots[0].isLiteralKeep)
+
+        // Tapping «aitah» after undo saves it and commits "aitah " with phantom space
+        assertEquals("aitah ", controller.onSuggestionSlotTapped(0, undoEditor) { false })
+        assertEquals("aitah ", undoEditor.visibleText)
+        assertTrue(dict.isWhitelisted("aitah", BinaryLexicon.LANG_EN))
+        controller.onTextKeyCommitted("!", undoEditor)
+        assertEquals("aitah!", undoEditor.visibleText)
+
+        // Backspace after Space on a KNOWN word ("привет ") re-attaches without spamming «привет»
+        val knownReattachEditor = FakeEditor()
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, knownReattachEditor)
+        for (ch in "привет") controller.onTextKeyCommitted(ch.toString(), knownReattachEditor)
+        controller.onSpacePressed(knownReattachEditor) { false }
+        assertTrue(controller.onBackspacePressed(knownReattachEditor))
+        assertEquals("привет", knownReattachEditor.composing)
+        assertFalse(controller.currentEvaluation.slots.any { it.isLiteralKeep })
+
+        // 2. Word-under-cursor on 0-candidate OOV ("квазитроник") & prefix homograph ("чело") learns IN PLACE
+        val cursorOovEditor = FakeEditor().apply { setCursor("новый квази", "троник работает") }
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, cursorOovEditor)
+        assertEquals(1, controller.currentEvaluation.slots.size)
+        assertEquals("«квазитроник»", controller.currentEvaluation.slots[0].text)
+        assertTrue(controller.canAddCurrentWordToDictionary)
+
+        val callbacksBeforeTap = uiCallbacks
+        val committedInPlace = controller.onSuggestionSlotTapped(0, cursorOovEditor) { false }
+        assertNull("In-place learning on cursor word must not insert text or spaces", committedInPlace)
+        assertEquals("новый квазитроник работает", cursorOovEditor.visibleText)
+        assertEquals("троник работает", cursorOovEditor.afterText)
+        assertTrue(dict.isWhitelisted("квазитроник", BinaryLexicon.LANG_RU))
+        assertEquals(listOf("квазитроник" to 1), dict.nextWordsAfter("новый", BinaryLexicon.LANG_RU))
+        assertTrue(controller.currentEvaluation.isEmpty)
+        assertFalse("ADD_TO_DICTIONARY must disappear immediately once exact form is saved", controller.canAddCurrentWordToDictionary)
+        assertTrue(uiCallbacks > callbacksBeforeTap)
+
+        // Unknown prefix token under cursor ("клави" while "клавиатура" exists) learns in-place without replacing
+        val cursorPrefixEditor = FakeEditor().apply { setCursor("это кла", "ви") }
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, cursorPrefixEditor)
+        assertEquals("«клави»", controller.currentEvaluation.slots[0].text)
+        assertNull(controller.onSuggestionSlotTapped(0, cursorPrefixEditor) { false })
+        assertEquals("это клави", cursorPrefixEditor.visibleText)
+        assertTrue(dict.isWhitelisted("клави", BinaryLexicon.LANG_RU))
+        assertFalse(controller.currentEvaluation.slots.any { it.isLiteralKeep })
+        assertFalse(controller.canAddCurrentWordToDictionary)
+
+        // 3. Capsule ADD_TO_DICTIONARY availability & tap behavior (composing custom-cased known word "Sky" + cursor word)
+        val skyEditor = FakeEditor("Hello ")
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, skyEditor)
+        assertFalse(controller.canAddCurrentWordToDictionary)
+        controller.onTextKeyCommitted("S", skyEditor)
+        assertFalse("1-char word must not enable ADD_TO_DICTIONARY", controller.canAddCurrentWordToDictionary)
+        controller.onTextKeyCommitted("k", skyEditor)
+        controller.onTextKeyCommitted("y", skyEditor)
+        assertTrue("Known lowercase word typed with custom casing 'Sky' must enable ADD_TO_DICTIONARY", controller.canAddCurrentWordToDictionary)
+
+        val skyCommitted = controller.onAddCurrentWordToDictionary(skyEditor) { false }
+        assertEquals("Sky ", skyCommitted)
+        assertEquals("Hello Sky ", skyEditor.visibleText)
+        assertEquals("Sky", dict.findWord("Sky", BinaryLexicon.LANG_EN)?.display)
+        assertEquals(listOf("Sky" to 1), dict.nextWordsAfter("hello", BinaryLexicon.LANG_EN))
+        assertFalse(controller.canAddCurrentWordToDictionary)
+        // Phantom space absorbs punctuation after capsule add while composing
+        controller.onTextKeyCommitted(".", skyEditor)
+        assertEquals("Hello Sky.", skyEditor.visibleText)
+
+        // Re-typing exact saved "Sky" keeps canAddCurrentWordToDictionary false, while lowercase "sky" allows casing update
+        controller.onSpacePressed(skyEditor) { false }
+        for (ch in "Sky") controller.onTextKeyCommitted(ch.toString(), skyEditor)
+        assertFalse(controller.canAddCurrentWordToDictionary)
+        controller.onSpacePressed(skyEditor) { false }
+        for (ch in "sky") controller.onTextKeyCommitted(ch.toString(), skyEditor)
+        assertTrue(controller.canAddCurrentWordToDictionary)
+
+        // Cursor word with 0 suggestions (e.g. a known word not yet in PersonalDictionary) still enables capsule add & learns in place
+        val cursorKnownEditor = FakeEditor().apply { setCursor("my ", "friend") }
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, cursorKnownEditor)
+        assertTrue(controller.canAddCurrentWordToDictionary)
+        assertNull(controller.onAddCurrentWordToDictionary(cursorKnownEditor) { false })
+        assertEquals("my friend", cursorKnownEditor.visibleText)
+        assertEquals("friend", dict.findWord("friend", BinaryLexicon.LANG_EN)?.display)
+        assertEquals(listOf("friend" to 1), dict.nextWordsAfter("my", BinaryLexicon.LANG_EN))
+        assertFalse(controller.canAddCurrentWordToDictionary)
+
+        // 4. Capsule ADD_TO_DICTIONARY is strictly suppressed in Incognito, locked Direct Boot, Password, and Numpad
+        val guardEditor = FakeEditor().apply { setCursor("", "Padriku") }
+        controller.onStartInput(
+            inputType = KeyboardState.TYPE_CLASS_TEXT,
+            imeOptions = TypingSessionController.IME_FLAG_NO_PERSONALIZED_LEARNING,
+            language = Language.EN,
+            page = KeyboardPage.LETTERS,
+            editor = guardEditor,
+        )
+        assertFalse(controller.canAddCurrentWordToDictionary)
+
+        controller.userUnlocked = false
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, guardEditor)
+        assertFalse(controller.canAddCurrentWordToDictionary)
+        controller.userUnlocked = true
+
+        controller.onStartInput(
+            inputType = KeyboardState.TYPE_CLASS_TEXT or AutoCapitalizer.TYPE_TEXT_VARIATION_PASSWORD,
+            imeOptions = 0,
+            language = Language.EN,
+            page = KeyboardPage.LETTERS,
+            editor = guardEditor,
+        )
+        assertFalse(controller.canAddCurrentWordToDictionary)
+
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.NUMPAD, guardEditor)
+        assertFalse(controller.canAddCurrentWordToDictionary)
+
+        // 5. Ineligible auto-correct tokens ('i' -> 'I', trailing connector 'еще-' -> 'ещё') render «…»
+        // and never save invalid entries into PersonalDictionary
+        val singleIEditor = FakeEditor("Today ")
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, singleIEditor)
+        controller.onTextKeyCommitted("i", singleIEditor)
+        assertEquals("I", controller.currentEvaluation.autoCommitCandidate?.text)
+        assertEquals("«i»", controller.currentEvaluation.slots[0].text)
+        assertEquals("i ", controller.onSuggestionSlotTapped(0, singleIEditor) { false })
+        assertEquals("Today i ", singleIEditor.visibleText)
+        assertFalse(dict.isWhitelisted("i", BinaryLexicon.LANG_EN))
+
+        val trailingHyphenEditor = FakeEditor()
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, trailingHyphenEditor)
+        for (ch in "еще-") controller.onTextKeyCommitted(ch.toString(), trailingHyphenEditor)
+        assertEquals("ещё", controller.currentEvaluation.autoCommitCandidate?.text)
+        assertEquals("«еще-»", controller.currentEvaluation.slots[0].text)
+        assertEquals("еще- ", controller.onSuggestionSlotTapped(0, trailingHyphenEditor) { false })
+        assertFalse(dict.isWhitelisted("еще-", BinaryLexicon.LANG_RU))
+
+        // 6. Backspace undo of bilingual homograph auto-correction ("Ma olen tool" -> "tööl " -> Backspace)
+        // keeps «tool» available even though "tool" is a known English word
+        val etHomographEditor = FakeEditor("Ma olen ")
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, etHomographEditor)
+        for (ch in "tool") controller.onTextKeyCommitted(ch.toString(), etHomographEditor)
+        assertEquals("tööl", controller.currentEvaluation.autoCommitCandidate?.text)
+        controller.onSpacePressed(etHomographEditor) { false }
+        assertEquals("Ma olen tööl ", etHomographEditor.visibleText)
+        assertTrue(controller.onBackspacePressed(etHomographEditor))
+        assertEquals("«tool»", controller.currentEvaluation.slots[0].text)
+
+        // Duplicate onAddCurrentWordToDictionary call on an already-saved exact cursor word is a safe no-op
+        val savedCountBefore = dict.findWord("friend", BinaryLexicon.LANG_EN)?.count ?: 0
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, cursorKnownEditor)
+        assertFalse(controller.canAddCurrentWordToDictionary)
+        assertNull(controller.onAddCurrentWordToDictionary(cursorKnownEditor) { false })
+        assertEquals(savedCountBefore, dict.findWord("friend", BinaryLexicon.LANG_EN)?.count)
     }
 }

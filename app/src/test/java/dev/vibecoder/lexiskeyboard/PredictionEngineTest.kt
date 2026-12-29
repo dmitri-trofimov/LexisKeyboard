@@ -582,4 +582,117 @@ class PredictionEngineTest {
         )
         assertEquals("Pärk", etPark.autoCommitCandidate?.text)
     }
+
+    @Test
+    fun oovComposingAndWordUnderCursorShowSmartQuickAddChipWithoutRawPrefixEcho() {
+        val personal = PersonalDictionary(backingPrefs = null)
+        val engine = newEngine(personal)
+
+        // 1. Pure OOV word with 0 dictionary candidates returns single centered [«квазитроник»]
+        val zeroCandOov = "квазитроник"
+        assertFalse(engine.isKnownDictionaryWord(Language.RU, zeroCandOov))
+        val zeroEval = engine.evaluateComposing(
+            language = Language.RU,
+            typedWord = zeroCandOov,
+            taps = tapsFor(engine, Language.RU, zeroCandOov),
+            recentWords = emptyList(),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+        )
+        assertFalse("Zero-candidate OOV word must still offer «word» chip", zeroEval.isEmpty)
+        assertNull(zeroEval.autoCommitCandidate)
+        assertEquals(0, zeroEval.centerIndex)
+        assertEquals(1, zeroEval.slots.size)
+        assertEquals("«$zeroCandOov»", zeroEval.slots[0].text)
+        assertEquals(zeroCandOov, zeroEval.slots[0].rawCommitText)
+        assertTrue(zeroEval.slots[0].isLiteralKeep)
+
+        // Incognito / locked learningAllowed=false suppresses «word» when shouldAutoCorrect=false
+        // while keeping «word» literal escape when shouldAutoCorrect=true
+        val zeroIncog = engine.evaluateComposing(
+            language = Language.RU,
+            typedWord = zeroCandOov,
+            taps = tapsFor(engine, Language.RU, zeroCandOov),
+            recentWords = emptyList(),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+            learningAllowed = false,
+        )
+        assertTrue(zeroIncog.isEmpty)
+
+        val autoIncog = engine.evaluateComposing(
+            language = Language.EN,
+            typedWord = "aitah",
+            taps = tapsFor(engine, Language.EN, "aitah"),
+            recentWords = emptyList(),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+            learningAllowed = false,
+        )
+        assertEquals("aitäh", autoIncog.autoCommitCandidate?.text)
+        assertEquals("«aitah»", autoIncog.slots[0].text)
+
+        // 2. OOV word with fuzzy candidates (no 0-edit prefix completions) places «word» at slot 0
+        // and keeps primary repair in center slot 1
+        val fuzzyOov = "крамиров"
+        assertFalse(engine.isKnownDictionaryWord(Language.RU, fuzzyOov))
+        val fuzzyEval = engine.evaluateComposing(
+            language = Language.RU,
+            typedWord = fuzzyOov,
+            taps = tapsFor(engine, Language.RU, fuzzyOov),
+            recentWords = emptyList(),
+            autoCorrectEnabled = false,
+            restoreRussianYoEnabled = true,
+        )
+        assertNull(fuzzyEval.autoCommitCandidate)
+        assertEquals("«$fuzzyOov»", fuzzyEval.slots[0].text)
+        assertTrue(fuzzyEval.slots[0].isLiteralKeep)
+        assertTrue("Expected fuzzy repair candidates alongside «$fuzzyOov»", fuzzyEval.slots.size >= 2)
+        assertEquals(1, fuzzyEval.centerIndex)
+        assertFalse(fuzzyEval.slots[1].isLiteralKeep)
+
+        // 3. Word-under-cursor on unknown prefix token ("клави" while "клавиатура" exists) shows «клави»
+        // whereas actively typing prefix "клави" never echoes «клави»
+        assertFalse(engine.isKnownDictionaryWord(Language.RU, "клави"))
+        val composingPrefix = engine.evaluateComposing(
+            language = Language.RU,
+            typedWord = "клави",
+            taps = tapsFor(engine, Language.RU, "клави"),
+            recentWords = emptyList(),
+            autoCorrectEnabled = true,
+            restoreRussianYoEnabled = true,
+            isWordUnderCursor = false,
+        )
+        assertFalse(composingPrefix.slots.any { it.isLiteralKeep })
+        assertTrue(composingPrefix.slots.any { it.text.startsWith("клавиатур", ignoreCase = true) })
+
+        val cursorPrefix = engine.evaluateComposing(
+            language = Language.RU,
+            typedWord = "клави",
+            taps = tapsFor(engine, Language.RU, "клави"),
+            recentWords = emptyList(),
+            autoCorrectEnabled = false,
+            restoreRussianYoEnabled = true,
+            suppressedAutocorrectWord = "клави",
+            isWordUnderCursor = true,
+        )
+        assertNull(cursorPrefix.autoCommitCandidate)
+        assertEquals("«клави»", cursorPrefix.slots[0].text)
+        assertTrue(cursorPrefix.slots[0].isLiteralKeep)
+        assertEquals(1, cursorPrefix.centerIndex)
+
+        // Once saved in PersonalDictionary, «клави» disappears immediately
+        personal.learnWord("клави", BinaryLexicon.LANG_RU)
+        val savedCursorEval = engine.evaluateComposing(
+            language = Language.RU,
+            typedWord = "клави",
+            taps = tapsFor(engine, Language.RU, "клави"),
+            recentWords = emptyList(),
+            autoCorrectEnabled = false,
+            restoreRussianYoEnabled = true,
+            suppressedAutocorrectWord = "клави",
+            isWordUnderCursor = true,
+        )
+        assertFalse(savedCursorEval.slots.any { it.isLiteralKeep })
+    }
 }

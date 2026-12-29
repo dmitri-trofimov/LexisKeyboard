@@ -181,6 +181,7 @@ object LayoutEngine {
         clipboardPanelVisible: Boolean,
         templatesPanelVisible: Boolean = false,
         templatesAvailable: Boolean = true,
+        addWordAvailable: Boolean = false,
         quickPasteAvailable: Boolean,
         voiceInputAvailable: Boolean,
         aiState: AiProofreadUiState,
@@ -206,8 +207,11 @@ object LayoutEngine {
             (aiState == AiProofreadUiState.LOADING || aiState == AiProofreadUiState.UNDO_AVAILABLE)
 
         // Build right-anchored capsule tools in consistent left-to-right order
-        val capsuleToolTypes = ArrayList<ToolbarTool>(5)
+        val capsuleToolTypes = ArrayList<ToolbarTool>(6)
         capsuleToolTypes.add(ToolbarTool.SETTINGS)
+        if (!panelOpen && addWordAvailable) {
+            capsuleToolTypes.add(ToolbarTool.ADD_TO_DICTIONARY)
+        }
         if (!panelOpen && aiState != AiProofreadUiState.HIDDEN && !aiPinnedLeft) {
             capsuleToolTypes.add(ToolbarTool.AI_PROOFREAD)
         }

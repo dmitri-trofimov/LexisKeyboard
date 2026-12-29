@@ -703,6 +703,18 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         keyboardView?.onTypingUiChanged()
     }
 
+    override fun onAddWordToDictionary() {
+        state.collapseToolbar()
+        val committed = typingController.onAddCurrentWordToDictionary(
+            editor = typingEditorAccessor,
+            shouldCapitalizeNextEvaluator = { suffix -> evaluateAutoCapsForUpcomingCommit(suffix) },
+        )
+        if (committed != null) {
+            updateAutoCapsAfterCommittedSuffix(committed)
+        }
+        syncTypingAndTopBarUi()
+    }
+
     override fun onTopBarLeftActionTapped() {
         state.collapseToolbar()
         val handledByAi = typingController.onTopLeftAiOrSettingsTapped(typingEditorAccessor)
@@ -723,8 +735,8 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         )
         if (committed != null) {
             updateAutoCapsAfterCommittedSuffix(committed)
-            syncTypingAndTopBarUi()
         }
+        syncTypingAndTopBarUi()
     }
 
     override fun onOpenSettings() {
@@ -1301,7 +1313,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             typingController.onEnterOrExternalInsertion(typingEditorAccessor, finalizeFirst = false)
         }
         scheduleQuickPasteExpiryIfNeeded()
-        syncTopBarUi()
+        syncTypingAndTopBarUi()
     }
 
     private fun startPredictionEngineLoader() {
@@ -1406,6 +1418,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             evaluation = typingController.currentEvaluation,
             hasComposing = typingController.hasActiveComposing,
             proofreadState = typingController.aiProofreadUiState,
+            canAddWord = typingController.canAddCurrentWordToDictionary,
         )
         syncInlineStripState()
         keyboardView?.onTypingUiChanged()
