@@ -156,6 +156,9 @@ object Theme {
     const val DOUBLE_TAP_SHIFT_MS: Long = 350L
     const val DOUBLE_TAP_SHIFT_MAX_HOLD_MS: Long = 400L
     const val LONG_PRESS_DELAY_MS: Long = 250L
+    const val POPUP_CANCEL_BOTTOM_MARGIN_DP: Float = 20.0f
+    const val POPUP_CANCEL_ORIGIN_DOWN_DP: Float = 28.0f
+    const val POPUP_CANCEL_OUTER_MARGIN_DP: Float = 44.0f
     const val BACKSPACE_INITIAL_DELAY_MS: Long = 350L
     const val BACKSPACE_REPEAT_INTERVAL_MS: Long = 55L
     const val BACKSPACE_SWIPE_ACTIVATION_DP: Float = 16.0f

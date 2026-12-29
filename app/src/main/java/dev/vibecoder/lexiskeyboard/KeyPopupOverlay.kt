@@ -14,7 +14,6 @@ import android.view.View
 import android.view.animation.DecelerateInterpolator
 import android.widget.PopupWindow
 import androidx.core.graphics.withClip
-import kotlin.math.floor
 import kotlin.math.roundToInt
 
 class KeyPopupOverlay(private val context: Context) {
@@ -42,10 +41,12 @@ class KeyPopupOverlay(private val context: Context) {
     }
 
     private var resolvedLayout: PopupSpec.ResolvedLayout? = null
-    private var selectedRow: Int = 0
-    private var selectedCol: Int = 0
+    private var selectedRow: Int = NO_SELECTION
+    private var selectedCol: Int = NO_SELECTION
     private var popupLeftInAnchor: Float = 0f
     private var popupTopInAnchor: Float = 0f
+    private var anchorKeyBottomInAnchor: Float = 0f
+    private var pickerOriginYInAnchor: Float = 0f
     private var innerWidthPx: Float = 0f
     private var cellHeightPx: Float = 0f
     private var padPx: Float = 0f
@@ -106,7 +107,12 @@ class KeyPopupOverlay(private val context: Context) {
         notifyShowingIfChanged()
     }
 
-    fun showPicker(anchor: View, keyRect: RectBox, spec: PopupSpec) {
+    fun showPicker(
+        anchor: View,
+        keyRect: RectBox,
+        spec: PopupSpec,
+        originYInAnchor: Float = keyRect.centerY,
+    ) {
         if (!anchor.isAttachedToWindow || anchor.windowToken == null || anchor.width <= 0) return
         mainHandler.removeCallbacks(idleDismissRunnable)
         expandAnimator.cancel()
@@ -143,6 +149,8 @@ class KeyPopupOverlay(private val context: Context) {
 
         popupLeftInAnchor = left
         popupTopInAnchor = top
+        anchorKeyBottomInAnchor = keyRect.bottom
+        pickerOriginYInAnchor = originYInAnchor
         animTargetRect.set(left, top, left + popupW, top + popupH)
 
         if (hasCurrentAnchorRect && contentVisible && popupWindow.isShowing) {
@@ -182,17 +190,18 @@ class KeyPopupOverlay(private val context: Context) {
 
     fun updateSelection(pointerXInAnchor: Float, pointerYInAnchor: Float) {
         val layout = resolvedLayout ?: return
-        val rowCount = layout.rows.size
-        val newRow = if (rowCount == 1) {
-            0
-        } else {
-            val relY = pointerYInAnchor - (popupTopInAnchor + padPx)
-            floor(relY / cellHeightPx).toInt().coerceIn(0, rowCount - 1)
-        }
-        val cols = layout.rows[newRow].size
-        val rowCellW = innerWidthPx / cols
-        val relX = pointerXInAnchor - (popupLeftInAnchor + padPx)
-        val newCol = floor(relX / rowCellW).toInt().coerceIn(0, cols - 1)
+        val hit = layout.resolveCell(
+            pointerX = pointerXInAnchor,
+            pointerY = pointerYInAnchor,
+            popupTop = popupTopInAnchor,
+            cellHeightPx = cellHeightPx,
+            padPx = padPx,
+            anchorKeyBottom = anchorKeyBottomInAnchor,
+            originY = pickerOriginYInAnchor,
+            density = density,
+        )
+        val newRow = hit?.first ?: NO_SELECTION
+        val newCol = hit?.second ?: NO_SELECTION
         if (newRow != selectedRow || newCol != selectedCol) {
             selectedRow = newRow
             selectedCol = newCol
@@ -200,7 +209,10 @@ class KeyPopupOverlay(private val context: Context) {
         }
     }
 
-    fun selectedText(): String? = resolvedLayout?.charAt(selectedRow, selectedCol)
+    fun selectedText(): String? {
+        if (selectedRow < 0 || selectedCol < 0) return null
+        return resolvedLayout?.charAt(selectedRow, selectedCol)
+    }
 
     /**
      * Hides the drawn preview/picker immediately while keeping the non-touchable overlay window
@@ -442,6 +454,7 @@ class KeyPopupOverlay(private val context: Context) {
             val originCy = targetRect.top + pad + (defRow + 0.5f) * cellH
             val spread = 0.45f + 0.55f * p
             val secondaryAlpha = ((0.25f + 0.75f * p) * 255f).roundToInt().coerceIn(0, 255)
+            val cancelled = selRow < 0 || selCol < 0
 
             clipPath.rewind()
             clipPath.addRoundRect(currentRect, cornerRadius, cornerRadius, Path.Direction.CW)
@@ -462,7 +475,8 @@ class KeyPopupOverlay(private val context: Context) {
                             cellRect.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
                             drawRoundRect(cellRect, cellCornerRadius, cellCornerRadius, selPaint)
                         }
-                        textPaint.alpha = if (r == defRow && c == defCol) 255 else secondaryAlpha
+                        val baseAlpha = if (r == defRow && c == defCol) 255 else secondaryAlpha
+                        textPaint.alpha = if (cancelled) (baseAlpha * 0.55f).roundToInt() else baseAlpha
                         drawText(row[c], cx, cy + baselineShift, textPaint)
                     }
                 }
@@ -499,6 +513,7 @@ class KeyPopupOverlay(private val context: Context) {
     }
 
     companion object {
+        private const val NO_SELECTION: Int = -1
         private const val TOP_HEADROOM_DP: Float = 88f
         private const val PICKER_UNFURL_DURATION_MS: Long = 135L
         private const val IDLE_WINDOW_DISMISS_MS: Long = 1_500L

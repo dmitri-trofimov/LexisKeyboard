@@ -412,7 +412,7 @@ class KeyboardView(
         pickerOriginY = lastTouchY
         pickerUnlockedMove = false
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        popupOverlay.showPicker(this, key.drawRect, popup)
+        popupOverlay.showPicker(this, key.drawRect, popup, pickerOriginY)
         invalidate()
     }
 
@@ -2528,7 +2528,7 @@ class KeyboardView(
     }
 
     private fun scheduleKeyLongPressIfApplicable(key: PlacedKey) {
-        if (key.spec.popup != null) {
+        if (!inShiftDrag && key.spec.popup != null) {
             postDelayed(longPressRunnable, Theme.LONG_PRESS_DELAY_MS)
         }
     }
@@ -2555,8 +2555,10 @@ class KeyboardView(
         } else if (wasDeferredBackspace && commit) {
             listener.onBackspace(graphemeCount = 1, isRepeat = false)
         } else if (commit) {
-            if (pickedText != null) {
-                listener.onCommitText(pickedText)
+            if (wasPicker) {
+                if (pickedText != null) {
+                    listener.onCommitText(pickedText)
+                }
             } else if (key != null && !wasConsumed) {
                 if (key.spec.action == KeyAction.Shift) {
                     // Sliding from an adjacent key onto Shift lifts immediately; release Shift so shiftHeld cannot stick

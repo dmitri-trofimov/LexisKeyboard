@@ -525,6 +525,141 @@ class KeyboardCoreTest {
     }
 
     @Test
+    fun longPressPickerDragOutCancelsAndReturningRestoresSelection() {
+        val d = 2.5f
+        val containerW = 411f * d
+        val cellW = 46f * d
+        val cellH = 54f * d
+        val pad = 5f * d
+        val margin = 4f * d
+        val keyCenterX = 225f * d
+        val keyTop = 100f * d
+        val keyBottom = 147.2f * d
+        val originY = 124f * d
+        val popupTop = keyTop - (cellH + 2f * pad) - 8f * d
+
+        // Russian 'г' -> [ґ, ғ, ѓ]
+        val popup = PopupSpec.ofAlternates(listOf("ґ", "ғ", "ѓ"))
+        val resolved = popup.resolveForKey(keyCenterX, containerW, cellW, pad, margin)
+
+        // Horizontal slide at key level stays active and selects neighboring cells
+        val insideHit = resolved.resolveCell(
+            pointerX = keyCenterX,
+            pointerY = originY,
+            popupTop = popupTop,
+            cellHeightPx = cellH,
+            padPx = pad,
+            anchorKeyBottom = keyBottom,
+            originY = originY,
+            density = d,
+        )
+        assertNotNull(insideHit)
+        assertEquals("ґ", resolved.charAt(insideHit!!.first, insideHit.second))
+
+        // Dragging down onto the next row cancels selection
+        val downCancel = resolved.resolveCell(
+            pointerX = keyCenterX,
+            pointerY = keyBottom + (Theme.POPUP_CANCEL_BOTTOM_MARGIN_DP + 4f) * d,
+            popupTop = popupTop,
+            cellHeightPx = cellH,
+            padPx = pad,
+            anchorKeyBottom = keyBottom,
+            originY = originY,
+            density = d,
+        )
+        assertNull(downCancel)
+
+        // Starting near the bottom edge of the key requires dragging at least POPUP_CANCEL_ORIGIN_DOWN_DP down
+        val lowOriginY = keyBottom - 2f * d
+        val smallSlip = resolved.resolveCell(
+            pointerX = keyCenterX,
+            pointerY = keyBottom + (Theme.POPUP_CANCEL_BOTTOM_MARGIN_DP + 2f) * d,
+            popupTop = popupTop,
+            cellHeightPx = cellH,
+            padPx = pad,
+            anchorKeyBottom = keyBottom,
+            originY = lowOriginY,
+            density = d,
+        )
+        assertNotNull(smallSlip)
+        val intentionalLowDrag = resolved.resolveCell(
+            pointerX = keyCenterX,
+            pointerY = lowOriginY + (Theme.POPUP_CANCEL_ORIGIN_DOWN_DP + 2f) * d,
+            popupTop = popupTop,
+            cellHeightPx = cellH,
+            padPx = pad,
+            anchorKeyBottom = keyBottom,
+            originY = lowOriginY,
+            density = d,
+        )
+        assertNull(intentionalLowDrag)
+
+        // Small horizontal overshoot keeps edge cell selected; dragging far past left/right/top cancels
+        val slightOvershoot = resolved.resolveCell(
+            pointerX = resolved.popupLeft - 12f * d,
+            pointerY = popupTop + cellH * 0.5f,
+            popupTop = popupTop,
+            cellHeightPx = cellH,
+            padPx = pad,
+            anchorKeyBottom = keyBottom,
+            originY = originY,
+            density = d,
+        )
+        assertNotNull(slightOvershoot)
+        assertEquals(0, slightOvershoot!!.second)
+
+        assertNull(
+            resolved.resolveCell(
+                pointerX = resolved.popupLeft - (Theme.POPUP_CANCEL_OUTER_MARGIN_DP + 2f) * d,
+                pointerY = popupTop + cellH * 0.5f,
+                popupTop = popupTop,
+                cellHeightPx = cellH,
+                padPx = pad,
+                anchorKeyBottom = keyBottom,
+                originY = originY,
+                density = d,
+            ),
+        )
+        assertNull(
+            resolved.resolveCell(
+                pointerX = resolved.popupLeft + resolved.popupWidth + (Theme.POPUP_CANCEL_OUTER_MARGIN_DP + 2f) * d,
+                pointerY = popupTop + cellH * 0.5f,
+                popupTop = popupTop,
+                cellHeightPx = cellH,
+                padPx = pad,
+                anchorKeyBottom = keyBottom,
+                originY = originY,
+                density = d,
+            ),
+        )
+        assertNull(
+            resolved.resolveCell(
+                pointerX = keyCenterX,
+                pointerY = popupTop - (Theme.POPUP_CANCEL_OUTER_MARGIN_DP + 2f) * d,
+                popupTop = popupTop,
+                cellHeightPx = cellH,
+                padPx = pad,
+                anchorKeyBottom = keyBottom,
+                originY = originY,
+                density = d,
+            ),
+        )
+
+        // Sliding back onto a cell restores selection cleanly
+        val restored = resolved.resolveCell(
+            pointerX = resolved.popupLeft + pad + cellW * 2.5f,
+            pointerY = popupTop + pad + cellH * 0.5f,
+            popupTop = popupTop,
+            cellHeightPx = cellH,
+            padPx = pad,
+            anchorKeyBottom = keyBottom,
+            originY = originY,
+            density = d,
+        )
+        assertEquals(0 to 2, restored)
+    }
+
+    @Test
     fun rightAnchoredToolsCapsuleSupportsIdleAutofillAndOverlayGlideSuggestions() {
         val d = 2.625f
         val w = 1080f // ~411.4 dp

@@ -113,6 +113,46 @@ data class PopupSpec(
             val safeCol = col.coerceIn(0, rows[safeRow].lastIndex)
             return rows[safeRow][safeCol]
         }
+
+        /**
+         * Resolves the highlighted `(row, col)` cell for a pointer position, or returns `null`
+         * when the user has dragged far enough outside the picker / anchor key to cancel input.
+         */
+        fun resolveCell(
+            pointerX: Float,
+            pointerY: Float,
+            popupTop: Float,
+            cellHeightPx: Float,
+            padPx: Float,
+            anchorKeyBottom: Float,
+            originY: Float,
+            density: Float,
+        ): Pair<Int, Int>? {
+            val outerMarginPx = Theme.POPUP_CANCEL_OUTER_MARGIN_DP * density
+            val bottomCancelY = maxOf(
+                anchorKeyBottom + Theme.POPUP_CANCEL_BOTTOM_MARGIN_DP * density,
+                originY + Theme.POPUP_CANCEL_ORIGIN_DOWN_DP * density,
+            )
+            if (pointerY > bottomCancelY ||
+                pointerY < popupTop - outerMarginPx ||
+                pointerX < popupLeft - outerMarginPx ||
+                pointerX > popupLeft + popupWidth + outerMarginPx
+            ) {
+                return null
+            }
+            val rowCount = rows.size
+            val row = if (rowCount == 1) {
+                0
+            } else {
+                val relY = pointerY - (popupTop + padPx)
+                kotlin.math.floor(relY / cellHeightPx).toInt().coerceIn(0, rowCount - 1)
+            }
+            val cols = rows[row].size
+            val rowCellW = innerWidth / cols
+            val relX = pointerX - (popupLeft + padPx)
+            val col = kotlin.math.floor(relX / rowCellW).toInt().coerceIn(0, cols - 1)
+            return row to col
+        }
     }
 
     fun charAt(row: Int, col: Int): String {
