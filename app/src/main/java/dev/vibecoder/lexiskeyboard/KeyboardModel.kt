@@ -3,6 +3,8 @@ package dev.vibecoder.lexiskeyboard
 enum class Language(
     val spaceLabel: String,
     val pasteLabel: String,
+    val copyLabel: String,
+    val cutLabel: String,
     val clipboardEmptyLabel: String,
     val clearLabel: String,
     val templatesEmptyLabel: String,
@@ -11,6 +13,8 @@ enum class Language(
     EN(
         spaceLabel = "English",
         pasteLabel = "Paste",
+        copyLabel = "Copy",
+        cutLabel = "Cut",
         clipboardEmptyLabel = "Clipboard is empty",
         clearLabel = "Clear",
         templatesEmptyLabel = "No saved templates",
@@ -19,11 +23,22 @@ enum class Language(
     RU(
         spaceLabel = "Русский",
         pasteLabel = "Вставить",
+        copyLabel = "Копировать",
+        cutLabel = "Вырезать",
         clipboardEmptyLabel = "Буфер обмена пуст",
         clearLabel = "Очистить",
         templatesEmptyLabel = "Нет сохранённых шаблонов",
         manageTemplatesLabel = "Настроить",
     ),
+}
+
+enum class AiTranslateTarget(
+    val label: String,
+    val promptLanguageName: String,
+) {
+    ET(label = "Eesti", promptLanguageName = "Estonian"),
+    EN(label = "English", promptLanguageName = "English"),
+    RU(label = "Русский", promptLanguageName = "Russian"),
 }
 
 enum class ShiftState {

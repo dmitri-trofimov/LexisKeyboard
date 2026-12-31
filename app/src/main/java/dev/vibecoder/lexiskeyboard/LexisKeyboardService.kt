@@ -1,6 +1,7 @@
 package dev.vibecoder.lexiskeyboard
 
 import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
@@ -107,6 +108,18 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                 override fun finishComposingText() {
                     ic.finishComposingText()
                 }
+
+                override fun deleteSurroundingText(beforeLength: Int, afterLength: Int) {
+                    ic.deleteSurroundingText(beforeLength, afterLength)
+                }
+
+                override fun beginBatchEdit() {
+                    ic.beginBatchEdit()
+                }
+
+                override fun endBatchEdit() {
+                    ic.endBatchEdit()
+                }
             }
         }
 
@@ -121,10 +134,20 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             override fun selectedText(): CharSequence? =
                 currentInputConnection?.getSelectedText(0)
 
-            override fun fullFieldText(): String? =
-                runCatching {
-                    currentInputConnection?.getExtractedText(ExtractedTextRequest(), 0)?.text?.toString()
-                }.getOrNull()
+            override fun fullFieldText(): String? {
+                val ic = currentInputConnection ?: return null
+                val extracted = runCatching {
+                    ic.getExtractedText(ExtractedTextRequest(), 0)
+                }.getOrNull() ?: return null
+                if (extracted.startOffset != 0) return null
+                val text = extracted.text?.toString() ?: return null
+                if (text.isEmpty() &&
+                    (!ic.getTextBeforeCursor(1, 0).isNullOrEmpty() || !ic.getTextAfterCursor(1, 0).isNullOrEmpty())
+                ) {
+                    return null
+                }
+                return text
+            }
 
             override fun setComposingText(text: String) {
                 currentInputConnection?.setComposingText(text, 1)
@@ -156,6 +179,34 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                 }
                 ic.commitText(newText, 1)
                 ic.endBatchEdit()
+            }
+
+            override fun setSelection(start: Int, end: Int): Boolean {
+                val ok = currentInputConnection?.setSelection(start, end) == true
+                if (ok) {
+                    lastSelectionStart = start
+                    lastSelectionEnd = end
+                }
+                return ok
+            }
+
+            override fun selectionRange(): Pair<Int, Int>? {
+                val ic = currentInputConnection ?: return null
+                val extracted = runCatching {
+                    ic.getExtractedText(ExtractedTextRequest(), 0)
+                }.getOrNull()
+                if (extracted != null &&
+                    extracted.selectionStart >= 0 &&
+                    extracted.selectionEnd >= 0
+                ) {
+                    return (extracted.startOffset + extracted.selectionStart) to
+                        (extracted.startOffset + extracted.selectionEnd)
+                }
+                return if (lastSelectionStart >= 0 && lastSelectionEnd >= 0) {
+                    lastSelectionStart to lastSelectionEnd
+                } else {
+                    null
+                }
             }
 
             override fun beginBatchEdit() {
@@ -193,8 +244,14 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                 }
             }
 
-            override fun setSelection(start: Int, end: Int): Boolean =
-                currentInputConnection?.setSelection(start, end) == true
+            override fun setSelection(start: Int, end: Int): Boolean {
+                val ok = currentInputConnection?.setSelection(start, end) == true
+                if (ok) {
+                    lastSelectionStart = start
+                    lastSelectionEnd = end
+                }
+                return ok
+            }
 
             override fun commitEmptyToDeleteSelection() {
                 currentInputConnection?.commitText("", 1)
@@ -238,8 +295,14 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             override fun textAfterCursor(maxChars: Int): CharSequence? =
                 currentInputConnection?.getTextAfterCursor(maxChars, 0)
 
-            override fun setSelection(start: Int, end: Int): Boolean =
-                currentInputConnection?.setSelection(start, end) == true
+            override fun setSelection(start: Int, end: Int): Boolean {
+                val ok = currentInputConnection?.setSelection(start, end) == true
+                if (ok) {
+                    lastSelectionStart = start
+                    lastSelectionEnd = end
+                }
+                return ok
+            }
 
             override fun sendDpadHorizontal(moveRight: Boolean, select: Boolean) {
                 val ic = currentInputConnection ?: return
@@ -262,11 +325,11 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             KeyboardSettings.KEY_VOICE_INPUT_ENABLED -> {
                 val enabled = userUnlocked && KeyboardSettings.isVoiceInputEnabled(this)
                 if (!enabled && state.voiceUiState.visible) {
-                    abortVoiceSession()
+                    abortVoiceSession(animatePanelTransition = false)
                 }
                 state.setVoiceInputEnabled(enabled)
                 syncInlineStripState()
-                keyboardView?.refreshLayout()
+                keyboardView?.refreshLayout(animatePanelTransition = false)
             }
             KeyboardSettings.KEY_KEYBOARD_HEIGHT_PRESET -> {
                 state.setHeightPreset(KeyboardSettings.getKeyboardHeightPreset(this))
@@ -274,6 +337,9 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                 inlineBarView?.requestLayout()
                 keyboardView?.requestLayout()
                 keyboardView?.refreshLayout()
+            }
+            KeyboardSettings.KEY_KEYBOARD_THEME_PRESET -> {
+                applyThemePreset(KeyboardSettings.getKeyboardThemePreset(this))
             }
             KeyboardSettings.KEY_HAPTIC_FEEDBACK_PRESET -> {
                 if (::hapticEngine.isInitialized) {
@@ -333,6 +399,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         state.setVoiceInputEnabled(userUnlocked && KeyboardSettings.isVoiceInputEnabled(this))
         state.setTemplatesAvailable(userUnlocked)
         state.setHeightPreset(KeyboardSettings.getKeyboardHeightPreset(this))
+        state.setThemePreset(KeyboardSettings.getKeyboardThemePreset(this))
         preferenceListenerRegistered = KeyboardSettings.registerListener(this, preferenceListener)
         templateListenerRegistered = TemplateStore.registerListener(this, templatePreferenceListener)
         if (!userUnlocked) {
@@ -356,7 +423,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                     if (!state.voiceUiState.visible) return
                     if (phase == VoicePhase.ERROR) {
                         pendingEnterAfterVoiceStop = false
-                        voiceInputController.flushPendingComposing(editorSink)
+                        voiceInputController.endSession(editorSink)
                     }
                     state.updateVoiceUiState(
                         visible = true,
@@ -386,11 +453,11 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                 override fun onSessionFinished() {
                     val runEnter = pendingEnterAfterVoiceStop
                     pendingEnterAfterVoiceStop = false
-                    voiceInputController.flushPendingComposing(editorSink)
+                    voiceInputController.endSession(editorSink)
                     state.hideVoicePanel()
                     keyboardView?.resetTouchState()
-                    syncInlineStripState()
                     keyboardView?.refreshLayout()
+                    syncInlineStripState()
                     if (runEnter) {
                         onEnter()
                     }
@@ -469,6 +536,11 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
                 bar?.setPopupShowing(showing)
             }
         }
+        kv.onVoiceTransitionActiveChanged = { active ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                bar?.setVoiceTransitionActive(active)
+            }
+        }
         keyboardView = kv
         inlineBarView = bar
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && bar != null) {
@@ -493,19 +565,20 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         styleNavigationBar()
         inputController.resetSwipeState()
         inputController.finishSpaceTrackpad()
-        lastSelectionStart = -1
-        lastSelectionEnd = -1
+        lastSelectionStart = editorInfo?.initialSelStart ?: -1
+        lastSelectionEnd = editorInfo?.initialSelEnd ?: -1
         if (!userUnlocked && KeyboardSettings.isUserUnlocked(this)) {
             onUserUnlockedIfNeeded()
         }
         if (state.voiceUiState.visible) {
-            abortVoiceSession()
+            abortVoiceSession(animatePanelTransition = false)
         }
         val inType = editorInfo?.inputType ?: 0
         val imeOpts = editorInfo?.imeOptions ?: 0
         val prevPreset = state.heightPreset
         val nextPreset = KeyboardSettings.getKeyboardHeightPreset(this)
         state.setHeightPreset(nextPreset)
+        applyThemePreset(KeyboardSettings.getKeyboardThemePreset(this))
         if (::hapticEngine.isInitialized) {
             hapticEngine.preset = KeyboardSettings.getHapticFeedbackPreset(this)
         }
@@ -542,7 +615,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             }
         }
         syncTypingAndTopBarUi()
-        keyboardView?.refreshLayout()
+        keyboardView?.refreshLayout(animatePanelTransition = false)
         scheduleQuickPasteExpiryIfNeeded()
     }
 
@@ -595,6 +668,9 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         if (!wasInternalEcho && !voiceInputController.hasActiveComposing && !typingController.hasActiveComposing) {
             syncAutoCapsFromConnection(forceRefresh = true)
         }
+        if (state.hasActiveSelection != hasNonEmptySelection()) {
+            syncTypingAndTopBarUi()
+        }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -609,13 +685,14 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         lastSelectionStart = -1
         lastSelectionEnd = -1
         if (state.voiceUiState.visible) {
-            abortVoiceSession()
+            abortVoiceSession(animatePanelTransition = false)
         }
         typingController.finalizeActiveComposingIfAny(typingEditorAccessor)
         typingController.onFinishInput()
         state.hideClipboardPanel()
         state.hideTemplatesPanel()
         keyboardView?.resetTouchState()
+        keyboardView?.snapPanelTransition()
         syncTypingAndTopBarUi()
     }
 
@@ -642,6 +719,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             centerStripWidthPx = strip.width,
             density = density,
             pillHeightDp = metrics.topBarPillHeightDp,
+            themePreset = state.themePreset,
         )
     }
 
@@ -700,7 +778,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         imeRootView?.requestLayout()
         syncInlineStripState()
         keyboardView?.requestLayout()
-        keyboardView?.refreshLayout()
+        keyboardView?.refreshLayout(animatePanelTransition = false)
     }
 
     override fun onEvaluateFullscreenMode(): Boolean = false
@@ -741,6 +819,60 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
+    override fun onAiTranslateSelected(target: AiTranslateTarget) {
+        state.collapseToolbar()
+        if (typingController.onAiTranslateRequested(typingEditorAccessor, target)) {
+            syncTypingAndTopBarUi()
+        } else {
+            keyboardView?.onTypingUiChanged()
+        }
+    }
+
+    override fun onSelectionCopyTapped() {
+        if (state.isPasswordField) return
+        state.collapseToolbar()
+        typingController.cancelPendingAi(typingEditorAccessor)
+        val ic = currentInputConnection ?: return
+        val handled = runCatching { ic.performContextMenuAction(android.R.id.copy) }.getOrDefault(false)
+        if (!handled) {
+            val selected = ic.getSelectedText(0)?.toString()
+            if (!selected.isNullOrEmpty()) {
+                writePlainTextToClipboard(selected)
+            }
+        }
+        syncTypingAndTopBarUi()
+    }
+
+    override fun onSelectionCutTapped() {
+        if (state.isPasswordField) return
+        state.collapseToolbar()
+        typingController.onEnterOrExternalInsertion(typingEditorAccessor, finalizeFirst = false)
+        val ic = currentInputConnection ?: return
+        val handled = runCatching { ic.performContextMenuAction(android.R.id.cut) }.getOrDefault(false)
+        if (!handled) {
+            val selected = ic.getSelectedText(0)?.toString()
+            if (!selected.isNullOrEmpty()) {
+                writePlainTextToClipboard(selected)
+                ic.beginBatchEdit()
+                ic.commitText("", 1)
+                ic.endBatchEdit()
+                lastSelectionStart = -1
+                lastSelectionEnd = -1
+            }
+        }
+        state.onTextModified()
+        typingController.refreshProofreadAvailability(typingEditorAccessor)
+        syncTypingAndTopBarUi()
+        syncAutoCapsFromConnection(forceRefresh = true)
+    }
+
+    private fun writePlainTextToClipboard(text: String) {
+        val cm = clipboardManager ?: runCatching {
+            getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+        }.getOrNull()?.also { clipboardManager = it } ?: return
+        runCatching { cm.setPrimaryClip(ClipData.newPlainText("", text)) }
+    }
+
     override fun onSuggestionTapped(index: Int) {
         val editor = typingEditorAccessor
         val committed = typingController.onSuggestionSlotTapped(
@@ -761,7 +893,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             return
         }
         if (state.voiceUiState.visible) {
-            abortVoiceSession()
+            abortVoiceSession(animatePanelTransition = false)
         }
         typingController.finalizeActiveComposingIfAny(typingEditorAccessor)
         typingController.cancelPendingAi(typingEditorAccessor)
@@ -769,7 +901,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         state.hideTemplatesPanel()
         keyboardView?.resetTouchState()
         syncTypingAndTopBarUi()
-        keyboardView?.refreshLayout()
+        keyboardView?.refreshLayout(animatePanelTransition = false)
         runCatching {
             startActivity(
                 Intent(this, SettingsActivity::class.java).apply {
@@ -863,7 +995,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
             return
         }
         if (state.voiceUiState.visible) {
-            abortVoiceSession()
+            abortVoiceSession(animatePanelTransition = false)
         }
         typingController.finalizeActiveComposingIfAny(typingEditorAccessor)
         typingController.cancelPendingAi(typingEditorAccessor)
@@ -871,7 +1003,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         state.hideTemplatesPanel()
         keyboardView?.resetTouchState()
         syncTypingAndTopBarUi()
-        keyboardView?.refreshLayout()
+        keyboardView?.refreshLayout(animatePanelTransition = false)
         val fromExternalHost = currentInputEditorInfo?.packageName != packageName
         val launchFlags = if (fromExternalHost) {
             Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
@@ -897,8 +1029,6 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         if (!state.isVoiceInputAvailable) return
         typingController.onEnterOrExternalInsertion(typingEditorAccessor, finalizeFirst = true)
         syncTypingAndTopBarUi()
-        state.hideClipboardPanel()
-        state.hideTemplatesPanel()
 
         val apiKey = KeyboardSettings.getGeminiApiKey(this)
         if (apiKey.isBlank()) {
@@ -925,7 +1055,8 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
 
         pendingEnterAfterVoiceStop = false
-        voiceInputController.reset()
+        val transcriptionMode = KeyboardSettings.getVoiceTranscriptionMode(this)
+        voiceInputController.startSession(transcriptionMode)
         state.updateVoiceUiState(
             visible = true,
             phase = VoicePhase.CONNECTING,
@@ -936,7 +1067,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         keyboardView?.onVoiceUiUpdated()
         transcriber?.start(
             apiKey = apiKey,
-            mode = KeyboardSettings.getVoiceTranscriptionMode(this),
+            mode = transcriptionMode,
             primaryLanguage = state.language,
         )
     }
@@ -973,13 +1104,13 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
-    private fun abortVoiceSession() {
+    private fun abortVoiceSession(animatePanelTransition: Boolean = true) {
         pendingEnterAfterVoiceStop = false
         transcriber?.stop(flush = false)
-        voiceInputController.flushPendingComposing(editorSink)
+        voiceInputController.endSession(editorSink)
         state.hideVoicePanel()
+        keyboardView?.onVoiceUiUpdated(animatePanelTransition = animatePanelTransition)
         syncInlineStripState()
-        keyboardView?.onVoiceUiUpdated()
     }
 
     override fun onKeyAction(
@@ -1036,13 +1167,50 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         return changed
     }
 
-    override fun onShiftReleased(cancelled: Boolean) {
+    override fun onShiftReleased(cancelled: Boolean, allowSelectionCaseCycle: Boolean) {
+        if (allowSelectionCaseCycle &&
+            state.canCycleSelectionOnShiftRelease(cancelled = cancelled) &&
+            cycleActiveSelectionCase()
+        ) {
+            if (state.onSelectionCaseCycled()) {
+                keyboardView?.refreshLayout()
+            }
+            syncTypingAndTopBarUi()
+            return
+        }
         if (state.onShiftReleased(cancelled = cancelled)) {
             keyboardView?.refreshLayout()
             if (!cancelled && !inputController.isSpaceTrackpadActive) {
                 syncAutoCapsFromConnection(forceRefresh = true)
             }
         }
+    }
+
+    private fun cycleActiveSelectionCase(): Boolean {
+        if (state.isPasswordField) return false
+        val ic = currentInputConnection ?: return false
+        val selected = ic.getSelectedText(0)?.toString() ?: return false
+        val transformed = InputController.cycleSelectionCase(selected) ?: return false
+        val range = typingEditorAccessor.selectionRange() ?: return false
+        val selStart = minOf(range.first, range.second)
+        val selEnd = maxOf(range.first, range.second)
+        if (selStart < 0 || selEnd - selStart != selected.length) return false
+
+        typingController.onEnterOrExternalInsertion(typingEditorAccessor, finalizeFirst = false)
+        ic.beginBatchEdit()
+        ic.finishComposingText()
+        ic.commitText(transformed, 1)
+        val reselected = ic.setSelection(selStart, selStart + transformed.length)
+        ic.endBatchEdit()
+        if (reselected) {
+            lastSelectionStart = selStart
+            lastSelectionEnd = selStart + transformed.length
+        } else {
+            lastSelectionStart = selStart + transformed.length
+            lastSelectionEnd = selStart + transformed.length
+        }
+        typingController.refreshProofreadAvailability(typingEditorAccessor)
+        return true
     }
 
     override fun onSymbolsHoldStarted(): Boolean {
@@ -1178,6 +1346,9 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
     override fun onBackspace(graphemeCount: Int, isRepeat: Boolean): Boolean {
         if (voiceInputController.hasActiveComposing) {
             voiceInputController.flushPendingComposing(editorSink)
+        }
+        if (state.voiceUiState.visible) {
+            voiceInputController.onEditorEdited()
         }
         if (!isRepeat && graphemeCount == 1) {
             if (typingController.onBackspacePressed(typingEditorAccessor)) {
@@ -1417,6 +1588,7 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
         typingController.userUnlocked = true
         state.setHeightPreset(KeyboardSettings.getKeyboardHeightPreset(this))
+        applyThemePreset(KeyboardSettings.getKeyboardThemePreset(this))
         if (::hapticEngine.isInitialized) {
             hapticEngine.preset = KeyboardSettings.getHapticFeedbackPreset(this)
         }
@@ -1442,12 +1614,21 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         typingController.aiProofreadEnabled = KeyboardSettings.isAiProofreadEnabled(this)
     }
 
+    private fun hasNonEmptySelection(): Boolean {
+        if (state.isPasswordField) return false
+        if (lastSelectionStart >= 0 && lastSelectionEnd >= 0 && lastSelectionStart == lastSelectionEnd) {
+            return false
+        }
+        return !currentInputConnection?.getSelectedText(0).isNullOrEmpty()
+    }
+
     private fun syncTypingAndTopBarUi() {
         state.updateTypingUi(
             evaluation = typingController.currentEvaluation,
             hasComposing = typingController.hasActiveComposing,
             proofreadState = typingController.aiProofreadUiState,
             canAddWord = typingController.canAddCurrentWordToDictionary,
+            hasSelection = hasNonEmptySelection(),
         )
         syncInlineStripState()
         keyboardView?.onTypingUiChanged()
@@ -1558,10 +1739,22 @@ class LexisKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
+    private fun applyThemePreset(preset: KeyboardThemePreset) {
+        val changed = state.themePreset != preset
+        state.setThemePreset(preset)
+        if (changed) {
+            styleNavigationBar()
+            keyboardView?.applyThemePreset(preset)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                inlineBarView?.onThemeChanged()
+            }
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun styleNavigationBar() {
         val imeWindow = window?.window ?: return
-        imeWindow.navigationBarColor = Theme.BG_COLOR
+        imeWindow.navigationBarColor = Theme.resolvePalette(state.themePreset).bgColor
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             imeWindow.isNavigationBarContrastEnforced = false
         }

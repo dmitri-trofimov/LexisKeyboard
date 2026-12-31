@@ -17,14 +17,19 @@ class VoiceInputTest {
         private val committedBefore = StringBuilder(initialText)
         var composingText: String = ""
             private set
+        var deleteCalls: Int = 0
+            private set
+        var batchDepth: Int = 0
+            private set
 
         val fullVisibleText: String
             get() = committedBefore.toString() + composingText
 
         override fun textBeforeCursor(maxChars: Int): CharSequence {
-            val len = committedBefore.length
-            val start = (len - maxChars).coerceAtLeast(0)
-            return committedBefore.substring(start, len)
+            // Mirror real Android BaseInputConnection: cursor sits at end of active composing text.
+            val visible = fullVisibleText
+            val start = (visible.length - maxChars).coerceAtLeast(0)
+            return visible.substring(start, visible.length)
         }
 
         override fun hasSelection(): Boolean = selectedText.isNotEmpty()
@@ -44,6 +49,29 @@ class VoiceInputTest {
             if (composingText.isNotEmpty()) {
                 committedBefore.append(composingText)
                 composingText = ""
+            }
+        }
+
+        override fun deleteSurroundingText(beforeLength: Int, afterLength: Int) {
+            deleteCalls++
+            val deleteLen = beforeLength.coerceAtMost(committedBefore.length)
+            if (deleteLen > 0) {
+                committedBefore.delete(committedBefore.length - deleteLen, committedBefore.length)
+            }
+        }
+
+        override fun beginBatchEdit() {
+            batchDepth++
+        }
+
+        override fun endBatchEdit() {
+            batchDepth--
+        }
+
+        fun simulateUserBackspace(chars: Int) {
+            val deleteLen = chars.coerceAtMost(committedBefore.length)
+            if (deleteLen > 0) {
+                committedBefore.delete(committedBefore.length - deleteLen, committedBefore.length)
             }
         }
     }
@@ -223,6 +251,12 @@ class VoiceInputTest {
             ),
         )
         assertEquals(
+            listOf(GeminiLiveTranscriber.ServerEvent.InterimTranscript("Привет, м")),
+            GeminiLiveTranscriber.parseServerEvents(
+                """{"serverContent":{"inputTranscription":{"text":"Привет, м","finished":false}}}""",
+            ),
+        )
+        assertEquals(
             listOf(GeminiLiveTranscriber.ServerEvent.ErrorMessage("API key not valid", 400)),
             GeminiLiveTranscriber.parseServerEvents(
                 """{"error":{"code":400,"message":"API key not valid"}}""",
@@ -299,5 +333,235 @@ class VoiceInputTest {
         controller.onInterimTranscript(editor, "Second line")
         assertEquals("Second line", editor.composingText)
         assertEquals("First line\nSecond line", editor.fullVisibleText)
+    }
+
+    @Test
+    fun smartCumulativeTranscriptsAfterPauseDoNotDuplicateAndSupportRetroactiveEdits() {
+        var commits = 0
+        val controller = VoiceInputController(onTextCommitted = { commits++ })
+        val editor = FakeEditorSink(initialText = "Заметка:")
+
+        controller.startSession(VoiceTranscriptionMode.SMART)
+
+        // Turn 1 before pause
+        controller.onInterimTranscript(editor, "привет это тест")
+        assertEquals("Заметка: привет это тест", editor.fullVisibleText)
+        controller.onFinalTranscript(editor, "Привет, это тест.")
+        assertEquals("Заметка: Привет, это тест.", editor.fullVisibleText)
+        assertEquals(0, editor.deleteCalls)
+
+        // Pause, then Turn 2 continues: interim is per-turn, final is cumulative across the session
+        controller.onInterimTranscript(editor, "а теперь продолжение")
+        assertEquals("Заметка: Привет, это тест. а теперь продолжение", editor.fullVisibleText)
+        controller.onFinalTranscript(editor, "Привет, это тест. А теперь продолжение.")
+        assertEquals("Заметка: Привет, это тест. А теперь продолжение.", editor.fullVisibleText)
+        assertEquals(0, editor.deleteCalls)
+        assertEquals(0, editor.batchDepth)
+
+        // Pause, then Turn 3 sends cumulative interim AND retroactively edits Turn 2 punctuation
+        controller.onInterimTranscript(editor, "Привет, это тест. А теперь продолжение. и финал")
+        assertEquals("Заметка: Привет, это тест. А теперь продолжение. и финал", editor.fullVisibleText)
+        controller.onFinalTranscript(editor, "Привет, это тест. А теперь продолжение, и финал!")
+        assertEquals("Заметка: Привет, это тест. А теперь продолжение, и финал!", editor.fullVisibleText)
+        assertEquals(1, editor.deleteCalls)
+
+        // Trailing duplicate final emitted on audioStreamEnd must be a no-op
+        val commitsBeforeDup = commits
+        controller.onFinalTranscript(editor, "Привет, это тест. А теперь продолжение, и финал!")
+        assertEquals("Заметка: Привет, это тест. А теперь продолжение, и финал!", editor.fullVisibleText)
+        assertEquals(commitsBeforeDup, commits)
+
+        controller.endSession(editor)
+        assertFalse(controller.hasActiveComposing)
+    }
+
+    @Test
+    fun smartCumulativeVoiceEditPreservesEmojiSurrogatesAndHandlesUserBackspace() {
+        val controller = VoiceInputController()
+        val editor = FakeEditorSink()
+
+        controller.startSession(VoiceTranscriptionMode.SMART)
+        controller.onFinalTranscript(editor, "Отлично 😀")
+        assertEquals("Отлично 😀", editor.fullVisibleText)
+
+        // Voice edit replaces emoji sharing the same UTF-16 high surrogate without corrupting it
+        controller.onFinalTranscript(editor, "Отлично 😁")
+        assertEquals("Отлично 😁", editor.fullVisibleText)
+
+        // User taps Backspace during the voice session, then continues speaking
+        editor.simulateUserBackspace(chars = 2)
+        controller.onEditorEdited()
+        assertEquals("Отлично ", editor.fullVisibleText)
+
+        controller.onFinalTranscript(editor, "Отлично 😁 Спасибо.")
+        assertEquals("Отлично Спасибо.", editor.fullVisibleText)
+    }
+
+    @Test
+    fun verbatimModeStillAppendsIndependentSegmentsAcrossPauses() {
+        val controller = VoiceInputController()
+        val editor = FakeEditorSink()
+
+        controller.startSession(VoiceTranscriptionMode.VERBATIM)
+        controller.onFinalTranscript(editor, "Да")
+        controller.onFinalTranscript(editor, "Да")
+        assertEquals("Да Да", editor.fullVisibleText)
+    }
+
+    @Test
+    fun smartCumulativeHandlesNewlineBoundariesNullSinkTurn1BackspaceSelectionAndDetachedRetroactiveEdits() {
+        // 1. Trailing newline in Turn 1 must not break cumulative prefix stripping
+        val nlController = VoiceInputController()
+        val nlEditor = FakeEditorSink()
+        nlController.startSession(VoiceTranscriptionMode.SMART)
+        nlController.onFinalTranscript(nlEditor, "First line\n")
+        nlController.onInterimTranscript(nlEditor, "First line\nSecond")
+        assertEquals("First line\nSecond", nlEditor.fullVisibleText)
+        nlController.onFinalTranscript(nlEditor, "First line\nSecond line")
+        assertEquals("First line\nSecond line", nlEditor.fullVisibleText)
+
+        // 2. Transient null sink must not disable SMART cumulative mode mid-session
+        nlController.onFinalTranscript(null, "ignored")
+        nlController.onFinalTranscript(nlEditor, "First line\nSecond line. Third.")
+        assertEquals("First line\nSecond line. Third.", nlEditor.fullVisibleText)
+
+        // 3. Turn 1 Backspace clears stale sessionContext so spacing matches current editor state
+        val bsController = VoiceInputController()
+        val bsEditor = FakeEditorSink(initialText = "Hi")
+        bsController.startSession(VoiceTranscriptionMode.SMART)
+        bsController.onInterimTranscript(bsEditor, "test")
+        bsController.flushPendingComposing(bsEditor)
+        bsEditor.simulateUserBackspace(chars = bsEditor.fullVisibleText.length)
+        bsController.onEditorEdited()
+        bsController.onFinalTranscript(bsEditor, "Fresh.")
+        assertEquals("Fresh.", bsEditor.fullVisibleText)
+
+        // 4. Post-Backspace retroactive punctuation edit in Turn 1 must not duplicate Turn 1
+        val retroController = VoiceInputController()
+        val retroEditor = FakeEditorSink()
+        retroController.startSession(VoiceTranscriptionMode.SMART)
+        retroController.onFinalTranscript(retroEditor, "Привет, это тест.")
+        retroEditor.simulateUserBackspace(chars = 1)
+        retroController.onEditorEdited()
+        retroController.onFinalTranscript(retroEditor, "Привет! Это тест. Дальше.")
+        assertEquals("Привет, это тест Дальше.", retroEditor.fullVisibleText)
+
+        // 5. Active user selection during pause blocks destructive deleteSurroundingText
+        val selController = VoiceInputController()
+        val selEditor = FakeEditorSink()
+        selController.startSession(VoiceTranscriptionMode.SMART)
+        selController.onFinalTranscript(selEditor, "Hello.")
+        selEditor.selectedText = "keep"
+        selController.onFinalTranscript(selEditor, "Hello! Next.")
+        assertEquals(0, selEditor.deleteCalls)
+        assertEquals("Hello.Next.", selEditor.fullVisibleText)
+    }
+
+    @Test
+    fun voicePulseVisualizerSpawnsTravelingRipplesDuringContinuousSpeechAndModulatesSyllables() {
+        val viz = VoicePulseVisualizer()
+
+        // 1. Quiet background noise must not trigger ripples or raise core energy
+        repeat(40) {
+            viz.step(dtMs = 16f, rawAmplitude = 0.010f, canSpawnRipples = true, isTablet = false)
+        }
+        assertEquals(0, viz.activeRippleCount)
+        assertEquals(0f, viz.coreLevel, 0.001f)
+
+        // 2. Continuous flat loud speech must keep spawning distinct outward-traveling ripples
+        // instead of stalling into a static ring
+        repeat(40) { // 640 ms at 60 fps
+            viz.step(dtMs = 16f, rawAmplitude = 0.45f, canSpawnRipples = true, isTablet = false)
+        }
+        assertTrue(
+            "Expected >= 2 concurrent ripples during continuous speech, got ${viz.activeRippleCount}",
+            viz.activeRippleCount >= 2,
+        )
+        val activeProgresses = (0 until viz.rippleCapacity)
+            .filter { viz.isRippleActive(it) }
+            .map { viz.rippleProgress(it) }
+        assertTrue(
+            "Expected distinct ripple radii in flight, got $activeProgresses",
+            activeProgresses.max() - activeProgresses.min() > 0.25f,
+        )
+
+        // 3. Adaptive peak tracking keeps loud fluent speech dynamically modulated across syllable dips
+        // (old fixed 0.24 ceiling pegged both 0.55 and 0.25 flat at 1.0)
+        repeat(20) {
+            viz.step(dtMs = 16f, rawAmplitude = 0.55f, canSpawnRipples = true, isTablet = false)
+        }
+        val peakCore = viz.coreLevel
+        repeat(7) { // ~112 ms inter-syllable dip
+            viz.step(dtMs = 16f, rawAmplitude = 0.16f, canSpawnRipples = true, isTablet = false)
+        }
+        val dipCore = viz.coreLevel
+        assertTrue(
+            "Expected syllable dip to visibly modulate coreLevel (peak=$peakCore, dip=$dipCore)",
+            peakCore - dipCore > 0.20f,
+        )
+    }
+
+    @Test
+    fun voicePulseVisualizerDrainsCleanlyOnFinishingAndResetsCompletelyOnCancel() {
+        val viz = VoicePulseVisualizer()
+
+        // Launch ripples during active speech
+        repeat(25) {
+            viz.step(dtMs = 16f, rawAmplitude = 0.40f, canSpawnRipples = true, isTablet = false)
+        }
+        assertTrue(viz.activeRippleCount >= 1)
+        assertTrue(viz.coreLevel > 0.4f)
+
+        // FINISHING stops spawning new ripples while allowing active waves to travel out and expire
+        repeat(60) { // 960 ms > max ripple duration
+            viz.step(dtMs = 16f, rawAmplitude = 0f, canSpawnRipples = false, isTablet = false)
+        }
+        assertEquals(0, viz.activeRippleCount)
+        assertTrue("Expected coreLevel to decay near zero, got ${viz.coreLevel}", viz.coreLevel < 0.02f)
+        assertTrue("Expected auraLevel to decay near zero, got ${viz.auraLevel}", viz.auraLevel < 0.05f)
+
+        // Reset immediately clears active ripples and envelopes (e.g. on detach/error/hide)
+        repeat(25) {
+            viz.step(dtMs = 16f, rawAmplitude = 0.40f, canSpawnRipples = true, isTablet = false)
+        }
+        assertTrue(viz.activeRippleCount >= 1)
+        viz.reset()
+        assertEquals(0, viz.activeRippleCount)
+        assertEquals(0f, viz.coreLevel, 0.0001f)
+        assertEquals(0f, viz.auraLevel, 0.0001f)
+
+        // After reset, tablet mode immediately uses the lower tablet baseline floor
+        repeat(6) {
+            viz.step(dtMs = 16f, rawAmplitude = 0.12f, canSpawnRipples = true, isTablet = true)
+        }
+        assertTrue(
+            "Expected tablet speech amplitude 0.12 to animate promptly after reset, got ${viz.coreLevel}",
+            viz.coreLevel > 0.55f,
+        )
+
+        // Syllable accent launches a 2nd ripple within the 190..279 ms window (faster than 280 ms steady cadence)
+        viz.reset()
+        viz.step(dtMs = 16f, rawAmplitude = 0.40f, canSpawnRipples = true, isTablet = false)
+        assertEquals(1, viz.activeRippleCount)
+        assertEquals(0f, viz.rippleAlphaFraction(0), 0.0001f)
+        assertEquals(0f, viz.rippleEasedProgress(0), 0.0001f)
+        assertEquals(0f, viz.rippleAlphaFraction(1), 0.0001f)
+
+        // Dip for 176 ms (11 * 16 ms), then sharp accent at 192 ms -> triggers accentTrigger before 280 ms
+        repeat(11) {
+            viz.step(dtMs = 16f, rawAmplitude = 0.02f, canSpawnRipples = true, isTablet = false)
+        }
+        assertEquals(1, viz.activeRippleCount)
+        assertTrue(viz.rippleAlphaFraction(0) in 0f..1f)
+        assertTrue(viz.rippleEasedProgress(0) in 0f..1f)
+        viz.step(dtMs = 16f, rawAmplitude = 0.60f, canSpawnRipples = true, isTablet = false)
+        viz.step(dtMs = 16f, rawAmplitude = 0.60f, canSpawnRipples = true, isTablet = false)
+        assertEquals(2, viz.activeRippleCount)
+
+        // Oversized dtMs frame spike clamps to 64 ms so active ripples are not skipped in one jump
+        val beforeSpike = viz.rippleProgress(1)
+        viz.step(dtMs = 500f, rawAmplitude = 0f, canSpawnRipples = false, isTablet = false)
+        assertTrue(viz.isRippleActive(1))
+        assertTrue(viz.rippleProgress(1) - beforeSpike < 0.15f)
     }
 }

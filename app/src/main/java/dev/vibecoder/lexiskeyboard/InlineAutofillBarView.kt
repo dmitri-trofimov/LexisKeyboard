@@ -222,18 +222,27 @@ class InlineAutofillBarView(
         syncVisibilityAndPaste()
     }
 
+    private var voiceTransitionActive: Boolean = false
+
     fun setPopupShowing(showing: Boolean) {
         if (popupShowing == showing) return
         popupShowing = showing
         updateInlineClipBounds()
     }
 
+    fun setVoiceTransitionActive(active: Boolean) {
+        if (voiceTransitionActive == active) return
+        voiceTransitionActive = active
+        syncVisibilityAndPaste()
+    }
+
     fun syncVisibilityAndPaste() {
         val shouldShow = inlineAutofillController.isStripVisible(
-            voicePanelVisible = state.voiceUiState.visible,
+            voicePanelVisible = state.voiceUiState.visible || voiceTransitionActive,
             clipboardPanelVisible = state.clipboardPanelVisible,
             templatesPanelVisible = state.templatesPanelVisible,
             wordSuggestionsVisible = state.isShowingWordSuggestions(inlineAutofillController.hasSuggestions),
+            selectionActionsVisible = state.isSelectionActionsVisible,
             toolbarExpanded = state.toolbarExpanded,
         ) && (scrollableInlineViews.isNotEmpty() || pinnedInlineViews.isNotEmpty())
 
@@ -358,6 +367,10 @@ class InlineAutofillBarView(
         }
     }
 
+    fun onThemeChanged() {
+        pasteChipView.invalidate()
+    }
+
     @SuppressLint("ViewConstructor")
     private class QuickPasteChipView(
         context: Context,
@@ -448,13 +461,15 @@ class InlineAutofillBarView(
             val h = height.toFloat()
             if (w <= 0f || h <= 0f) return
             val d = density
+            val palette = Theme.resolvePalette(state.themePreset)
             val halfStroke = 0.5f * d
             val pillRadius = (h - d) * 0.5f
 
             drawRectF.set(halfStroke, halfStroke, w - halfStroke, h - halfStroke)
-            fillPaint.color = if (isPressed) Theme.KEY_SPACE_PRESSED_BG else Theme.KEY_SPACE_BG
+            fillPaint.color = if (isPressed) palette.accentPillPressedBg else palette.accentPillBg
             canvas.drawRoundRect(drawRectF, pillRadius, pillRadius, fillPaint)
 
+            borderPaint.color = palette.accentPillBorder
             borderPaint.strokeWidth = 1f * d
             canvas.drawRoundRect(drawRectF, pillRadius, pillRadius, borderPaint)
 
@@ -466,12 +481,13 @@ class InlineAutofillBarView(
                 cy = cy,
                 density = d,
                 scale = 0.90f,
-                color = Theme.TEXT_SPACE,
+                color = palette.accentPillText,
                 strokePaint = iconStrokePaint,
                 path = iconPath,
                 rectF = drawRectF,
             )
 
+            textPaint.color = palette.accentPillText
             textPaint.textSize = if (cachedTextSizePx > 0f) {
                 cachedTextSizePx
             } else {

@@ -569,11 +569,15 @@ class LexisSmokeInstrumentedTest {
                     return changed
                 }
 
-                override fun onShiftReleased(cancelled: Boolean) {
+                override fun onShiftReleased(cancelled: Boolean, allowSelectionCaseCycle: Boolean) {
                     if (state.onShiftReleased(cancelled = cancelled)) {
                         keyboardView.refreshLayout()
                     }
                 }
+
+                override fun onAiTranslateSelected(target: AiTranslateTarget) = Unit
+                override fun onSelectionCopyTapped() = Unit
+                override fun onSelectionCutTapped() = Unit
 
                 override fun onSymbolsHoldStarted(): Boolean {
                     val started = state.onSymbolsHoldStarted()
@@ -1030,6 +1034,9 @@ class LexisSmokeInstrumentedTest {
         override fun onCollapseToolbar() = Unit
         override fun onAddWordToDictionary() = Unit
         override fun onTopBarLeftActionTapped() = Unit
+        override fun onAiTranslateSelected(target: AiTranslateTarget) = Unit
+        override fun onSelectionCopyTapped() = Unit
+        override fun onSelectionCutTapped() = Unit
         override fun onBackspace(graphemeCount: Int, isRepeat: Boolean): Boolean = false
         override fun onBackspaceSwipeStart(): Int = 0
         override fun onBackspaceSwipeUpdate(step: Int): Boolean = false
@@ -1039,7 +1046,7 @@ class LexisSmokeInstrumentedTest {
         override fun onSpaceTrackpadStep(direction: Int): Boolean = false
         override fun onSpaceTrackpadEnd() = Unit
         override fun onShiftHoldActivated(): Boolean = false
-        override fun onShiftReleased(cancelled: Boolean) = Unit
+        override fun onShiftReleased(cancelled: Boolean, allowSelectionCaseCycle: Boolean) = Unit
         override fun onSymbolsHoldStarted(): Boolean = false
         override fun onSymbolsHoldActivated() = Unit
         override fun onSymbolsReleased(cancelled: Boolean) = Unit

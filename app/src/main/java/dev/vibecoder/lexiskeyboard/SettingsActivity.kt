@@ -3,6 +3,10 @@ package dev.vibecoder.lexiskeyboard
 import android.Manifest
 import android.app.ActivityManager
 import android.content.Intent
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -13,9 +17,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -29,6 +40,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,6 +52,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -57,6 +70,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -79,6 +93,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -100,8 +116,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
@@ -112,12 +133,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
@@ -125,6 +148,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -141,6 +165,7 @@ private data class SettingsUiState(
     val autoCapitalizationEnabled: Boolean = KeyboardSettings.DEFAULT_AUTO_CAPITALIZATION,
     val doubleSpacePeriodEnabled: Boolean = KeyboardSettings.DEFAULT_DOUBLE_SPACE_PERIOD,
     val heightPreset: KeyboardHeightPreset = KeyboardSettings.DEFAULT_KEYBOARD_HEIGHT_PRESET,
+    val themePreset: KeyboardThemePreset = KeyboardSettings.DEFAULT_KEYBOARD_THEME_PRESET,
     val hapticPreset: HapticFeedbackPreset = KeyboardSettings.DEFAULT_HAPTIC_FEEDBACK_PRESET,
     val hasVibrator: Boolean = true,
     val personalWords: List<PersonalDictionary.LearnedWord> = emptyList(),
@@ -355,6 +380,7 @@ class SettingsActivity : ComponentActivity() {
             autoCapitalizationEnabled = KeyboardSettings.isAutoCapitalizationEnabled(this),
             doubleSpacePeriodEnabled = KeyboardSettings.isDoubleSpacePeriodEnabled(this),
             heightPreset = KeyboardSettings.getKeyboardHeightPreset(this),
+            themePreset = KeyboardSettings.getKeyboardThemePreset(this),
             hapticPreset = KeyboardSettings.getHapticFeedbackPreset(this),
             hasVibrator = HapticEngine.hasVibrator(this),
             personalWords = if (::personalDictionary.isInitialized) {
@@ -404,6 +430,27 @@ class SettingsActivity : ComponentActivity() {
         private const val STATE_SHOWING_TEMPLATES = "showing_templates"
         private const val STATE_DIRECT_TEMPLATES = "direct_templates"
     }
+}
+
+private val MAX_PANE_WIDTH = 640.dp
+
+@Composable
+private fun adaptiveHorizontalMargin(): Dp {
+    val windowWidthDp = with(LocalDensity.current) {
+        LocalWindowInfo.current.containerSize.width.toDp()
+    }
+    return if (windowWidthDp >= 600.dp) 24.dp else 16.dp
+}
+
+private fun segmentedItemShape(isFirst: Boolean, isLast: Boolean): RoundedCornerShape {
+    val top = if (isFirst) 28.dp else 4.dp
+    val bottom = if (isLast) 28.dp else 4.dp
+    return RoundedCornerShape(
+        topStart = top,
+        topEnd = top,
+        bottomStart = bottom,
+        bottomEnd = bottom,
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -586,339 +633,410 @@ private fun SettingsScreen(
                 }
             },
         ) { innerPadding ->
-            Column(
+            val horizontalMargin = adaptiveHorizontalMargin()
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
                     .then(if (!testSessionActive) Modifier.imePadding() else Modifier)
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .verticalScroll(scrollState),
+                contentAlignment = Alignment.TopCenter,
             ) {
-                if (!isKeyboardActive) {
-                    SetupActivationCard(
-                        isImeEnabled = state.isImeEnabled,
-                        onEnableImeClick = onEnableImeClick,
-                        onSelectImeClick = onSelectImeClick,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                }
-
-                SectionHeader(title = stringResource(R.string.settings_section_typing))
-
-                KeyboardHeightCard(
-                    selectedPreset = state.heightPreset,
-                    onPresetSelected = { preset ->
-                        onUpdate({ it.copy(heightPreset = preset) }) {
-                            KeyboardSettings.setKeyboardHeightPreset(context, preset)
-                        }
-                    },
-                )
-
-                if (state.hasVibrator) {
-                    val previewHaptics = remember(context) { HapticEngine.create(context) }
-                    HapticFeedbackCard(
-                        selectedPreset = state.hapticPreset,
-                        onPresetSelected = { preset ->
-                            previewHaptics.preview(preset)
-                            onUpdate({ it.copy(hapticPreset = preset) }) {
-                                KeyboardSettings.setHapticFeedbackPreset(context, preset)
-                            }
-                        },
-                    )
-                }
-
-                SettingSwitchCard(
-                    title = stringResource(R.string.settings_suggestions_title),
-                    summary = stringResource(R.string.settings_suggestions_summary),
-                    checked = state.suggestionsEnabled,
-                    onCheckedChange = { enabled ->
-                        onUpdate({ it.copy(suggestionsEnabled = enabled) }) {
-                            KeyboardSettings.setSuggestionsEnabled(context, enabled)
-                        }
-                    },
-                )
-
-                SettingSwitchCard(
-                    title = stringResource(R.string.settings_autocorrect_title),
-                    summary = stringResource(R.string.settings_autocorrect_summary),
-                    checked = state.autoCorrectEnabled,
-                    enabled = state.suggestionsEnabled,
-                    onCheckedChange = { enabled ->
-                        onUpdate({ it.copy(autoCorrectEnabled = enabled) }) {
-                            KeyboardSettings.setAutoCorrectEnabled(context, enabled)
-                        }
-                    },
-                )
-
-                SettingSwitchCard(
-                    title = stringResource(R.string.settings_restore_yo_title),
-                    summary = stringResource(R.string.settings_restore_yo_summary),
-                    checked = state.restoreRussianYoEnabled,
-                    enabled = state.suggestionsEnabled,
-                    onCheckedChange = { enabled ->
-                        onUpdate({ it.copy(restoreRussianYoEnabled = enabled) }) {
-                            KeyboardSettings.setRestoreRussianYoEnabled(context, enabled)
-                        }
-                    },
-                )
-
-                SettingSwitchCard(
-                    title = stringResource(R.string.settings_auto_cap_title),
-                    summary = stringResource(R.string.settings_auto_cap_summary),
-                    checked = state.autoCapitalizationEnabled,
-                    onCheckedChange = { enabled ->
-                        onUpdate({ it.copy(autoCapitalizationEnabled = enabled) }) {
-                            KeyboardSettings.setAutoCapitalizationEnabled(context, enabled)
-                        }
-                    },
-                )
-
-                SettingSwitchCard(
-                    title = stringResource(R.string.settings_double_space_title),
-                    summary = stringResource(R.string.settings_double_space_summary),
-                    checked = state.doubleSpacePeriodEnabled,
-                    onCheckedChange = { enabled ->
-                        onUpdate({ it.copy(doubleSpacePeriodEnabled = enabled) }) {
-                            KeyboardSettings.setDoubleSpacePeriodEnabled(context, enabled)
-                        }
-                    },
-                )
-
-                PersonalDictionaryCard(
-                    learnedWordsCount = state.personalWords.size,
-                    onClick = onOpenPersonalDictionary,
-                )
-
-                TemplatesCard(
-                    templatesCount = state.templates.size,
-                    onClick = onOpenTemplates,
-                )
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                SectionHeader(title = stringResource(R.string.settings_section_voice))
-
-                SettingSwitchCard(
-                    title = stringResource(R.string.settings_cloud_suggestions_title),
-                    summary = stringResource(R.string.settings_cloud_suggestions_summary),
-                    checked = state.cloudSuggestionsEnabled,
-                    enabled = state.suggestionsEnabled,
-                    onCheckedChange = { enabled ->
-                        onUpdate({ it.copy(cloudSuggestionsEnabled = enabled) }) {
-                            KeyboardSettings.setCloudSuggestionsEnabled(context, enabled)
-                        }
-                    },
-                )
-
-                SettingSwitchCard(
-                    title = stringResource(R.string.settings_ai_proofread_title),
-                    summary = stringResource(R.string.settings_ai_proofread_summary),
-                    checked = state.aiProofreadEnabled,
-                    enabled = state.suggestionsEnabled,
-                    onCheckedChange = { enabled ->
-                        onUpdate({ it.copy(aiProofreadEnabled = enabled) }) {
-                            KeyboardSettings.setAiProofreadEnabled(context, enabled)
-                        }
-                    },
-                )
-
-                SettingSwitchCard(
-                    title = stringResource(R.string.settings_voice_enable_title),
-                    summary = stringResource(R.string.settings_voice_enable_summary),
-                    checked = state.voiceInputEnabled,
-                    onCheckedChange = { enabled ->
-                        onUpdate({ it.copy(voiceInputEnabled = enabled) }) {
-                            KeyboardSettings.setVoiceInputEnabled(context, enabled)
-                        }
-                    },
-                )
-
-                // Transcription mode (M3 Expressive Segmented Radio List exposing all options)
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .padding(horizontal = horizontalMargin, vertical = 12.dp)
+                        .widthIn(max = MAX_PANE_WIDTH)
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(
-                        text = stringResource(R.string.settings_voice_mode_title),
-                        style = MaterialTheme.typography.labelLargeEmphasized,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 4.dp, top = 4.dp),
-                    )
+                    if (!isKeyboardActive) {
+                        SetupActivationCard(
+                            isImeEnabled = state.isImeEnabled,
+                            onEnableImeClick = onEnableImeClick,
+                            onSelectImeClick = onSelectImeClick,
+                        )
+                    }
+
+                    SectionHeader(title = stringResource(R.string.settings_section_appearance))
+
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .selectableGroup(),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        SegmentedRadioOptionCard(
-                            title = stringResource(R.string.settings_voice_mode_smart),
-                            summary = stringResource(R.string.settings_voice_mode_smart_summary),
-                            selected = state.transcriptionMode == VoiceTranscriptionMode.SMART,
-                            isFirst = true,
-                            isLast = false,
-                            onClick = {
-                                onUpdate({ it.copy(transcriptionMode = VoiceTranscriptionMode.SMART) }) {
-                                    KeyboardSettings.setVoiceTranscriptionMode(context, VoiceTranscriptionMode.SMART)
+                        KeyboardThemeCard(
+                            selectedPreset = state.themePreset,
+                            shape = segmentedItemShape(isFirst = true, isLast = false),
+                            onPresetSelected = { preset ->
+                                onUpdate({ it.copy(themePreset = preset) }) {
+                                    KeyboardSettings.setKeyboardThemePreset(context, preset)
                                 }
                             },
                         )
-                        SegmentedRadioOptionCard(
-                            title = stringResource(R.string.settings_voice_mode_verbatim),
-                            summary = stringResource(R.string.settings_voice_mode_verbatim_summary),
-                            selected = state.transcriptionMode == VoiceTranscriptionMode.VERBATIM,
-                            isFirst = false,
-                            isLast = true,
-                            onClick = {
-                                onUpdate({ it.copy(transcriptionMode = VoiceTranscriptionMode.VERBATIM) }) {
-                                    KeyboardSettings.setVoiceTranscriptionMode(context, VoiceTranscriptionMode.VERBATIM)
+
+                        KeyboardHeightCard(
+                            selectedPreset = state.heightPreset,
+                            shape = segmentedItemShape(isFirst = false, isLast = !state.hasVibrator),
+                            onPresetSelected = { preset ->
+                                onUpdate({ it.copy(heightPreset = preset) }) {
+                                    KeyboardSettings.setKeyboardHeightPreset(context, preset)
                                 }
                             },
                         )
-                    }
-                }
 
-                // Gemini API key card (outer extraLarge 28dp - 20dp padding = 8dp inner small corner radius)
-                SettingsCard {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        val isConfigured = state.geminiApiKey.isNotBlank()
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = stringResource(R.string.settings_api_key_title),
-                                style = MaterialTheme.typography.titleMediumEmphasized,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = stringResource(
-                                    if (isConfigured) {
-                                        R.string.settings_api_key_configured
-                                    } else {
-                                        R.string.settings_api_key_missing
-                                    },
-                                ),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-
-                        OutlinedTextField(
-                            value = state.geminiApiKey,
-                            onValueChange = { updated ->
-                                onUpdate({ it.copy(geminiApiKey = updated) }) {
-                                    KeyboardSettings.setGeminiApiKey(context, updated)
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(apiKeyFocusRequester),
-                            label = { Text(text = stringResource(R.string.settings_api_key_label)) },
-                            placeholder = { Text(text = stringResource(R.string.settings_api_key_placeholder)) },
-                            singleLine = true,
-                            shape = MaterialTheme.shapes.small,
-                            visualTransformation = if (apiKeyVisible) {
-                                VisualTransformation.None
-                            } else {
-                                PasswordVisualTransformation()
-                            },
-                            keyboardOptions = KeyboardOptions(
-                                autoCorrectEnabled = false,
-                                keyboardType = KeyboardType.Password,
-                            ),
-                            trailingIcon = {
-                                IconButton(onClick = { apiKeyVisible = !apiKeyVisible }) {
-                                    Icon(
-                                        painter = painterResource(
-                                            if (apiKeyVisible) {
-                                                R.drawable.ic_visibility_off
-                                            } else {
-                                                R.drawable.ic_visibility
-                                            },
-                                        ),
-                                        contentDescription = stringResource(
-                                            if (apiKeyVisible) {
-                                                R.string.action_hide_api_key
-                                            } else {
-                                                R.string.action_show_api_key
-                                            },
-                                        ),
-                                    )
-                                }
-                            },
-                        )
-                    }
-                }
-
-                // Microphone permission status card
-                SettingsCard {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Icon(
-                                painter = painterResource(
-                                    if (state.hasMicPermission) {
-                                        R.drawable.ic_check_circle
-                                    } else {
-                                        R.drawable.ic_radio_unchecked
-                                    },
-                                ),
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                                tint = if (state.hasMicPermission) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                        if (state.hasVibrator) {
+                            val previewHaptics = remember(context) { HapticEngine.create(context) }
+                            HapticFeedbackCard(
+                                selectedPreset = state.hapticPreset,
+                                shape = segmentedItemShape(isFirst = false, isLast = true),
+                                onPresetSelected = { preset ->
+                                    previewHaptics.preview(preset)
+                                    onUpdate({ it.copy(hapticPreset = preset) }) {
+                                        KeyboardSettings.setHapticFeedbackPreset(context, preset)
+                                    }
                                 },
                             )
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        }
+                    }
+
+                    SectionHeader(title = stringResource(R.string.settings_section_typing))
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        SettingSwitchCard(
+                            title = stringResource(R.string.settings_suggestions_title),
+                            summary = stringResource(R.string.settings_suggestions_summary),
+                            checked = state.suggestionsEnabled,
+                            shape = segmentedItemShape(isFirst = true, isLast = false),
+                            onCheckedChange = { enabled ->
+                                onUpdate({ it.copy(suggestionsEnabled = enabled) }) {
+                                    KeyboardSettings.setSuggestionsEnabled(context, enabled)
+                                }
+                            },
+                        )
+
+                        SettingSwitchCard(
+                            title = stringResource(R.string.settings_autocorrect_title),
+                            summary = stringResource(R.string.settings_autocorrect_summary),
+                            checked = state.autoCorrectEnabled,
+                            enabled = state.suggestionsEnabled,
+                            shape = segmentedItemShape(isFirst = false, isLast = false),
+                            onCheckedChange = { enabled ->
+                                onUpdate({ it.copy(autoCorrectEnabled = enabled) }) {
+                                    KeyboardSettings.setAutoCorrectEnabled(context, enabled)
+                                }
+                            },
+                        )
+
+                        SettingSwitchCard(
+                            title = stringResource(R.string.settings_restore_yo_title),
+                            summary = stringResource(R.string.settings_restore_yo_summary),
+                            checked = state.restoreRussianYoEnabled,
+                            enabled = state.suggestionsEnabled,
+                            shape = segmentedItemShape(isFirst = false, isLast = false),
+                            onCheckedChange = { enabled ->
+                                onUpdate({ it.copy(restoreRussianYoEnabled = enabled) }) {
+                                    KeyboardSettings.setRestoreRussianYoEnabled(context, enabled)
+                                }
+                            },
+                        )
+
+                        SettingSwitchCard(
+                            title = stringResource(R.string.settings_auto_cap_title),
+                            summary = stringResource(R.string.settings_auto_cap_summary),
+                            checked = state.autoCapitalizationEnabled,
+                            shape = segmentedItemShape(isFirst = false, isLast = false),
+                            onCheckedChange = { enabled ->
+                                onUpdate({ it.copy(autoCapitalizationEnabled = enabled) }) {
+                                    KeyboardSettings.setAutoCapitalizationEnabled(context, enabled)
+                                }
+                            },
+                        )
+
+                        SettingSwitchCard(
+                            title = stringResource(R.string.settings_double_space_title),
+                            summary = stringResource(R.string.settings_double_space_summary),
+                            checked = state.doubleSpacePeriodEnabled,
+                            shape = segmentedItemShape(isFirst = false, isLast = true),
+                            onCheckedChange = { enabled ->
+                                onUpdate({ it.copy(doubleSpacePeriodEnabled = enabled) }) {
+                                    KeyboardSettings.setDoubleSpacePeriodEnabled(context, enabled)
+                                }
+                            },
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        SettingsNavigationCard(
+                            iconRes = R.drawable.ic_menu_book,
+                            title = stringResource(R.string.settings_personal_dict_title),
+                            summary = if (state.personalWords.isNotEmpty()) {
+                                pluralStringResource(
+                                    R.plurals.settings_personal_dict_count,
+                                    state.personalWords.size,
+                                    state.personalWords.size,
+                                )
+                            } else {
+                                stringResource(R.string.settings_personal_dict_empty)
+                            },
+                            shape = segmentedItemShape(isFirst = true, isLast = false),
+                            onClick = onOpenPersonalDictionary,
+                        )
+
+                        SettingsNavigationCard(
+                            iconRes = R.drawable.ic_bookmark,
+                            title = stringResource(R.string.settings_templates_title),
+                            summary = if (state.templates.isNotEmpty()) {
+                                pluralStringResource(
+                                    R.plurals.settings_templates_count,
+                                    state.templates.size,
+                                    state.templates.size,
+                                )
+                            } else {
+                                stringResource(R.string.settings_templates_empty)
+                            },
+                            shape = segmentedItemShape(isFirst = false, isLast = true),
+                            onClick = onOpenTemplates,
+                        )
+                    }
+
+                    SectionHeader(title = stringResource(R.string.settings_section_voice))
+
+                    // Gemini API key card at top of section (outer 28dp - 20dp padding = 8dp inner small corner)
+                    val isApiKeyConfigured = state.geminiApiKey.isNotBlank()
+                    SettingsCard(
+                        containerColor = if (isApiKeyConfigured) {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    text = stringResource(R.string.settings_mic_title),
-                                    style = MaterialTheme.typography.titleMediumEmphasized,
+                                    text = stringResource(R.string.settings_api_key_title),
+                                    style = if (isApiKeyConfigured) {
+                                        MaterialTheme.typography.titleMedium
+                                    } else {
+                                        MaterialTheme.typography.titleMediumEmphasized
+                                    },
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
                                     text = stringResource(
-                                        if (state.hasMicPermission) {
-                                            R.string.settings_mic_granted
+                                        if (isApiKeyConfigured) {
+                                            R.string.settings_api_key_configured
                                         } else {
-                                            R.string.settings_mic_missing
+                                            R.string.settings_api_key_missing
                                         },
                                     ),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                        }
 
-                        if (!state.hasMicPermission) {
-                            FilledTonalButton(
-                                onClick = onRequestMicPermission,
-                                shapes = ButtonDefaults.shapes(),
-                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                                modifier = Modifier.fillMaxWidth(),
+                            OutlinedTextField(
+                                value = state.geminiApiKey,
+                                onValueChange = { updated ->
+                                    onUpdate({ it.copy(geminiApiKey = updated) }) {
+                                        KeyboardSettings.setGeminiApiKey(context, updated)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(apiKeyFocusRequester),
+                                label = { Text(text = stringResource(R.string.settings_api_key_label)) },
+                                placeholder = { Text(text = stringResource(R.string.settings_api_key_placeholder)) },
+                                singleLine = true,
+                                shape = MaterialTheme.shapes.small,
+                                visualTransformation = if (apiKeyVisible) {
+                                    VisualTransformation.None
+                                } else {
+                                    PasswordVisualTransformation()
+                                },
+                                keyboardOptions = KeyboardOptions(
+                                    autoCorrectEnabled = false,
+                                    keyboardType = KeyboardType.Password,
+                                ),
+                                trailingIcon = {
+                                    IconButton(onClick = { apiKeyVisible = !apiKeyVisible }) {
+                                        Icon(
+                                            painter = painterResource(
+                                                if (apiKeyVisible) {
+                                                    R.drawable.ic_visibility_off
+                                                } else {
+                                                    R.drawable.ic_visibility
+                                                },
+                                            ),
+                                            contentDescription = stringResource(
+                                                if (apiKeyVisible) {
+                                                    R.string.action_hide_api_key
+                                                } else {
+                                                    R.string.action_show_api_key
+                                                },
+                                            ),
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    // AI writing 2-item segmented switch group (✨ is decoupled from Word suggestions)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        SettingSwitchCard(
+                            title = stringResource(R.string.settings_cloud_suggestions_title),
+                            summary = stringResource(R.string.settings_cloud_suggestions_summary),
+                            checked = state.cloudSuggestionsEnabled,
+                            enabled = state.suggestionsEnabled,
+                            shape = segmentedItemShape(isFirst = true, isLast = false),
+                            onCheckedChange = { enabled ->
+                                onUpdate({ it.copy(cloudSuggestionsEnabled = enabled) }) {
+                                    KeyboardSettings.setCloudSuggestionsEnabled(context, enabled)
+                                }
+                            },
+                        )
+
+                        SettingSwitchCard(
+                            title = stringResource(R.string.settings_ai_proofread_title),
+                            summary = stringResource(R.string.settings_ai_proofread_summary),
+                            checked = state.aiProofreadEnabled,
+                            shape = segmentedItemShape(isFirst = false, isLast = true),
+                            onCheckedChange = { enabled ->
+                                onUpdate({ it.copy(aiProofreadEnabled = enabled) }) {
+                                    KeyboardSettings.setAiProofreadEnabled(context, enabled)
+                                }
+                            },
+                        )
+                    }
+
+                    // Voice dictation cluster
+                    SettingSwitchCard(
+                        title = stringResource(R.string.settings_voice_enable_title),
+                        summary = stringResource(R.string.settings_voice_enable_summary),
+                        checked = state.voiceInputEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdate({ it.copy(voiceInputEnabled = enabled) }) {
+                                KeyboardSettings.setVoiceInputEnabled(context, enabled)
+                            }
+                        },
+                    )
+
+                    if (state.voiceInputEnabled && !state.hasMicPermission) {
+                        SettingsCard(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(20.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Text(
-                                    text = stringResource(R.string.settings_mic_grant_button),
-                                    style = MaterialTheme.typography.labelLarge,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_warning),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(24.dp),
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = stringResource(R.string.settings_mic_title),
+                                            style = MaterialTheme.typography.titleMediumEmphasized,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.settings_mic_missing),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+
+                                FilledTonalButton(
+                                    onClick = onRequestMicPermission,
+                                    shapes = ButtonDefaults.shapes(),
+                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.settings_mic_grant_button),
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                }
                             }
                         }
                     }
-                }
 
-                // Bottom clearance so the FAB never covers the bottom card when scrolled down
-                Spacer(modifier = Modifier.height(76.dp))
+                    // Transcription mode (M3 Expressive Segmented Radio List, disabled when Voice input is off)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val voiceModeAlpha = if (state.voiceInputEnabled) 1f else 0.38f
+                        Text(
+                            text = stringResource(R.string.settings_voice_mode_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = voiceModeAlpha),
+                            modifier = Modifier.padding(start = 16.dp, top = 4.dp),
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .selectableGroup(),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            SegmentedRadioOptionCard(
+                                title = stringResource(R.string.settings_voice_mode_smart),
+                                summary = stringResource(R.string.settings_voice_mode_smart_summary),
+                                selected = state.transcriptionMode == VoiceTranscriptionMode.SMART,
+                                enabled = state.voiceInputEnabled,
+                                isFirst = true,
+                                isLast = false,
+                                onClick = {
+                                    onUpdate({ it.copy(transcriptionMode = VoiceTranscriptionMode.SMART) }) {
+                                        KeyboardSettings.setVoiceTranscriptionMode(
+                                            context,
+                                            VoiceTranscriptionMode.SMART,
+                                        )
+                                    }
+                                },
+                            )
+                            SegmentedRadioOptionCard(
+                                title = stringResource(R.string.settings_voice_mode_verbatim),
+                                summary = stringResource(R.string.settings_voice_mode_verbatim_summary),
+                                selected = state.transcriptionMode == VoiceTranscriptionMode.VERBATIM,
+                                enabled = state.voiceInputEnabled,
+                                isFirst = false,
+                                isLast = true,
+                                onClick = {
+                                    onUpdate({ it.copy(transcriptionMode = VoiceTranscriptionMode.VERBATIM) }) {
+                                        KeyboardSettings.setVoiceTranscriptionMode(
+                                            context,
+                                            VoiceTranscriptionMode.VERBATIM,
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    // Bottom clearance so the FAB never covers the bottom card when scrolled down
+                    Spacer(modifier = Modifier.height(76.dp))
+                }
             }
         }
 
@@ -952,6 +1070,7 @@ private fun SettingsScreen(
             Surface(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .widthIn(max = MAX_PANE_WIDTH)
                     .fillMaxWidth()
                     .offset {
                         val bottomInset = maxOf(
@@ -1107,7 +1226,7 @@ private fun SectionHeader(title: String) {
         text = title,
         style = MaterialTheme.typography.titleSmallEmphasized,
         color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(horizontal = 4.dp),
+        modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 2.dp),
     )
 }
 
@@ -1117,13 +1236,16 @@ private fun SegmentedRadioOptionCard(
     title: String,
     summary: String,
     selected: Boolean,
+    enabled: Boolean = true,
     isFirst: Boolean,
     isLast: Boolean,
     onClick: () -> Unit,
 ) {
+    val activeSelected = selected && enabled
+    val disabledAlpha = 0.38f
     // M3 10-step corner scale: 28dp (CornerExtraLarge) outer, 4dp (CornerExtraSmall) -> 16dp (CornerLarge) inner morph
     val seamRadius by animateDpAsState(
-        targetValue = if (selected) 16.dp else 4.dp,
+        targetValue = if (activeSelected) 16.dp else 4.dp,
         animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "segmentedSeamRadius",
     )
@@ -1137,7 +1259,7 @@ private fun SegmentedRadioOptionCard(
     )
 
     val containerColor by animateColorAsState(
-        targetValue = if (selected) {
+        targetValue = if (activeSelected) {
             MaterialTheme.colorScheme.primaryContainer
         } else {
             MaterialTheme.colorScheme.surfaceContainer
@@ -1146,19 +1268,19 @@ private fun SegmentedRadioOptionCard(
         label = "segmentedContainerColor",
     )
     val titleColor by animateColorAsState(
-        targetValue = if (selected) {
-            MaterialTheme.colorScheme.onPrimaryContainer
-        } else {
-            MaterialTheme.colorScheme.onSurface
+        targetValue = when {
+            !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = disabledAlpha)
+            selected -> MaterialTheme.colorScheme.onPrimaryContainer
+            else -> MaterialTheme.colorScheme.onSurface
         },
         animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
         label = "segmentedTitleColor",
     )
     val summaryColor by animateColorAsState(
-        targetValue = if (selected) {
-            MaterialTheme.colorScheme.onPrimaryContainer
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
+        targetValue = when {
+            !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = disabledAlpha)
+            selected -> MaterialTheme.colorScheme.onPrimaryContainer
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
         },
         animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
         label = "segmentedSummaryColor",
@@ -1170,6 +1292,7 @@ private fun SegmentedRadioOptionCard(
             .clip(itemShape)
             .selectable(
                 selected = selected,
+                enabled = enabled,
                 role = Role.RadioButton,
                 onClick = onClick,
             ),
@@ -1186,6 +1309,7 @@ private fun SegmentedRadioOptionCard(
             RadioButton(
                 selected = selected,
                 onClick = null,
+                enabled = enabled,
                 colors = RadioButtonDefaults.colors(
                     selectedColor = MaterialTheme.colorScheme.primary,
                     unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1197,7 +1321,7 @@ private fun SegmentedRadioOptionCard(
             ) {
                 Text(
                     text = title,
-                    style = if (selected) {
+                    style = if (activeSelected) {
                         MaterialTheme.typography.titleMediumEmphasized
                     } else {
                         MaterialTheme.typography.titleMedium
@@ -1217,20 +1341,488 @@ private fun SegmentedRadioOptionCard(
 @Composable
 private fun SettingsCard(
     modifier: Modifier = Modifier,
+    shape: Shape = MaterialTheme.shapes.extraLarge,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     content: @Composable () -> Unit,
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = shape,
+        color = containerColor,
         content = content,
     )
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
+private fun KeyboardThemeCard(
+    selectedPreset: KeyboardThemePreset,
+    shape: Shape = MaterialTheme.shapes.extraLarge,
+    onPresetSelected: (KeyboardThemePreset) -> Unit,
+) {
+    val previewKeys = remember {
+        val metrics = Theme.PHONE_NORMAL_METRICS
+        val rows = Layouts.buildRows(
+            language = Language.EN,
+            page = KeyboardPage.LETTERS,
+            shiftState = ShiftState.LOWER,
+            metrics = metrics,
+            totalWidthDp = SpatialTouchModel.REF_WIDTH,
+        )
+        LayoutEngine.computeKeys(
+            rows = rows,
+            totalWidthPx = SpatialTouchModel.REF_WIDTH,
+            density = 1f,
+            metrics = metrics,
+        )
+    }
+
+    SettingsCard(shape = shape) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_theme_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = stringResource(R.string.settings_theme_summary),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ThemePreviewTile(
+                    preset = KeyboardThemePreset.SAPPHIRE,
+                    labelRes = R.string.settings_theme_sapphire,
+                    previewKeys = previewKeys,
+                    selected = selectedPreset == KeyboardThemePreset.SAPPHIRE,
+                    onClick = { onPresetSelected(KeyboardThemePreset.SAPPHIRE) },
+                    modifier = Modifier.weight(1f),
+                )
+                ThemePreviewTile(
+                    preset = KeyboardThemePreset.SLATE,
+                    labelRes = R.string.settings_theme_slate,
+                    previewKeys = previewKeys,
+                    selected = selectedPreset == KeyboardThemePreset.SLATE,
+                    onClick = { onPresetSelected(KeyboardThemePreset.SLATE) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ThemePreviewTile(
+    preset: KeyboardThemePreset,
+    labelRes: Int,
+    previewKeys: List<PlacedKey>,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // Optical nested radii: outer SettingsCard (28dp) - 16dp padding = 12dp tile (morphs to 16dp selected);
+    // inner preview = tile radius - 4dp frame padding (8dp -> 12dp).
+    val tileRadius by animateDpAsState(
+        targetValue = if (selected) 16.dp else 12.dp,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "themeTileRadius",
+    )
+    val tileShape = RoundedCornerShape(tileRadius)
+    val previewShape = RoundedCornerShape((tileRadius - 4.dp).coerceAtLeast(4.dp))
+
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "themeTileContainer",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "themeTileContent",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.outlineVariant
+        },
+        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "themeTileBorderColor",
+    )
+    val borderWidth by animateDpAsState(
+        targetValue = if (selected) 2.dp else 1.dp,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "themeTileBorderWidth",
+    )
+
+    Surface(
+        modifier = modifier
+            .clip(tileShape)
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onClick,
+            ),
+        shape = tileShape,
+        color = containerColor,
+        border = BorderStroke(borderWidth, borderColor),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            KeyboardThemePreviewCanvas(
+                preset = preset,
+                previewKeys = previewKeys,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(SpatialTouchModel.REF_WIDTH / Theme.PHONE_NORMAL_METRICS.totalHeightDp)
+                    .clip(previewShape),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                AnimatedVisibility(
+                    visible = selected,
+                    enter = expandHorizontally(
+                        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                        expandFrom = Alignment.Start,
+                    ) + fadeIn(animationSpec = MaterialTheme.motionScheme.fastEffectsSpec()),
+                    exit = shrinkHorizontally(
+                        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                        shrinkTowards = Alignment.Start,
+                    ) + fadeOut(animationSpec = MaterialTheme.motionScheme.fastEffectsSpec()),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_check),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = contentColor,
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                    }
+                }
+                Text(
+                    text = stringResource(labelRes),
+                    style = if (selected) {
+                        MaterialTheme.typography.labelLargeEmphasized
+                    } else {
+                        MaterialTheme.typography.labelLarge
+                    },
+                    color = contentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyboardThemePreviewCanvas(
+    preset: KeyboardThemePreset,
+    previewKeys: List<PlacedKey>,
+    modifier: Modifier = Modifier,
+) {
+    val palette = remember(preset) { Theme.resolvePalette(preset) }
+    val fillPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    }
+    val strokePaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+    }
+    val labelPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+        }
+    }
+    val rectF = remember { RectF() }
+    val path = remember { Path() }
+    val fontMetrics = remember { Paint.FontMetrics() }
+
+    Canvas(modifier = modifier) {
+        if (size.width <= 0f || size.height <= 0f) return@Canvas
+        val metrics = Theme.PHONE_NORMAL_METRICS
+        val s = size.width / SpatialTouchModel.REF_WIDTH
+        val canvas = drawContext.canvas.nativeCanvas
+
+        // Keyboard canvas background
+        fillPaint.color = palette.bgColor
+        canvas.drawRect(0f, 0f, size.width, size.height, fillPaint)
+
+        // Miniature right-anchored idle top-bar tools capsule (Settings, Clipboard, Templates, Mic)
+        val pillH = metrics.topBarPillHeightDp * s
+        val pillTop = metrics.topBarVisualTopDp * s
+        val pillBottom = pillTop + pillH
+        val toolW = metrics.topBarCapsuleToolWidthDp * s
+        val capsuleHPad = Theme.TOP_BAR_CAPSULE_HPAD_DP * s
+        val capsuleW = 4f * toolW + 2f * capsuleHPad
+        val capsuleRight = size.width - metrics.topBarEdgeMarginDp * s
+        val capsuleLeft = capsuleRight - capsuleW
+        val pillRadius = pillH * 0.5f
+
+        rectF.set(capsuleLeft, pillTop, capsuleRight, pillBottom)
+        fillPaint.color = palette.toolbarSurfaceBg
+        canvas.drawRoundRect(rectF, pillRadius, pillRadius, fillPaint)
+        if (palette.toolbarBorderColor != 0) {
+            strokePaint.color = palette.toolbarBorderColor
+            strokePaint.strokeWidth = (1.0f * s).coerceAtLeast(1f)
+            canvas.drawRoundRect(rectF, pillRadius, pillRadius, strokePaint)
+        }
+
+        val toolCy = metrics.topBarVisualCenterYDp * s
+        val iconColor = palette.toolbarIconColor
+        drawMiniToolbarIcons(
+            canvas = canvas,
+            startX = capsuleLeft + capsuleHPad,
+            toolW = toolW,
+            cy = toolCy,
+            s = s,
+            color = iconColor,
+            fillPaint = fillPaint,
+            strokePaint = strokePaint,
+            rectF = rectF,
+            path = path,
+        )
+
+        // Miniature 5-row keypad rendered directly from LayoutEngine coordinates and Theme palette
+        val keyRadius = metrics.keyCornerRadiusDp * s
+        for (key in previewKeys) {
+            val bgColor = when (key.spec.style) {
+                KeyStyle.CHARACTER -> palette.keyCharBg
+                KeyStyle.DIGIT -> palette.keyDigitBg
+                KeyStyle.PUNCTUATION -> palette.keyPunctBg
+                KeyStyle.SPACE -> palette.keySpaceBg
+                KeyStyle.MODIFIER -> palette.keyModBg
+                KeyStyle.ENTER -> palette.keyEnterBg
+            }
+            val left = key.drawRect.left * s
+            val top = key.drawRect.top * s
+            val right = key.drawRect.right * s
+            val bottom = key.drawRect.bottom * s
+
+            if (bgColor != 0) {
+                fillPaint.color = bgColor
+                rectF.set(left, top, right, bottom)
+                canvas.drawRoundRect(rectF, keyRadius, keyRadius, fillPaint)
+            }
+
+            val contentColor = when (key.spec.style) {
+                KeyStyle.CHARACTER -> palette.textPrimary
+                KeyStyle.DIGIT -> palette.textDigit
+                KeyStyle.PUNCTUATION -> palette.textPunct
+                KeyStyle.SPACE -> palette.textSpace
+                KeyStyle.MODIFIER -> palette.textMod
+                KeyStyle.ENTER -> palette.textEnter
+            }
+            val cx = (left + right) * 0.5f
+            val cy = (top + bottom) * 0.5f
+
+            if (key.spec.icon != KeyIcon.NONE) {
+                drawMiniKeyIcon(
+                    canvas = canvas,
+                    icon = key.spec.icon,
+                    cx = cx,
+                    cy = cy,
+                    s = s,
+                    color = contentColor,
+                    strokePaint = strokePaint,
+                    rectF = rectF,
+                    path = path,
+                )
+            } else if (key.spec.label.isNotEmpty()) {
+                labelPaint.color = contentColor
+                labelPaint.textSize = (key.spec.textSizeDp ?: metrics.textLetterLowerDp) * s
+                labelPaint.getFontMetrics(fontMetrics)
+                val yOffset = if (key.spec.style == KeyStyle.CHARACTER) {
+                    -Theme.LOWERCASE_OPTICAL_UPWARD_OFFSET_DP * s
+                } else {
+                    0f
+                }
+                val baseline = cy + yOffset - (fontMetrics.ascent + fontMetrics.descent) * 0.5f
+                canvas.drawText(key.spec.label, cx, baseline, labelPaint)
+            }
+        }
+    }
+}
+
+private fun drawMiniToolbarIcons(
+    canvas: android.graphics.Canvas,
+    startX: Float,
+    toolW: Float,
+    cy: Float,
+    s: Float,
+    color: Int,
+    fillPaint: Paint,
+    strokePaint: Paint,
+    rectF: RectF,
+    path: Path,
+) {
+    strokePaint.color = color
+    fillPaint.color = color
+    strokePaint.strokeWidth = (1.65f * s).coerceAtLeast(1.05f)
+
+    // 0: Settings gear
+    val gearCx = startX + toolW * 0.5f
+    val teeth = 8
+    val step = (Math.PI * 2.0 / teeth).toFloat()
+    val rInner = 6.8f * s
+    val rOuter = 9.2f * s
+    path.reset()
+    for (i in 0 until teeth) {
+        val base = i * step
+        val x0 = gearCx + rInner * cos(base)
+        val y0 = cy + rInner * sin(base)
+        if (i == 0) path.moveTo(x0, y0) else path.lineTo(x0, y0)
+        path.lineTo(gearCx + rOuter * cos(base + step * 0.17f), cy + rOuter * sin(base + step * 0.17f))
+        path.lineTo(gearCx + rOuter * cos(base + step * 0.50f), cy + rOuter * sin(base + step * 0.50f))
+        path.lineTo(gearCx + rInner * cos(base + step * 0.67f), cy + rInner * sin(base + step * 0.67f))
+    }
+    path.close()
+    canvas.drawPath(path, strokePaint)
+    canvas.drawCircle(gearCx, cy, 3.0f * s, strokePaint)
+
+    // 1: Clipboard history outline
+    val clipCx = startX + toolW * 1.5f
+    rectF.set(clipCx - 6.0f * s, cy - 6.2f * s, clipCx + 6.0f * s, cy + 7.4f * s)
+    canvas.drawRoundRect(rectF, 1.8f * s, 1.8f * s, strokePaint)
+    rectF.set(clipCx - 3.0f * s, cy - 8.2f * s, clipCx + 3.0f * s, cy - 4.6f * s)
+    canvas.drawRoundRect(rectF, 1.2f * s, 1.2f * s, fillPaint)
+
+    // 2: Templates bookmark ribbon
+    val bookCx = startX + toolW * 2.5f
+    path.reset()
+    path.moveTo(bookCx - 5.4f * s, cy - 7.4f * s)
+    path.lineTo(bookCx + 5.4f * s, cy - 7.4f * s)
+    path.lineTo(bookCx + 5.4f * s, cy + 7.4f * s)
+    path.lineTo(bookCx, cy + 3.4f * s)
+    path.lineTo(bookCx - 5.4f * s, cy + 7.4f * s)
+    path.close()
+    canvas.drawPath(path, strokePaint)
+
+    // 3: Microphone
+    val micCx = startX + toolW * 3.5f
+    val halfW = 2.45f * s
+    rectF.set(micCx - halfW, cy - 6.8f * s, micCx + halfW, cy + 1.3f * s)
+    canvas.drawRoundRect(rectF, halfW, halfW, fillPaint)
+    val arcR = 4.95f * s
+    val arcCy = cy - 1.15f * s
+    rectF.set(micCx - arcR, arcCy - arcR, micCx + arcR, arcCy + arcR)
+    canvas.drawArc(rectF, 0f, 180f, false, strokePaint)
+    canvas.drawLine(micCx, arcCy + arcR, micCx, cy + 6.6f * s, strokePaint)
+}
+
+private fun drawMiniKeyIcon(
+    canvas: android.graphics.Canvas,
+    icon: KeyIcon,
+    cx: Float,
+    cy: Float,
+    s: Float,
+    color: Int,
+    strokePaint: Paint,
+    rectF: RectF,
+    path: Path,
+) {
+    strokePaint.color = color
+    when (icon) {
+        KeyIcon.SHIFT -> {
+            strokePaint.strokeWidth = (2.15f * s).coerceAtLeast(1.1f)
+            path.reset()
+            path.moveTo(cx, cy - 9.8f * s)
+            path.lineTo(cx + 9.8f * s, cy + 0.5f * s)
+            path.lineTo(cx + 4.6f * s, cy + 0.5f * s)
+            path.lineTo(cx + 4.6f * s, cy + 8.4f * s)
+            path.lineTo(cx - 4.6f * s, cy + 8.4f * s)
+            path.lineTo(cx - 4.6f * s, cy + 0.5f * s)
+            path.lineTo(cx - 9.8f * s, cy + 0.5f * s)
+            path.close()
+            canvas.drawPath(path, strokePaint)
+        }
+        KeyIcon.BACKSPACE -> {
+            strokePaint.strokeWidth = (2.1f * s).coerceAtLeast(1.1f)
+            path.reset()
+            path.moveTo(cx - 12.0f * s, cy)
+            path.lineTo(cx - 5.2f * s, cy - 7.8f * s)
+            path.lineTo(cx + 11.0f * s, cy - 7.8f * s)
+            path.lineTo(cx + 11.0f * s, cy + 7.8f * s)
+            path.lineTo(cx - 5.2f * s, cy + 7.8f * s)
+            path.close()
+            canvas.drawPath(path, strokePaint)
+            val xCx = cx + 2.5f * s
+            val r = 3.5f * s
+            canvas.drawLine(xCx - r, cy - r, xCx + r, cy + r, strokePaint)
+            canvas.drawLine(xCx + r, cy - r, xCx - r, cy + r, strokePaint)
+        }
+        KeyIcon.GLOBE -> {
+            val r = 12.0f * s
+            strokePaint.strokeWidth = (1.9f * s).coerceAtLeast(1.05f)
+            canvas.drawCircle(cx, cy, r, strokePaint)
+            rectF.set(cx - r * 0.48f, cy - r, cx + r * 0.48f, cy + r)
+            canvas.drawOval(rectF, strokePaint)
+            val latY = r * 0.38f
+            val latHalfW = r * 0.92f
+            canvas.drawLine(cx - latHalfW, cy - latY, cx + latHalfW, cy - latY, strokePaint)
+            canvas.drawLine(cx - latHalfW, cy + latY, cx + latHalfW, cy + latY, strokePaint)
+        }
+        KeyIcon.ENTER -> {
+            strokePaint.strokeWidth = (2.3f * s).coerceAtLeast(1.15f)
+            path.reset()
+            path.moveTo(cx + 10.0f * s, cy - 6.2f * s)
+            path.lineTo(cx + 10.0f * s, cy + 2.2f * s)
+            path.lineTo(cx - 9.2f * s, cy + 2.2f * s)
+            canvas.drawPath(path, strokePaint)
+            path.reset()
+            path.moveTo(cx - 4.0f * s, cy - 3.2f * s)
+            path.lineTo(cx - 9.8f * s, cy + 2.2f * s)
+            path.lineTo(cx - 4.0f * s, cy + 7.6f * s)
+            canvas.drawPath(path, strokePaint)
+        }
+        KeyIcon.SPACE_SYMBOL, KeyIcon.NUMPAD_1234, KeyIcon.NONE -> Unit
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
 private fun KeyboardHeightCard(
     selectedPreset: KeyboardHeightPreset,
+    shape: Shape = MaterialTheme.shapes.extraLarge,
     onPresetSelected: (KeyboardHeightPreset) -> Unit,
 ) {
     ConnectedPresetCard(
@@ -1242,6 +1834,7 @@ private fun KeyboardHeightCard(
             KeyboardHeightPreset.TALL to R.string.settings_height_tall,
         ),
         selectedOption = selectedPreset,
+        shape = shape,
         onOptionSelected = onPresetSelected,
     )
 }
@@ -1250,6 +1843,7 @@ private fun KeyboardHeightCard(
 @Composable
 private fun HapticFeedbackCard(
     selectedPreset: HapticFeedbackPreset,
+    shape: Shape = MaterialTheme.shapes.extraLarge,
     onPresetSelected: (HapticFeedbackPreset) -> Unit,
 ) {
     ConnectedPresetCard(
@@ -1261,6 +1855,7 @@ private fun HapticFeedbackCard(
             HapticFeedbackPreset.CRISP to R.string.settings_haptic_crisp,
         ),
         selectedOption = selectedPreset,
+        shape = shape,
         onOptionSelected = onPresetSelected,
     )
 }
@@ -1272,19 +1867,23 @@ private fun <T> ConnectedPresetCard(
     summaryRes: Int,
     options: List<Pair<T, Int>>,
     selectedOption: T,
+    shape: Shape = MaterialTheme.shapes.extraLarge,
     onOptionSelected: (T) -> Unit,
 ) {
-    SettingsCard {
+    SettingsCard(shape = shape) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = Modifier.padding(horizontal = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Text(
                     text = stringResource(titleRes),
-                    style = MaterialTheme.typography.titleMediumEmphasized,
+                    style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
@@ -1294,104 +1893,67 @@ private fun <T> ConnectedPresetCard(
                 )
             }
 
-            // M3 Expressive ConnectedButtonGroupSmall: 2dp BetweenSpace, 40dp visual container inside
-            // 48dp touch target, CornerFull (20dp) outer ends, 8dp -> 20dp spatial inner corner morph,
-            // bounded to max 420dp width so tablet layouts never over-stretch segments.
+            // Native M3 Expressive Connected Button Group (Filled ToggleButton: primary/onPrimary selected,
+            // surfaceContainerHighest/onSurfaceVariant unselected against surfaceContainer card)
+            val buttonColors = ToggleButtonDefaults.colors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                checkedContainerColor = MaterialTheme.colorScheme.primary,
+                checkedContentColor = MaterialTheme.colorScheme.onPrimary,
+            )
             Row(
                 modifier = Modifier
-                    .widthIn(max = 420.dp)
                     .fillMaxWidth()
                     .selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
             ) {
                 options.forEachIndexed { index, (option, labelRes) ->
                     val selected = option == selectedOption
-                    val isFirst = index == 0
-                    val isLast = index == options.lastIndex
-                    val innerCorner by animateDpAsState(
-                        targetValue = if (selected) 20.dp else 8.dp,
-                        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-                        label = "presetGroupInnerCorner",
-                    )
-                    val startRadius = if (isFirst) 20.dp else innerCorner
-                    val endRadius = if (isLast) 20.dp else innerCorner
-                    val segmentShape = RoundedCornerShape(
-                        topStart = startRadius,
-                        bottomStart = startRadius,
-                        topEnd = endRadius,
-                        bottomEnd = endRadius,
-                    )
-                    val containerColor by animateColorAsState(
-                        targetValue = if (selected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHighest
-                        },
-                        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
-                        label = "presetGroupContainerColor",
-                    )
-                    val contentColor by animateColorAsState(
-                        targetValue = if (selected) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
-                        label = "presetGroupContentColor",
-                    )
-
-                    Box(
+                    val shapes = when (index) {
+                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                        options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                    }
+                    ToggleButton(
+                        checked = selected,
+                        onCheckedChange = { onOptionSelected(option) },
                         modifier = Modifier
                             .weight(1f)
-                            .minimumInteractiveComponentSize()
-                            .selectable(
-                                selected = selected,
-                                role = Role.RadioButton,
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = { onOptionSelected(option) },
-                            ),
-                        contentAlignment = Alignment.Center,
+                            .semantics { role = Role.RadioButton },
+                        shapes = shapes,
+                        colors = buttonColors,
+                        contentPadding = PaddingValues(horizontal = 10.dp),
                     ) {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(40.dp)
-                                .clip(segmentShape),
-                            shape = segmentShape,
-                            color = containerColor,
+                        AnimatedVisibility(
+                            visible = selected,
+                            enter = expandHorizontally(
+                                animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                                expandFrom = Alignment.Start,
+                            ) + fadeIn(animationSpec = MaterialTheme.motionScheme.fastEffectsSpec()),
+                            exit = shrinkHorizontally(
+                                animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                                shrinkTowards = Alignment.Start,
+                            ) + fadeOut(animationSpec = MaterialTheme.motionScheme.fastEffectsSpec()),
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(
-                                    space = 6.dp,
-                                    alignment = Alignment.CenterHorizontally,
-                                ),
-                            ) {
-                                if (selected) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_check),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                        tint = contentColor,
-                                    )
-                                }
-                                Text(
-                                    text = stringResource(labelRes),
-                                    style = if (selected) {
-                                        MaterialTheme.typography.labelLargeEmphasized
-                                    } else {
-                                        MaterialTheme.typography.labelLarge
-                                    },
-                                    color = contentColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Clip,
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_check),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
                                 )
+                                Spacer(modifier = Modifier.width(6.dp))
                             }
                         }
+                        Text(
+                            text = stringResource(labelRes),
+                            style = if (selected) {
+                                MaterialTheme.typography.labelLargeEmphasized
+                            } else {
+                                MaterialTheme.typography.labelLarge
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -1399,18 +1961,20 @@ private fun <T> ConnectedPresetCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun PersonalDictionaryCard(
-    learnedWordsCount: Int,
+private fun SettingsNavigationCard(
+    iconRes: Int,
+    title: String,
+    summary: String,
+    shape: Shape = MaterialTheme.shapes.extraLarge,
     onClick: () -> Unit,
 ) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.extraLarge)
+            .clip(shape)
             .clickable(role = Role.Button, onClick = onClick),
-        shape = MaterialTheme.shapes.extraLarge,
+        shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         Row(
@@ -1420,25 +1984,23 @@ private fun PersonalDictionaryCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                modifier = Modifier.size(24.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = stringResource(R.string.settings_personal_dict_title),
-                    style = MaterialTheme.typography.titleMediumEmphasized,
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = if (learnedWordsCount > 0) {
-                        pluralStringResource(
-                            R.plurals.settings_personal_dict_count,
-                            learnedWordsCount,
-                            learnedWordsCount,
-                        )
-                    } else {
-                        stringResource(R.string.settings_personal_dict_empty)
-                    },
+                    text = summary,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1553,21 +2115,22 @@ private fun PersonalDictionaryScreen(
             )
         },
     ) { innerPadding ->
+        val horizontalMargin = adaptiveHorizontalMargin()
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
                 .imePadding(),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (words.isEmpty()) {
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 24.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                        .padding(horizontal = horizontalMargin),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    SettingsCard {
+                    SettingsCard(modifier = Modifier.widthIn(max = MAX_PANE_WIDTH)) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1591,8 +2154,9 @@ private fun PersonalDictionaryScreen(
                 // M3 Expressive Contained Search bar (56dp pill, surfaceContainerHigh on surface)
                 Surface(
                     modifier = Modifier
+                        .padding(horizontal = horizontalMargin, vertical = 8.dp)
+                        .widthIn(max = MAX_PANE_WIDTH)
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 8.dp)
                         .height(56.dp)
                         .clip(CircleShape)
                         .clickable(
@@ -1668,8 +2232,9 @@ private fun PersonalDictionaryScreen(
                 if (filteredWords.isEmpty()) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 36.dp),
+                            .padding(horizontal = horizontalMargin, vertical = 36.dp)
+                            .widthIn(max = MAX_PANE_WIDTH)
+                            .fillMaxWidth(),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -1683,26 +2248,27 @@ private fun PersonalDictionaryScreen(
                     LazyColumn(
                         state = lazyListState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 88.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        contentPadding = PaddingValues(
+                            start = horizontalMargin,
+                            end = horizontalMargin,
+                            top = 4.dp,
+                            bottom = 88.dp,
+                        ),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         itemsIndexed(
                             items = filteredWords,
                             key = { _, word -> "${word.langCode}:${word.display}" },
                         ) { index, word ->
-                            val isFirst = index == 0
-                            val isLast = index == filteredWords.lastIndex
-                            val topRadius = if (isFirst) 28.dp else 4.dp
-                            val bottomRadius = if (isLast) 28.dp else 4.dp
-                            val itemShape = RoundedCornerShape(
-                                topStart = topRadius,
-                                topEnd = topRadius,
-                                bottomStart = bottomRadius,
-                                bottomEnd = bottomRadius,
+                            val itemShape = segmentedItemShape(
+                                isFirst = index == 0,
+                                isLast = index == filteredWords.lastIndex,
                             )
 
                             Surface(
                                 modifier = Modifier
+                                    .widthIn(max = MAX_PANE_WIDTH)
                                     .fillMaxWidth()
                                     .clip(itemShape),
                                 shape = itemShape,
@@ -1906,7 +2472,6 @@ private fun PersonalDictionaryScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SettingSwitchCard(
     title: String,
@@ -1914,19 +2479,20 @@ private fun SettingSwitchCard(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean = true,
+    shape: Shape = MaterialTheme.shapes.extraLarge,
 ) {
     val contentAlpha = if (enabled) 1f else 0.38f
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.extraLarge)
+            .clip(shape)
             .toggleable(
                 value = checked,
                 enabled = enabled,
                 role = Role.Switch,
                 onValueChange = onCheckedChange,
             ),
-        shape = MaterialTheme.shapes.extraLarge,
+        shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         Row(
@@ -1942,7 +2508,7 @@ private fun SettingSwitchCard(
             ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleMediumEmphasized,
+                    style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = contentAlpha),
                 )
                 Text(
@@ -1966,59 +2532,6 @@ private fun SettingSwitchCard(
                 } else {
                     null
                 },
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun TemplatesCard(
-    templatesCount: Int,
-    onClick: () -> Unit,
-) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(MaterialTheme.shapes.extraLarge)
-            .clickable(role = Role.Button, onClick = onClick),
-        shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.settings_templates_title),
-                    style = MaterialTheme.typography.titleMediumEmphasized,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = if (templatesCount > 0) {
-                        pluralStringResource(
-                            R.plurals.settings_templates_count,
-                            templatesCount,
-                            templatesCount,
-                        )
-                    } else {
-                        stringResource(R.string.settings_templates_empty)
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Icon(
-                painter = painterResource(R.drawable.ic_chevron_right),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
@@ -2179,6 +2692,7 @@ private fun TemplatesManagerScreen(
             }
         },
     ) { innerPadding ->
+        val horizontalMargin = adaptiveHorizontalMargin()
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -2190,14 +2704,13 @@ private fun TemplatesManagerScreen(
                 },
         ) {
             if (templates.isEmpty()) {
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 24.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                        .padding(horizontal = horizontalMargin),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    SettingsCard {
+                    SettingsCard(modifier = Modifier.widthIn(max = MAX_PANE_WIDTH)) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2218,13 +2731,19 @@ private fun TemplatesManagerScreen(
                     }
                 }
             } else {
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .verticalScroll(listScrollState)
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .verticalScroll(listScrollState),
+                    contentAlignment = Alignment.TopCenter,
                 ) {
+                    Column(
+                        modifier = Modifier
+                            .padding(horizontal = horizontalMargin, vertical = 12.dp)
+                            .widthIn(max = MAX_PANE_WIDTH)
+                            .fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
                     if (templates.size > 1) {
                         Text(
                             text = stringResource(R.string.templates_reorder_hint),
@@ -2502,6 +3021,7 @@ private fun TemplatesManagerScreen(
                     }
 
                     Spacer(modifier = Modifier.height(76.dp))
+                    }
                 }
             }
         }

@@ -1368,6 +1368,179 @@ class KeyboardCoreTest {
         state.applyAutoCaps(true)
         assertEquals(ShiftState.LOWER, state.shiftState)
     }
+
+    @Test
+    fun selectionCaseCycleShiftStateRestoresPreTapStateAndBlocksCapsLockArming() {
+        var nowMs = 1_000L
+        val state = KeyboardState(clockMs = { nowMs })
+        state.onStartInput(KeyboardState.TYPE_CLASS_TEXT, KeyboardState.IME_ACTION_NONE_FALLBACK)
+        state.updateTypingUi(
+            evaluation = SuggestionEvaluation.EMPTY,
+            hasComposing = false,
+            proofreadState = AiProofreadUiState.READY,
+            hasSelection = true,
+        )
+        assertTrue(state.isSelectionActionsVisible)
+
+        // Rapid 3x taps on Shift keep cycling cleanly without locking Caps Lock
+        repeat(3) {
+            state.onShiftPressed()
+            assertEquals(ShiftState.SHIFTED, state.shiftState)
+            assertTrue(state.canCycleSelectionOnShiftRelease(cancelled = false))
+            assertTrue(state.onSelectionCaseCycled())
+            assertEquals(ShiftState.LOWER, state.shiftState)
+            nowMs += 120L
+        }
+
+        // Shift hold-chord or Shift + Spacebar trackpad disables case-cycling on release
+        state.onShiftPressed()
+        state.onShiftHoldActivated()
+        assertFalse(state.canCycleSelectionOnShiftRelease(cancelled = false))
+        state.onShiftReleased(cancelled = false)
+
+        state.onShiftPressed()
+        state.onShiftTrackpadSelectStarted()
+        assertFalse(state.canCycleSelectionOnShiftRelease(cancelled = false))
+        state.onShiftReleased(cancelled = false)
+
+        // Cancelled release never cycles case
+        state.onShiftPressed()
+        assertFalse(state.canCycleSelectionOnShiftRelease(cancelled = true))
+        state.onShiftReleased(cancelled = true)
+        state.onCharacterCommitted() // return to LOWER before locking CAPS_LOCK
+
+        // CAPS_LOCK stays intact when cycling selection case via Shift tap
+        state.updateTypingUi(
+            evaluation = SuggestionEvaluation.EMPTY,
+            hasComposing = false,
+            proofreadState = AiProofreadUiState.HIDDEN,
+            hasSelection = false,
+        )
+        state.onShiftPressed()
+        state.onShiftReleased(cancelled = false)
+        nowMs += 80L
+        state.onShiftPressed()
+        assertEquals(ShiftState.CAPS_LOCK, state.shiftState)
+        state.onShiftReleased(cancelled = false)
+
+        state.updateTypingUi(
+            evaluation = SuggestionEvaluation.EMPTY,
+            hasComposing = false,
+            proofreadState = AiProofreadUiState.READY,
+            hasSelection = true,
+        )
+        state.onShiftPressed()
+        assertTrue(state.canCycleSelectionOnShiftRelease(cancelled = false))
+        assertTrue(state.onSelectionCaseCycled())
+        assertEquals(ShiftState.CAPS_LOCK, state.shiftState)
+
+        // Password field suppresses selection actions and Shift case-cycling
+        state.onStartInput(
+            KeyboardState.TYPE_CLASS_TEXT or AutoCapitalizer.TYPE_TEXT_VARIATION_PASSWORD,
+            KeyboardState.IME_ACTION_NONE_FALLBACK,
+        )
+        state.updateTypingUi(
+            evaluation = SuggestionEvaluation.EMPTY,
+            hasComposing = false,
+            proofreadState = AiProofreadUiState.HIDDEN,
+            hasSelection = true,
+        )
+        assertFalse(state.isSelectionActionsVisible)
+        state.onShiftPressed()
+        assertFalse(state.canCycleSelectionOnShiftRelease(cancelled = false))
+    }
+
+    @Test
+    fun topBarSelectionActionsLayoutCollapsesCapsulePinsAiLeftAndFitsNarrowScreens() {
+        val density = 2.625f
+        for (widthDp in listOf(360f, 411.43f, 824.5f)) {
+            val widthPx = widthDp * density
+            val layout = LayoutEngine.resolveTopBarLayout(
+                totalWidthPx = widthPx,
+                density = density,
+                wordSuggestionsVisible = false,
+                inlineAutofillVisible = false,
+                clipboardPanelVisible = false,
+                templatesPanelVisible = false,
+                templatesAvailable = true,
+                addWordAvailable = false,
+                selectionActionsVisible = true,
+                copyPillWidthPx = 108f * density,
+                cutPillWidthPx = 96f * density,
+                quickPasteAvailable = true,
+                voiceInputAvailable = true,
+                aiState = AiProofreadUiState.READY,
+                centerIndex = -1,
+                textWidthsAtMaxPx = FloatArray(0),
+                textWidthsAtMinPx = FloatArray(0),
+            )
+            assertTrue("Selection actions should be visible at ${widthDp}dp", layout.showSelectionActions)
+            assertTrue("Right capsule must collapse during selection", layout.isCollapsible)
+            assertNotNull(layout.toggleRect)
+            assertNotNull("AI should pin on far left during selection when READY", layout.pinnedLeftAiRect)
+            assertTrue("Compact Quick-Paste should show alongside selection actions", layout.showCompactPaste)
+            assertFalse(
+                "Pinned AI must not be duplicated inside the right capsule",
+                layout.capsuleTools.any { it.tool == ToolbarTool.AI_PROOFREAD },
+            )
+            val copy = layout.copyRect!!
+            val cut = layout.cutRect!!
+            assertTrue("Copy must stay inside strip left", copy.left >= layout.stripRect.left - 0.5f)
+            assertTrue("Cut must sit cleanly to the right of Copy", cut.left > copy.right)
+            assertTrue("Cut must not overflow strip right at ${widthDp}dp", cut.right <= layout.stripRect.right + 0.5f)
+            assertTrue("Strip must not overlap collapsed toggle", layout.stripRect.right < layout.toggleRect!!.left)
+        }
+    }
+
+    @Test
+    fun themePresetsResolveDistinctPalettesAndParseSafely() {
+        assertEquals(KeyboardThemePreset.SAPPHIRE, KeyboardSettings.DEFAULT_KEYBOARD_THEME_PRESET)
+        assertEquals(KeyboardThemePreset.SAPPHIRE, KeyboardThemePreset.fromStorage(null))
+        assertEquals(KeyboardThemePreset.SAPPHIRE, KeyboardThemePreset.fromStorage("unknown"))
+        assertEquals(KeyboardThemePreset.SAPPHIRE, KeyboardThemePreset.fromStorage("sapphire"))
+        assertEquals(KeyboardThemePreset.SLATE, KeyboardThemePreset.fromStorage("SLATE"))
+        assertEquals(KeyboardThemePreset.SLATE, KeyboardThemePreset.fromStorage("slate"))
+
+        val sapphire = Theme.resolvePalette(KeyboardThemePreset.SAPPHIRE)
+        assertEquals(Theme.BG_COLOR, sapphire.bgColor)
+        assertEquals(Theme.KEY_CHAR_BG, sapphire.keyCharBg)
+        assertEquals(Theme.KEY_ENTER_BG, sapphire.keyEnterBg)
+        assertEquals(Theme.SUGGESTION_DIVIDER, sapphire.toolbarBorderColor)
+        assertEquals(Theme.TEXT_HINT, sapphire.textHint)
+
+        val slate = Theme.resolvePalette(KeyboardThemePreset.SLATE)
+        assertEquals(0xFF29323D.toInt(), slate.bgColor)
+        assertEquals(0, slate.keyCharBg)
+        assertEquals(0, slate.keyDigitBg)
+        assertEquals(0, slate.keyPunctBg)
+        assertEquals(0, slate.keySpaceBg)
+        assertEquals(0, slate.keyModBg)
+        assertEquals(0, slate.keyEnterBg)
+        assertEquals(0xFF3D4651.toInt(), slate.keyCharPressedBg)
+        assertEquals(0xFF3D4651.toInt(), slate.keyEnterPressedBg)
+        assertEquals(0xFF3D4651.toInt(), slate.toolbarSurfaceBg)
+        assertEquals(0, slate.toolbarBorderColor)
+        assertEquals(0xFFFFFFFF.toInt(), slate.textPrimary)
+        assertEquals(0xFFD4D6D8.toInt(), slate.textHint)
+        assertTrue(
+            "Slate popup selected cell must contrast with popup background",
+            slate.popupSelectedBg != slate.popupBg,
+        )
+        assertTrue(
+            "Slate active capsule circle must contrast with toolbar capsule background",
+            slate.activeCapsuleBg != slate.toolbarSurfaceBg,
+        )
+        assertEquals(0xFFFFFFFF.toInt(), slate.actionAccentBg)
+        assertEquals(slate.bgColor, slate.voiceMicActiveIconColor)
+        assertEquals(slate.toolbarSurfaceBg, slate.voiceEnterBg)
+        assertEquals(slate.toolbarSurfaceBg, slate.accentPillBg)
+        assertEquals(0xFF566270.toInt(), slate.popupSelectedBg)
+
+        val state = KeyboardState()
+        assertEquals(KeyboardThemePreset.SAPPHIRE, state.themePreset)
+        state.setThemePreset(KeyboardThemePreset.SLATE)
+        assertEquals(KeyboardThemePreset.SLATE, state.themePreset)
+    }
 }
 
 private val KeyboardState.Companion.IME_ACTION_NONE_FALLBACK: Int

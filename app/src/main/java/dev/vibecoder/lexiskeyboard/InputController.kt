@@ -4,6 +4,7 @@ import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import java.text.BreakIterator
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -696,6 +697,109 @@ class InputController {
             }
             val firstChar = text[0]
             return if (Character.isHighSurrogate(firstChar) && text.length >= 2) 2 else 1
+        }
+
+        const val MAX_CASE_CYCLE_CHARS: Int = 1_000
+
+        /**
+         * Cycles [selected] through distinct forms of
+         * `[lowercase, Sentence case, Title Case, UPPERCASE]` (deduplicated dynamically so
+         * single-word selections form a 3-step ring and multi-word selections form a 4-step ring).
+         * Returns `null` when [selected] is blank, exceeds [MAX_CASE_CYCLE_CHARS], or has no cased letters.
+         */
+        fun cycleSelectionCase(selected: String): String? {
+            if (selected.isEmpty() || selected.length > MAX_CASE_CYCLE_CHARS) return null
+            var hasCasedLetter = false
+            for (ch in selected) {
+                if (ch.isLowerCase() || ch.isUpperCase() || ch.isTitleCase()) {
+                    hasCasedLetter = true
+                    break
+                }
+            }
+            if (!hasCasedLetter) return null
+
+            val lower = selected.lowercase(Locale.ROOT)
+            val sentence = toSentenceCase(lower)
+            val title = toTitleCase(lower)
+            val upper = selected.uppercase(Locale.ROOT)
+
+            val ring = ArrayList<String>(4)
+            fun addUnique(candidate: String) {
+                if (candidate !in ring) ring.add(candidate)
+            }
+            addUnique(lower)
+            addUnique(sentence)
+            addUnique(title)
+            addUnique(upper)
+            if (ring.size <= 1) return null
+
+            val idx = ring.indexOf(selected)
+            return if (idx >= 0) {
+                ring[(idx + 1) % ring.size]
+            } else {
+                ring.firstOrNull { it != selected }
+            }
+        }
+
+        private fun toSentenceCase(lower: String): String {
+            val out = StringBuilder(lower.length)
+            var capNext = true
+            var i = 0
+            while (i < lower.length) {
+                val cp = lower.codePointAt(i)
+                val charCount = Character.charCount(cp)
+                if (capNext && Character.isLetter(cp)) {
+                    out.appendCodePoint(Character.toTitleCase(cp))
+                    capNext = false
+                } else {
+                    out.append(lower, i, i + charCount)
+                    if (cp == '.'.code || cp == '!'.code || cp == '?'.code ||
+                        cp == '…'.code || cp == '\n'.code || cp == '\r'.code
+                    ) {
+                        capNext = true
+                    } else if (!Character.isWhitespace(cp) && !isSentenceBoundaryWrapper(cp)) {
+                        capNext = false
+                    }
+                }
+                i += charCount
+            }
+            return out.toString()
+        }
+
+        private fun toTitleCase(lower: String): String {
+            val out = StringBuilder(lower.length)
+            var inWord = false
+            var i = 0
+            while (i < lower.length) {
+                val cp = lower.codePointAt(i)
+                val charCount = Character.charCount(cp)
+                if (Character.isLetter(cp)) {
+                    if (!inWord) {
+                        out.appendCodePoint(Character.toTitleCase(cp))
+                        inWord = true
+                    } else {
+                        out.append(lower, i, i + charCount)
+                    }
+                } else {
+                    out.append(lower, i, i + charCount)
+                    val isWordInternalApostrophe = (cp == '\''.code || cp == '’'.code) &&
+                        inWord &&
+                        i + charCount < lower.length &&
+                        Character.isLetter(lower.codePointAt(i + charCount))
+                    if (!isWordInternalApostrophe && !Character.isDigit(cp)) {
+                        inWord = false
+                    }
+                }
+                i += charCount
+            }
+            return out.toString()
+        }
+
+        private fun isSentenceBoundaryWrapper(cp: Int): Boolean = when (cp) {
+            '"'.code, '\''.code, '«'.code, '»'.code, '“'.code, '”'.code, '„'.code,
+            '‘'.code, '’'.code, '('.code, ')'.code, '['.code, ']'.code, '{'.code, '}'.code,
+            '—'.code, '–'.code, '-'.code -> true
+            else -> false
         }
     }
 }

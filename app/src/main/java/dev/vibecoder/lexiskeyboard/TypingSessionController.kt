@@ -38,6 +38,8 @@ class TypingSessionController(
         fun finishComposingText()
         fun deleteSurroundingText(beforeLength: Int, afterLength: Int)
         fun replaceAllText(newText: String)
+        fun setSelection(start: Int, end: Int): Boolean = false
+        fun selectionRange(): Pair<Int, Int>? = null
         fun beginBatchEdit()
         fun endBatchEdit()
     }
@@ -49,8 +51,11 @@ class TypingSessionController(
     )
 
     private data class ProofreadUndoSnapshot(
-        val originalFullText: String,
-        val replacedFullText: String,
+        val originalFullText: String?,
+        val replacedFullText: String?,
+        val originalSelectedText: String? = null,
+        val replacedSelectedText: String? = null,
+        val selectionStart: Int = -1,
     )
 
     internal data class WordUnderCursor(
@@ -124,10 +129,12 @@ class TypingSessionController(
         triggerCloudContinuationsNow()
     }
 
-    val isFieldEligibleForPredictions: Boolean
-        get() = suggestionsEnabled &&
-            currentPage != KeyboardPage.NUMPAD &&
+    val isFieldTypeEligible: Boolean
+        get() = currentPage != KeyboardPage.NUMPAD &&
             isInputTypeEligibleForPredictions(currentInputType)
+
+    val isFieldEligibleForPredictions: Boolean
+        get() = suggestionsEnabled && isFieldTypeEligible
 
     val isPersonalizedLearningAllowed: Boolean
         get() = userUnlocked && (currentImeOptions and IME_FLAG_NO_PERSONALIZED_LEARNING) == 0
@@ -171,6 +178,10 @@ class TypingSessionController(
         val prevPage = currentPage
         currentLanguage = language
         currentPage = page
+        if (page == KeyboardPage.NUMPAD) {
+            cancelProofreadOnly()
+            clearProofreadUndoIfAny()
+        }
         if (finalizeComposing || prevLang != language || page == KeyboardPage.NUMPAD || prevPage == KeyboardPage.NUMPAD) {
             finalizeActiveComposingIfAny(editor)
             phantomSpacePending = false
@@ -197,8 +208,11 @@ class TypingSessionController(
     }
 
     fun onPreferencesUpdated(editor: EditorAccessor?) {
-        if (!isFieldEligibleForPredictions) {
+        if (!isFieldTypeEligible) {
             cancelPendingCloudAndProofread()
+        }
+        if (!isFieldEligibleForPredictions) {
+            cancelContinuationsOnly()
             finalizeActiveComposingIfAny(editor)
             inspectedWord = null
             cursorWord = null
@@ -321,10 +335,15 @@ class TypingSessionController(
         clearProofreadUndoIfAny()
         if (editor == null) return " "
 
+        if (!isFieldTypeEligible) {
+            finalizeActiveComposingIfAny(editor)
+            recordInternalCommitTail(" ")
+            editor.commitText(" ")
+            refreshProofreadAvailability(editor)
+            return " "
+        }
         if (!isFieldEligibleForPredictions) {
             finalizeActiveComposingIfAny(editor)
-            editor.commitText(" ")
-            return " "
         }
 
         val engine = getEngine()
@@ -699,19 +718,10 @@ class TypingSessionController(
         cancelPendingCloudAndProofread()
         if (editor == null) return false
 
-        // 1. One-tap undo of `✨` AI proofread
-        val snap = proofreadUndo
-        if (snap != null) {
-            proofreadUndo = null
-            val currentFull = editor.fullFieldText()
-            if (currentFull == null || currentFull == snap.replacedFullText) {
-                recordInternalCommitTail(snap.originalFullText)
-                editor.replaceAllText(snap.originalFullText)
-                clearComposingBuffersOnly()
-                refreshIdleSuggestions(editor, scheduleCloud = false)
-                refreshProofreadAvailability(editor)
-                return true
-            }
+        // 1. One-tap undo of `✨` AI proofread / translation
+        if (performProofreadUndo(editor)) {
+            refreshProofreadAvailability(editor)
+            return true
         }
 
         // 2. One-tap undo of Space / punctuation autocorrection or suggestion replacement
@@ -974,9 +984,18 @@ class TypingSessionController(
             expectedInternalCommitTail = null
             val snap = proofreadUndo
             if (snap != null) {
-                val currentFull = editor?.fullFieldText()
-                if (currentFull != null && currentFull != snap.replacedFullText) {
-                    proofreadUndo = null
+                val selMatchesBefore = snap.replacedSelectedText != null &&
+                    editor != null &&
+                    resolveMatchingBeforeCursorLength(editor, snap.replacedSelectedText) > 0
+                if (!selMatchesBefore) {
+                    val currentFull = editor?.fullFieldText()
+                    if (snap.replacedFullText != null && currentFull != null) {
+                        if (!matchesForUndo(currentFull, snap.replacedFullText)) {
+                            proofreadUndo = null
+                        }
+                    } else if (snap.replacedSelectedText != null && currentFull != null) {
+                        proofreadUndo = null
+                    }
                 }
             }
             cancelContinuationsOnly()
@@ -996,7 +1015,7 @@ class TypingSessionController(
     }
 
     /**
-     * Handles a tap on the top-left `✨` (or `↶` undo) button.
+     * Handles a tap on the `✨` (or `↶` undo) button.
      * Returns `true` if handled as AI Proofread / Undo, or `false` if Settings should open.
      */
     fun onTopLeftAiOrSettingsTapped(editor: EditorAccessor?): Boolean {
@@ -1009,80 +1028,241 @@ class TypingSessionController(
                 true
             }
             AiProofreadUiState.UNDO_AVAILABLE -> {
-                val snap = proofreadUndo
-                proofreadUndo = null
-                if (snap != null && editor != null) {
-                    val currentFull = editor.fullFieldText()
-                    if (currentFull == null || currentFull == snap.replacedFullText) {
-                        recordInternalCommitTail(snap.originalFullText)
-                        editor.replaceAllText(snap.originalFullText)
-                        clearComposingBuffersOnly()
-                        refreshIdleSuggestions(editor, scheduleCloud = false)
-                    }
+                if (editor != null) {
+                    performProofreadUndo(editor)
+                } else {
+                    proofreadUndo = null
                 }
                 refreshProofreadAvailability(editor)
                 onUiStateChanged()
                 true
             }
-            AiProofreadUiState.READY -> {
-                val apiKey = apiKeyProvider().trim()
-                val client = assistant
-                if (editor == null || apiKey.isEmpty() || client == null) return false
-
-                finalizeActiveComposingIfAny(editor)
-                phantomSpacePending = false
-                undoAutocorrect = null
-                val fullText = editor.fullFieldText()
-                    ?: buildFallbackFieldText(editor)
-                if (fullText.isBlank() || countWords(fullText) < 2) {
-                    refreshProofreadAvailability(editor)
-                    onUiStateChanged()
-                    return true
-                }
-
-                isProofreadingInFlight = true
-                inspectedWord = null
-                cursorWord = null
-                currentEvaluation = SuggestionEvaluation.EMPTY
-                aiProofreadUiState = AiProofreadUiState.LOADING
-                onUiStateChanged()
-
-                client.proofreadText(
-                    apiKey = apiKey,
-                    fullText = fullText,
-                    languageHint = currentLanguage,
-                    onSuccess = { corrected ->
-                        isProofreadingInFlight = false
-                        if (corrected != fullText) {
-                            val currentNow = editor.fullFieldText() ?: buildFallbackFieldText(editor)
-                            // Only apply if user did not keep editing the field while waiting
-                            if (currentNow.trim() == fullText.trim()) {
-                                recordInternalCommitTail(corrected)
-                                editor.replaceAllText(corrected)
-                                proofreadUndo = ProofreadUndoSnapshot(
-                                    originalFullText = fullText,
-                                    replacedFullText = corrected,
-                                )
-                                currentEvaluation = SuggestionEvaluation.EMPTY
-                                aiProofreadUiState = AiProofreadUiState.UNDO_AVAILABLE
-                            } else {
-                                refreshProofreadAvailability(editor)
-                            }
-                        } else {
-                            refreshProofreadAvailability(editor)
-                        }
-                        onUiStateChanged()
-                    },
-                    onError = {
-                        isProofreadingInFlight = false
-                        refreshProofreadAvailability(editor)
-                        onUiStateChanged()
-                    },
-                )
-                true
-            }
+            AiProofreadUiState.READY -> executeAiTransform(editor, translateTarget = null)
         }
     }
+
+    /**
+     * Handles a long-press language selection from the `✨` translate picker (`Eesti`, `English`,
+     * or `Русский`), targeting the active selection when present or the full field otherwise.
+     */
+    fun onAiTranslateRequested(editor: EditorAccessor?, target: AiTranslateTarget): Boolean {
+        if (aiProofreadUiState != AiProofreadUiState.READY) return false
+        return executeAiTransform(editor, translateTarget = target)
+    }
+
+    private fun executeAiTransform(
+        editor: EditorAccessor?,
+        translateTarget: AiTranslateTarget?,
+    ): Boolean {
+        val apiKey = apiKeyProvider().trim()
+        val client = assistant
+        if (editor == null || apiKey.isEmpty() || client == null) return false
+
+        finalizeActiveComposingIfAny(editor)
+        phantomSpacePending = false
+        undoAutocorrect = null
+
+        val selected = editor.selectedText()?.toString().orEmpty()
+        val isSelectionMode = selected.isNotEmpty()
+        val sourceText: String
+        val beforeFullSnapshot: String?
+        val selectionStartSnapshot: Int
+
+        if (isSelectionMode) {
+            if (selected.isBlank() ||
+                selected.length > GeminiTextAssistant.MAX_PROOFREAD_CHARS ||
+                countWords(selected) < 1
+            ) {
+                refreshProofreadAvailability(editor)
+                onUiStateChanged()
+                return true
+            }
+            sourceText = selected
+            beforeFullSnapshot = editor.fullFieldText()
+            selectionStartSnapshot = editor.selectionRange()
+                ?.let { (s, e) ->
+                    val minS = minOf(s, e)
+                    val maxE = maxOf(s, e)
+                    if (minS >= 0 && maxE - minS == selected.length) minS else -1
+                }
+                ?: -1
+        } else {
+            val fullText = editor.fullFieldText() ?: buildFallbackFieldText(editor)
+            if (fullText.isBlank() ||
+                fullText.length > GeminiTextAssistant.MAX_PROOFREAD_CHARS ||
+                countWords(fullText) < 2
+            ) {
+                refreshProofreadAvailability(editor)
+                onUiStateChanged()
+                return true
+            }
+            sourceText = fullText
+            beforeFullSnapshot = fullText
+            selectionStartSnapshot = -1
+        }
+
+        isProofreadingInFlight = true
+        inspectedWord = null
+        cursorWord = null
+        currentEvaluation = SuggestionEvaluation.EMPTY
+        aiProofreadUiState = AiProofreadUiState.LOADING
+        onUiStateChanged()
+
+        val onSuccess: (String) -> Unit = { transformed ->
+            isProofreadingInFlight = false
+            if (transformed != sourceText) {
+                if (isSelectionMode) {
+                    val nowSelected = editor.selectedText()?.toString().orEmpty()
+                    val nowFull = editor.fullFieldText()
+                    val nowStart = editor.selectionRange()?.let { (s, e) -> minOf(s, e) }
+                    val unchanged = nowSelected == sourceText &&
+                        (selectionStartSnapshot < 0 || nowStart == null || nowStart == selectionStartSnapshot) &&
+                        (beforeFullSnapshot == null || nowFull == null || nowFull == beforeFullSnapshot)
+                    if (unchanged) {
+                        val expectedAfterFull = if (
+                            beforeFullSnapshot != null &&
+                            selectionStartSnapshot >= 0 &&
+                            selectionStartSnapshot + sourceText.length <= beforeFullSnapshot.length &&
+                            beforeFullSnapshot.regionMatches(selectionStartSnapshot, sourceText, 0, sourceText.length)
+                        ) {
+                            beforeFullSnapshot.substring(0, selectionStartSnapshot) +
+                                transformed +
+                                beforeFullSnapshot.substring(selectionStartSnapshot + sourceText.length)
+                        } else {
+                            null
+                        }
+                        recordInternalCommitTail(transformed)
+                        // Never snapshot fullFieldText() synchronously after commitText: async editors
+                        // (e.g. Compose BasicTextField / WebView) still return the pre-commit text.
+                        proofreadUndo = ProofreadUndoSnapshot(
+                            originalFullText = beforeFullSnapshot,
+                            replacedFullText = expectedAfterFull,
+                            originalSelectedText = sourceText,
+                            replacedSelectedText = transformed,
+                            selectionStart = selectionStartSnapshot,
+                        )
+                        currentEvaluation = SuggestionEvaluation.EMPTY
+                        aiProofreadUiState = AiProofreadUiState.UNDO_AVAILABLE
+                        editor.beginBatchEdit()
+                        editor.commitText(transformed)
+                        editor.endBatchEdit()
+                    } else {
+                        refreshProofreadAvailability(editor)
+                    }
+                } else {
+                    val currentNow = editor.fullFieldText() ?: buildFallbackFieldText(editor)
+                    // Only apply if user did not keep editing the field while waiting
+                    if (matchesForUndo(currentNow, sourceText)) {
+                        recordInternalCommitTail(transformed)
+                        proofreadUndo = ProofreadUndoSnapshot(
+                            originalFullText = sourceText,
+                            replacedFullText = transformed,
+                        )
+                        currentEvaluation = SuggestionEvaluation.EMPTY
+                        aiProofreadUiState = AiProofreadUiState.UNDO_AVAILABLE
+                        editor.replaceAllText(transformed)
+                    } else {
+                        refreshProofreadAvailability(editor)
+                    }
+                }
+            } else {
+                refreshProofreadAvailability(editor)
+            }
+            onUiStateChanged()
+        }
+        val onError: () -> Unit = {
+            isProofreadingInFlight = false
+            refreshProofreadAvailability(editor)
+            onUiStateChanged()
+        }
+
+        if (translateTarget != null) {
+            client.translateText(
+                apiKey = apiKey,
+                text = sourceText,
+                target = translateTarget,
+                onSuccess = onSuccess,
+                onError = onError,
+            )
+        } else {
+            client.proofreadText(
+                apiKey = apiKey,
+                fullText = sourceText,
+                languageHint = currentLanguage,
+                onSuccess = onSuccess,
+                onError = onError,
+            )
+        }
+        return true
+    }
+
+    private fun performProofreadUndo(editor: EditorAccessor): Boolean {
+        val snap = proofreadUndo ?: return false
+        proofreadUndo = null
+
+        val origSel = snap.originalSelectedText
+        val replSel = snap.replacedSelectedText
+        if (origSel != null && replSel != null) {
+            val matchedBeforeLen = resolveMatchingBeforeCursorLength(editor, replSel)
+            if (matchedBeforeLen > 0) {
+                recordInternalCommitTail(origSel)
+                editor.beginBatchEdit()
+                editor.deleteSurroundingText(matchedBeforeLen, 0)
+                editor.commitText(origSel)
+            } else {
+                val origFull = snap.originalFullText ?: return false
+                val currentFull = editor.fullFieldText()
+                if (snap.replacedFullText != null && currentFull != null &&
+                    !matchesForUndo(currentFull, snap.replacedFullText)
+                ) {
+                    return false
+                }
+                recordInternalCommitTail(origFull)
+                editor.beginBatchEdit()
+                editor.replaceAllText(origFull)
+            }
+            if (snap.selectionStart >= 0) {
+                editor.setSelection(snap.selectionStart, snap.selectionStart + origSel.length)
+            }
+            editor.endBatchEdit()
+            clearComposingBuffersOnly()
+            if (snap.selectionStart < 0) {
+                refreshIdleSuggestions(editor, scheduleCloud = false)
+            } else {
+                currentEvaluation = SuggestionEvaluation.EMPTY
+            }
+            return true
+        }
+
+        val origFull = snap.originalFullText ?: return false
+        val currentNow = editor.fullFieldText() ?: buildFallbackFieldText(editor)
+        if (snap.replacedFullText != null && !matchesForUndo(currentNow, snap.replacedFullText)) {
+            return false
+        }
+        recordInternalCommitTail(origFull)
+        editor.replaceAllText(origFull)
+        clearComposingBuffersOnly()
+        refreshIdleSuggestions(editor, scheduleCloud = false)
+        return true
+    }
+
+    private fun resolveMatchingBeforeCursorLength(editor: EditorAccessor, expected: String): Int {
+        if (expected.isEmpty()) return 0
+        val exact = editor.textBeforeCursor(expected.length)?.toString()
+        if (exact == expected) return expected.length
+        val trimmed = expected.trimEnd(' ', '\t', '\n', '\r')
+        if (trimmed.isNotEmpty() && trimmed.length < expected.length) {
+            val shortBefore = editor.textBeforeCursor(trimmed.length)?.toString()
+            if (shortBefore == trimmed) return trimmed.length
+        }
+        return 0
+    }
+
+    private fun matchesForUndo(actual: String, expected: String): Boolean =
+        normalizeForUndo(actual) == normalizeForUndo(expected)
+
+    private fun normalizeForUndo(text: String): String =
+        text.replace("\r\n", "\n").replace('\r', '\n').trim()
 
     fun finalizeActiveComposingIfAny(editor: EditorAccessor?) {
         if (composingWord.isNotEmpty()) {
@@ -1334,7 +1514,7 @@ class TypingSessionController(
             return
         }
         if (!aiProofreadEnabled ||
-            !isFieldEligibleForPredictions ||
+            !isFieldTypeEligible ||
             !isPersonalizedLearningAllowed ||
             editor == null ||
             apiKeyProvider().isBlank()
@@ -1348,6 +1528,21 @@ class TypingSessionController(
             val words = cachedPrefixWordCountBeforeComposing + 1 + (if (cachedHasWordAfterCursor) 1 else 0)
             aiProofreadUiState = if (words >= 2) AiProofreadUiState.READY else AiProofreadUiState.HIDDEN
             return
+        }
+
+        if (composingWord.isEmpty()) {
+            val selected = editor.selectedText()?.toString().orEmpty()
+            if (selected.isNotEmpty()) {
+                aiProofreadUiState = if (
+                    selected.length <= GeminiTextAssistant.MAX_PROOFREAD_CHARS &&
+                    countWords(selected) >= 1
+                ) {
+                    AiProofreadUiState.READY
+                } else {
+                    AiProofreadUiState.HIDDEN
+                }
+                return
+            }
         }
 
         val before = knownBefore ?: editor.textBeforeCursor(LOOKBACK_CONTEXT_CHARS)?.toString().orEmpty()

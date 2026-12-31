@@ -112,6 +112,7 @@ class KeyPopupOverlay(private val context: Context) {
         keyRect: RectBox,
         spec: PopupSpec,
         originYInAnchor: Float = keyRect.centerY,
+        isTextChipPicker: Boolean = false,
     ) {
         if (!anchor.isAttachedToWindow || anchor.windowToken == null || anchor.width <= 0) return
         mainHandler.removeCallbacks(idleDismissRunnable)
@@ -121,25 +122,45 @@ class KeyPopupOverlay(private val context: Context) {
         val maxCols = spec.maxColumnsForSizing()
         padPx = 5f * d
         val marginPx = 4f * d
-        val baseCellWidthPx = if (maxCols >= 6) {
+        val baseCellWidthPx = if (isTextChipPicker) {
+            val maxFitPerCell = ((anchor.width - 2f * marginPx - 2f * padPx) / maxCols.coerceAtLeast(1))
+                .coerceAtLeast(48f * d)
+            popupView.measureTextChipCellWidthPx(spec.rows, d)
+                .coerceIn(82f * d, 108f * d)
+                .coerceAtMost(maxFitPerCell)
+        } else if (maxCols >= 6) {
             ((anchor.width - 20f * d - 2f * padPx) / maxCols).coerceIn(38f * d, 48f * d)
         } else {
             46f * d
         }
-        val layout = spec.resolveForKey(
+        val baseLayout = spec.resolveForKey(
             keyCenterX = keyRect.centerX,
             containerWidth = anchor.width.toFloat(),
             cellWidthPx = baseCellWidthPx,
             padPx = padPx,
             marginPx = marginPx,
         )
+        val layout = if (isTextChipPicker && baseLayout.rows.size == 1 && baseLayout.rows[0].size > 1) {
+            val cols = baseLayout.rows[0].size
+            val cellW = baseLayout.innerWidth / cols
+            val anchorCol = kotlin.math.floor((keyRect.centerX - (baseLayout.popupLeft + padPx)) / cellW)
+                .toInt()
+                .coerceIn(0, cols - 1)
+            baseLayout.copy(defaultCol = anchorCol)
+        } else {
+            baseLayout
+        }
         resolvedLayout = layout
         selectedRow = layout.defaultRow
         selectedCol = layout.defaultCol
         innerWidthPx = layout.innerWidth
 
         val rowCount = layout.rows.size
-        cellHeightPx = if (rowCount > 1) 48f * d else 54f * d
+        cellHeightPx = when {
+            isTextChipPicker -> 46f * d
+            rowCount > 1 -> 48f * d
+            else -> 54f * d
+        }
 
         val popupW = layout.popupWidth.toFloat()
         val popupH = rowCount * cellHeightPx + 2f * padPx
@@ -158,7 +179,7 @@ class KeyPopupOverlay(private val context: Context) {
         } else {
             val seedHalfW = (keyRect.width * 0.55f).coerceAtLeast(23f * d)
             val seedLeft = (keyRect.centerX - seedHalfW).coerceIn(marginPx, (anchor.width - marginPx - seedHalfW * 2f).coerceAtLeast(marginPx))
-            val seedH = 54f * d
+            val seedH = if (isTextChipPicker) 46f * d else 54f * d
             val seedBottom = top + popupH
             animStartRect.set(seedLeft, seedBottom - seedH, seedLeft + seedHalfW * 2f, seedBottom)
         }
@@ -183,6 +204,7 @@ class KeyPopupOverlay(private val context: Context) {
             innerWidth = innerWidthPx,
             cellHeight = cellHeightPx,
             padding = padPx,
+            isTextChipPicker = isTextChipPicker,
         )
         expandAnimator.start()
         notifyShowingIfChanged()
@@ -284,6 +306,10 @@ class KeyPopupOverlay(private val context: Context) {
         return true
     }
 
+    fun applyThemePalette(palette: KeyboardPalette) {
+        popupView.applyThemePalette(palette)
+    }
+
     private fun notifyShowingIfChanged() {
         val showing = isShowing
         if (showing != lastNotifiedShowing) {
@@ -313,10 +339,33 @@ class KeyPopupOverlay(private val context: Context) {
             color = Theme.POPUP_SELECTED_BG
             style = Paint.Style.FILL
         }
+        private val typefaceMedium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Theme.TEXT_PRIMARY
             textAlign = Paint.Align.CENTER
             typeface = Typeface.SANS_SERIF
+        }
+        private var textChipMode: Boolean = false
+
+        fun applyThemePalette(palette: KeyboardPalette) {
+            bgPaint.color = palette.popupBg
+            borderPaint.color = palette.popupBorder
+            selPaint.color = palette.popupSelectedBg
+            textPaint.color = palette.textPrimary
+            invalidate()
+        }
+
+        fun measureTextChipCellWidthPx(pickerRows: List<List<String>>, d: Float): Float {
+            textPaint.typeface = typefaceMedium
+            textPaint.textSize = TEXT_CHIP_LABEL_DP * d
+            var widest = 0f
+            for (row in pickerRows) {
+                for (label in row) {
+                    val w = textPaint.measureText(label)
+                    if (w > widest) widest = w
+                }
+            }
+            return widest + 24f * d
         }
 
         private val previewRect = RectF()
@@ -357,6 +406,8 @@ class KeyPopupOverlay(private val context: Context) {
                 boxInAnchor.right,
                 boxInAnchor.bottom + yOffsetPx,
             )
+            textChipMode = false
+            textPaint.typeface = Typeface.SANS_SERIF
             textPaint.textSize = Theme.TEXT_POPUP_DP * density
             textPaint.alpha = 255
             invalidate()
@@ -374,6 +425,7 @@ class KeyPopupOverlay(private val context: Context) {
             innerWidth: Float,
             cellHeight: Float,
             padding: Float,
+            isTextChipPicker: Boolean = false,
         ) {
             previewLabel = null
             rows = pickerRows
@@ -397,7 +449,14 @@ class KeyPopupOverlay(private val context: Context) {
             cellH = cellHeight
             pad = padding
             progress = 0f
-            textPaint.textSize = (if (pickerRows.size > 1) 24f else 26f) * density
+            textChipMode = isTextChipPicker
+            if (isTextChipPicker) {
+                textPaint.typeface = typefaceMedium
+                textPaint.textSize = TEXT_CHIP_LABEL_DP * density
+            } else {
+                textPaint.typeface = Typeface.SANS_SERIF
+                textPaint.textSize = (if (pickerRows.size > 1) 24f else 26f) * density
+            }
             invalidate()
         }
 
@@ -416,8 +475,8 @@ class KeyPopupOverlay(private val context: Context) {
             if (width <= 0 || height <= 0) return
 
             val d = density
-            val cornerRadius = 8f * d
-            val cellCornerRadius = 6f * d
+            val cornerRadius = (if (textChipMode) 11f else 8f) * d
+            val cellCornerRadius = (if (textChipMode) 8f else 6f) * d
             borderPaint.strokeWidth = 1f * d
 
             textPaint.getFontMetrics(fm)
@@ -517,6 +576,7 @@ class KeyPopupOverlay(private val context: Context) {
     companion object {
         private const val NO_SELECTION: Int = -1
         private const val TOP_HEADROOM_DP: Float = 88f
+        private const val TEXT_CHIP_LABEL_DP: Float = 15.5f
         private const val PICKER_UNFURL_DURATION_MS: Long = 135L
         private const val IDLE_WINDOW_DISMISS_MS: Long = 1_500L
     }

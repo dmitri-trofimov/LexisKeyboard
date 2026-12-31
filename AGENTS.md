@@ -31,7 +31,7 @@
 3. **Strict permissions:** Only `android.permission.VIBRATE`, `android.permission.INTERNET`, and `android.permission.RECORD_AUDIO` are allowed in `AndroidManifest.xml`.
 4. **Default language is English (with bilingual `EN + ET` suggestions):** Service always initializes to `EN` (`QWERTY`, serving both English and Lazy Estonian predictions) with `RU` (`ЙЦУКЕН`) available via 1-tap `Globe` (only 2 layouts on `Globe`).
 5. **No dead touch zones & zero raw-prefix echo:** Every pixel inside a key row maps to a key, and normal typing never echoes the unfinished raw prefix in the 3-slot suggestion strip.
-6. **Fixed dark IME & dark IME nav bar:** The keyboard canvas and system navigation bar beneath the IME stay `#121212` regardless of system light/dark mode.
+6. **Fixed dark IME & matching dark IME nav bar:** The keyboard canvas and system navigation bar beneath the IME stay in the selected fixed dark theme (`#121212` for Sapphire, `#29323D` for Slate) regardless of system light/dark mode.
 7. **Spec sync:** Update `SPEC.md` in the same change whenever user-facing behavior, layouts, timings, or invariants change. Keep `SPEC.md` strictly current-state and free of internal Kotlin type names.
 
 ## Agent Semantic Verification Checklist

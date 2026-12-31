@@ -59,15 +59,25 @@ class TypingSessionControllerTest {
         var selected: String? = null
         var composing: String = ""
             private set
+        var supportsExtractedText: Boolean = true
+        var lastSetSelectionRange: Pair<Int, Int>? = null
 
         val visibleText: String
-            get() = beforeBuf.toString() + composing + afterText
+            get() = beforeBuf.toString() + composing + (selected ?: "") + afterText
 
         fun setCursor(before: String, after: String) {
             composing = ""
             selected = null
             beforeBuf.setLength(0)
             beforeBuf.append(before)
+            afterText = after
+        }
+
+        fun setSelectedSlice(before: String, selection: String, after: String) {
+            composing = ""
+            beforeBuf.setLength(0)
+            beforeBuf.append(before)
+            selected = selection
             afterText = after
         }
 
@@ -82,14 +92,35 @@ class TypingSessionControllerTest {
 
         override fun selectedText(): CharSequence? = selected
 
-        override fun fullFieldText(): String = visibleText
+        override fun fullFieldText(): String? = if (supportsExtractedText) visibleText else null
+
+        override fun selectionRange(): Pair<Int, Int>? {
+            val sel = selected
+            val start = beforeBuf.length + composing.length
+            return if (sel != null) start to (start + sel.length) else start to start
+        }
+
+        override fun setSelection(start: Int, end: Int): Boolean {
+            val full = visibleText
+            val s = minOf(start, end).coerceIn(0, full.length)
+            val e = maxOf(start, end).coerceIn(0, full.length)
+            composing = ""
+            beforeBuf.setLength(0)
+            beforeBuf.append(full, 0, s)
+            selected = if (e > s) full.substring(s, e) else null
+            afterText = full.substring(e)
+            lastSetSelectionRange = s to e
+            return true
+        }
 
         override fun setComposingText(text: String) {
+            selected = null
             composing = text
         }
 
         override fun commitText(text: String) {
             composing = ""
+            selected = null
             beforeBuf.append(text)
         }
 
@@ -1636,5 +1667,338 @@ class TypingSessionControllerTest {
         assertFalse(controller.canAddCurrentWordToDictionary)
         assertNull(controller.onAddCurrentWordToDictionary(cursorKnownEditor) { false })
         assertEquals(savedCountBefore, dict.findWord("friend", BinaryLexicon.LANG_EN)?.count)
+    }
+
+    @Test
+    fun selectionScopedProofreadTranslateUndoAndAsyncDriftGuards() {
+        val engine = newEngine()
+        val deferredMain = ArrayList<() -> Unit>()
+        var nextReplyText = ""
+        var lastRequestBody = ""
+        val fakeHttp = OkHttpClient.Builder()
+            .dispatcher(Dispatcher(DirectExecutorService()))
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val buf = okio.Buffer()
+                req.body?.writeTo(buf)
+                lastRequestBody = buf.readUtf8()
+                val escaped = nextReplyText
+                    .replace("\\", "\\\\")
+                    .replace("\"", "\\\"")
+                    .replace("\n", "\\n")
+                val body = """{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"$escaped"}]}}]}"""
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val assistant = GeminiTextAssistant(
+            postToMain = { block -> deferredMain.add(block) },
+            httpClient = fakeHttp,
+        )
+        val controller = TypingSessionController(
+            getEngine = { engine },
+            assistant = assistant,
+        ).apply { apiKeyProvider = { "test-key" } }
+
+        // 1. Single unselected word keeps ✨ HIDDEN, while selecting even 1 word enables ✨ READY
+        val editor = FakeEditor().apply { setCursor("доверенность", "") }
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, editor)
+        assertEquals(AiProofreadUiState.HIDDEN, controller.aiProofreadUiState)
+
+        editor.setSelectedSlice("", "доверенность", "")
+        controller.onSelectionUpdated(12, 12, 0, 12, -1, -1, editor)
+        assertEquals(AiProofreadUiState.READY, controller.aiProofreadUiState)
+
+        // 2. Long-press ✨ -> Eesti translates ONLY the selected span and preserves leading/trailing spaces
+        editor.setSelectedSlice("Привет!", " позвони мне завтра ", "Хорошо?")
+        controller.onSelectionUpdated(0, 12, 7, 27, -1, -1, editor)
+        assertEquals(AiProofreadUiState.READY, controller.aiProofreadUiState)
+
+        nextReplyText = "helista mulle homme"
+        assertTrue(controller.onAiTranslateRequested(editor, AiTranslateTarget.ET))
+        assertEquals(AiProofreadUiState.LOADING, controller.aiProofreadUiState)
+        assertTrue(lastRequestBody.contains("Estonian"))
+        assertTrue(lastRequestBody.contains("позвони мне завтра"))
+        assertFalse("Unselected surrounding text must not be sent", lastRequestBody.contains("Хорошо"))
+
+        deferredMain.forEach { it() }
+        deferredMain.clear()
+        assertEquals("Привет! helista mulle homme Хорошо?", editor.visibleText)
+        assertNull("Caret collapses after replacement", editor.selected)
+        assertEquals(AiProofreadUiState.UNDO_AVAILABLE, controller.aiProofreadUiState)
+
+        // 3. One-tap Backspace undo restores exact original text AND re-selects the original span
+        assertTrue(controller.onBackspacePressed(editor))
+        assertEquals("Привет! позвони мне завтра Хорошо?", editor.visibleText)
+        assertEquals(" позвони мне завтра ", editor.selected)
+        assertEquals(7 to 27, editor.lastSetSelectionRange)
+        assertEquals(AiProofreadUiState.READY, controller.aiProofreadUiState)
+
+        // 4. Selection-scoped tap ✨ Proofread + ↶ Undo button also restores text and selection
+        nextReplyText = "Позвони мне завтра."
+        assertTrue(controller.onTopLeftAiOrSettingsTapped(editor))
+        deferredMain.forEach { it() }
+        deferredMain.clear()
+        assertEquals("Привет! Позвони мне завтра. Хорошо?", editor.visibleText)
+        assertEquals(AiProofreadUiState.UNDO_AVAILABLE, controller.aiProofreadUiState)
+
+        assertTrue(controller.onTopLeftAiOrSettingsTapped(editor))
+        assertEquals("Привет! позвони мне завтра Хорошо?", editor.visibleText)
+        assertEquals(" позвони мне завтра ", editor.selected)
+        assertEquals(7 to 27, editor.lastSetSelectionRange)
+
+        // 5. Fallback when fullFieldText() is null (custom view) still replaces & undoes cleanly
+        editor.supportsExtractedText = false
+        nextReplyText = "call me tomorrow"
+        assertTrue(controller.onAiTranslateRequested(editor, AiTranslateTarget.EN))
+        deferredMain.forEach { it() }
+        deferredMain.clear()
+        assertEquals("Привет! call me tomorrow Хорошо?", editor.visibleText)
+        assertEquals(AiProofreadUiState.UNDO_AVAILABLE, controller.aiProofreadUiState)
+        assertTrue(controller.onBackspacePressed(editor))
+        assertEquals("Привет! позвони мне завтра Хорошо?", editor.visibleText)
+        assertEquals(" позвони мне завтра ", editor.selected)
+        editor.supportsExtractedText = true
+
+        // 6. Drift guard: changing selection (even to an identical duplicate word at another offset) discards stale reply
+        nextReplyText = "helista mulle"
+        assertTrue(controller.onAiTranslateRequested(editor, AiTranslateTarget.ET))
+        editor.setSelectedSlice("Другой ", "текст", "")
+        deferredMain.forEach { it() }
+        deferredMain.clear()
+        assertEquals("Другой текст", editor.visibleText)
+        assertEquals(AiProofreadUiState.READY, controller.aiProofreadUiState)
+
+        editor.setSelectedSlice("", "hello", " world hello")
+        controller.onSelectionUpdated(7, 12, 0, 5, -1, -1, editor)
+        nextReplyText = "tere"
+        assertTrue(controller.onAiTranslateRequested(editor, AiTranslateTarget.ET))
+        editor.setSelectedSlice("hello world ", "hello", "")
+        deferredMain.forEach { it() }
+        deferredMain.clear()
+        assertEquals("hello world hello", editor.visibleText)
+        assertEquals(AiProofreadUiState.READY, controller.aiProofreadUiState)
+
+        // 7. Full-field translation without selection (>= 2 words) translates entire field & undoes via ↶
+        editor.setCursor("Привет как дела", "")
+        controller.onSelectionUpdated(7, 12, 15, 15, -1, -1, editor)
+        assertEquals(AiProofreadUiState.READY, controller.aiProofreadUiState)
+        nextReplyText = "Tere, kuidas läheb"
+        assertTrue(controller.onAiTranslateRequested(editor, AiTranslateTarget.ET))
+        deferredMain.forEach { it() }
+        deferredMain.clear()
+        assertEquals("Tere, kuidas läheb", editor.visibleText)
+        assertEquals(AiProofreadUiState.UNDO_AVAILABLE, controller.aiProofreadUiState)
+        assertTrue(controller.onTopLeftAiOrSettingsTapped(editor))
+        assertEquals("Привет как дела", editor.visibleText)
+
+        // 8. Incognito & Password suppress translation
+        controller.onStartInput(
+            inputType = KeyboardState.TYPE_CLASS_TEXT,
+            imeOptions = TypingSessionController.IME_FLAG_NO_PERSONALIZED_LEARNING,
+            language = Language.RU,
+            page = KeyboardPage.LETTERS,
+            editor = editor,
+        )
+        assertEquals(AiProofreadUiState.HIDDEN, controller.aiProofreadUiState)
+        assertFalse(controller.onAiTranslateRequested(editor, AiTranslateTarget.EN))
+
+        // 9. Response parser preserves leading & trailing horizontal whitespace and newline parity
+        val json = """{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"  translated line\n"}]}}]}"""
+        assertEquals(
+            " translated line ",
+            GeminiTextAssistant.parseProofreadResponse(json, " original line "),
+        )
+        assertEquals(
+            "\ntranslated line",
+            GeminiTextAssistant.parseProofreadResponse(json, "\noriginal line"),
+        )
+        assertEquals(
+            "translated line\n ",
+            GeminiTextAssistant.parseProofreadResponse(json, "original line\n "),
+        )
+        assertEquals(
+            " \ntranslated line",
+            GeminiTextAssistant.parseProofreadResponse(json, " \noriginal line"),
+        )
+
+        // 10. Regression: selection translate Undo works even when selectionRange is unknown
+        //     (expectedAfterFull == null) and async fullFieldText lags behind commitText
+        val asyncEditor = object : TypingSessionController.EditorAccessor {
+            var before = "Привет, "
+            var sel: String? = "как дела"
+            var after = "!"
+            var staleFullOverride: String? = "Привет, как дела!"
+
+            override fun textBeforeCursor(maxChars: Int): CharSequence = before.takeLast(maxChars)
+            override fun textAfterCursor(maxChars: Int): CharSequence = after.take(maxChars)
+            override fun selectedText(): CharSequence? = sel
+            override fun fullFieldText(): String? = staleFullOverride ?: (before + (sel ?: "") + after)
+            override fun selectionRange(): Pair<Int, Int>? = null
+            override fun setComposingText(text: String) { sel = null; before += text }
+            override fun commitText(text: String) { sel = null; before += text }
+            override fun finishComposingText() = Unit
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int) {
+                before = before.dropLast(beforeLength.coerceAtMost(before.length))
+                after = after.drop(afterLength.coerceAtMost(after.length))
+            }
+            override fun replaceAllText(newText: String) { before = newText; sel = null; after = "" }
+            override fun beginBatchEdit() = Unit
+            override fun endBatchEdit() = Unit
+        }
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, asyncEditor)
+        assertEquals(AiProofreadUiState.READY, controller.aiProofreadUiState)
+        nextReplyText = "kuidas läheb"
+        assertTrue(controller.onAiTranslateRequested(asyncEditor, AiTranslateTarget.ET))
+        deferredMain.forEach { it() }
+        deferredMain.clear()
+        // Host finishes async recomposition after commitText
+        asyncEditor.staleFullOverride = null
+        assertEquals("Привет, kuidas läheb!", asyncEditor.fullFieldText())
+        assertEquals(AiProofreadUiState.UNDO_AVAILABLE, controller.aiProofreadUiState)
+
+        assertTrue(controller.onTopLeftAiOrSettingsTapped(asyncEditor))
+        assertEquals("Привет, как дела!", asyncEditor.fullFieldText())
+
+        // 11. Regression: full-field translate Undo tolerates host CRLF / trailing-space normalization
+        val normEditor = FakeEditor().apply { setCursor("Привет мир ", "") }
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.RU, KeyboardPage.LETTERS, normEditor)
+        nextReplyText = "Tere maailm"
+        assertTrue(controller.onAiTranslateRequested(normEditor, AiTranslateTarget.ET))
+        deferredMain.forEach { it() }
+        deferredMain.clear()
+        // Simulate host app stripping trailing space after commit
+        normEditor.setCursor("Tere maailm", "")
+        assertTrue(controller.onTopLeftAiOrSettingsTapped(normEditor))
+        assertEquals("Привет мир ", normEditor.visibleText)
+    }
+
+    @Test
+    fun aiProofreadWorksWhenWordSuggestionsDisabledWhileCloudContinuationsStaySuppressed() {
+        val engine = newEngine()
+        val scheduler = DeterministicScheduler()
+        val deferredMain = ArrayList<() -> Unit>()
+        var nextReplyText = "Hello world!"
+        val fakeHttp = OkHttpClient.Builder()
+            .dispatcher(Dispatcher(DirectExecutorService()))
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val body = """{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"$nextReplyText"}]}}]}"""
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val assistant = GeminiTextAssistant(
+            postToMain = { block -> deferredMain.add(block) },
+            httpClient = fakeHttp,
+        )
+        val controller = TypingSessionController(
+            getEngine = { engine },
+            assistant = assistant,
+            scheduleDelayed = { delayMs, task -> scheduler.schedule(delayMs, task) },
+            cancelScheduled = { task -> scheduler.cancel(task) },
+        ).apply {
+            apiKeyProvider = { "test-key" }
+            suggestionsEnabled = false
+            cloudSuggestionsEnabled = true
+            aiProofreadEnabled = true
+        }
+
+        val editor = FakeEditor()
+        controller.onStartInput(
+            inputType = KeyboardState.TYPE_CLASS_TEXT,
+            imeOptions = 0,
+            language = Language.EN,
+            page = KeyboardPage.LETTERS,
+            editor = editor,
+        )
+        assertTrue(controller.isFieldTypeEligible)
+        assertFalse(controller.isFieldEligibleForPredictions)
+
+        // Type two words with Word suggestions OFF: suggestions & cloud continuations stay suppressed,
+        // while ✨ reaches READY on the 2-word message
+        for (ch in "helo") {
+            controller.onTextKeyCommitted(ch.toString(), editor)
+        }
+        controller.onSpacePressed(editor) { false }
+        assertTrue("Cloud continuations must stay suppressed when suggestions are disabled", scheduler.pending.isEmpty())
+        assertTrue(controller.currentEvaluation.slots.isEmpty())
+        assertEquals(AiProofreadUiState.HIDDEN, controller.aiProofreadUiState)
+
+        for (ch in "wrld") {
+            controller.onTextKeyCommitted(ch.toString(), editor)
+        }
+        assertEquals(AiProofreadUiState.READY, controller.aiProofreadUiState)
+
+        // Execute proofread and verify 1-tap Backspace undo works cleanly
+        assertTrue(controller.onTopLeftAiOrSettingsTapped(editor))
+        assertEquals(AiProofreadUiState.LOADING, controller.aiProofreadUiState)
+        // Toggling preferences while suggestions remain OFF must not cancel in-flight proofread
+        controller.onPreferencesUpdated(editor)
+        assertEquals(AiProofreadUiState.LOADING, controller.aiProofreadUiState)
+
+        deferredMain.forEach { it() }
+        deferredMain.clear()
+        assertEquals("Hello world!", editor.visibleText)
+        assertEquals(AiProofreadUiState.UNDO_AVAILABLE, controller.aiProofreadUiState)
+
+        assertTrue(controller.onBackspacePressed(editor))
+        assertEquals("helo wrld", editor.visibleText)
+        assertEquals(AiProofreadUiState.READY, controller.aiProofreadUiState)
+
+        // Active 1-word selection also enables ✨ READY when Word suggestions are OFF
+        editor.setSelectedSlice("", "helo", "")
+        controller.onSelectionUpdated(0, 9, 0, 4, -1, -1, editor)
+        assertEquals(AiProofreadUiState.READY, controller.aiProofreadUiState)
+
+        // Switching to Numpad cancels in-flight ✨ LOADING / UNDO_AVAILABLE cleanly
+        assertTrue(controller.onTopLeftAiOrSettingsTapped(editor))
+        assertEquals(AiProofreadUiState.LOADING, controller.aiProofreadUiState)
+        controller.onLanguageOrPageChanged(Language.EN, KeyboardPage.NUMPAD, editor, finalizeComposing = true)
+        assertEquals(AiProofreadUiState.HIDDEN, controller.aiProofreadUiState)
+
+        // Double-space period still works when Word suggestions are OFF
+        controller.doubleSpacePeriodEnabled = true
+        val dspEditor = FakeEditor()
+        controller.onStartInput(KeyboardState.TYPE_CLASS_TEXT, 0, Language.EN, KeyboardPage.LETTERS, dspEditor)
+        for (ch in "Hello") {
+            controller.onTextKeyCommitted(ch.toString(), dspEditor)
+        }
+        controller.onSpacePressed(dspEditor) { false }
+        assertEquals(". ", controller.onSpacePressed(dspEditor) { false })
+        assertEquals("Hello. ", dspEditor.visibleText)
+
+        // Password fields and Numpad still suppress ✨ even when aiProofreadEnabled = true
+        controller.onStartInput(
+            inputType = KeyboardState.TYPE_CLASS_TEXT or AutoCapitalizer.TYPE_TEXT_VARIATION_PASSWORD,
+            imeOptions = 0,
+            language = Language.EN,
+            page = KeyboardPage.LETTERS,
+            editor = editor,
+        )
+        assertFalse(controller.isFieldTypeEligible)
+        assertEquals(AiProofreadUiState.HIDDEN, controller.aiProofreadUiState)
+
+        controller.onStartInput(
+            inputType = KeyboardState.TYPE_CLASS_TEXT,
+            imeOptions = 0,
+            language = Language.EN,
+            page = KeyboardPage.NUMPAD,
+            editor = editor,
+        )
+        assertFalse(controller.isFieldTypeEligible)
+        assertEquals(AiProofreadUiState.HIDDEN, controller.aiProofreadUiState)
     }
 }

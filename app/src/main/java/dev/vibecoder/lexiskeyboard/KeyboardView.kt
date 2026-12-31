@@ -1,5 +1,7 @@
 package dev.vibecoder.lexiskeyboard
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
@@ -25,10 +27,8 @@ import androidx.core.graphics.withRotation
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
-import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.hypot
-import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -59,6 +59,9 @@ class KeyboardView(
         fun onCollapseToolbar()
         fun onAddWordToDictionary()
         fun onTopBarLeftActionTapped()
+        fun onAiTranslateSelected(target: AiTranslateTarget)
+        fun onSelectionCopyTapped()
+        fun onSelectionCutTapped()
         fun onBackspace(graphemeCount: Int = 1, isRepeat: Boolean = false): Boolean
         fun onBackspaceSwipeStart(): Int
         fun onBackspaceSwipeUpdate(step: Int): Boolean
@@ -68,7 +71,7 @@ class KeyboardView(
         fun onSpaceTrackpadStep(direction: Int): Boolean
         fun onSpaceTrackpadEnd()
         fun onShiftHoldActivated(): Boolean
-        fun onShiftReleased(cancelled: Boolean)
+        fun onShiftReleased(cancelled: Boolean, allowSelectionCaseCycle: Boolean = false)
         fun onSymbolsHoldStarted(): Boolean
         fun onSymbolsHoldActivated()
         fun onSymbolsReleased(cancelled: Boolean)
@@ -99,6 +102,8 @@ class KeyboardView(
         SUGGESTION_0,
         SUGGESTION_1,
         SUGGESTION_2,
+        SELECTION_COPY,
+        SELECTION_CUT,
         QUICK_PASTE,
     }
 
@@ -125,6 +130,8 @@ class KeyboardView(
     private val density: Float
         get() = resources.displayMetrics.density
     private var cachedMetrics: KeyboardMetrics = Theme.resolveMetrics(context, state.heightPreset)
+    private var appliedThemePreset: KeyboardThemePreset = state.themePreset
+    private var palette: KeyboardPalette = Theme.resolvePalette(state.themePreset)
     private fun currentMetrics(): KeyboardMetrics {
         if (cachedMetrics.preset != state.heightPreset) {
             cachedMetrics = Theme.resolveMetrics(context, state.heightPreset)
@@ -143,6 +150,9 @@ class KeyboardView(
         set(value) {
             popupOverlay.onShowingChanged = value
         }
+
+    var onVoiceTransitionActiveChanged: ((Boolean) -> Unit)? = null
+    private var lastNotifiedVoiceTransitionActive: Boolean = false
 
     val isPopupShowing: Boolean
         get() = popupOverlay.isShowing
@@ -176,6 +186,8 @@ class KeyboardView(
     private var inShiftDrag: Boolean = false
     private var shiftDownX: Float = 0f
     private var shiftDownY: Float = 0f
+    private var shiftLastX: Float = 0f
+    private var shiftLastY: Float = 0f
     private var symbolsPointerId: Int = MotionEvent.INVALID_POINTER_ID
     private var inSymbolsDrag: Boolean = false
     private var symbolsDownX: Float = 0f
@@ -183,6 +195,8 @@ class KeyboardView(
 
     private var inTopBarGesture: Boolean = false
     private var activeTopBarTarget: TopBarTarget? = null
+    private var inAiTranslatePicker: Boolean = false
+    private var aiLongPressAnchorRect: RectBox? = null
     private val topBarPasteRect = RectF()
     private val topBarPasteHitRect = RectF()
     private var topBarSuggestionCount: Int = 0
@@ -228,9 +242,13 @@ class KeyboardView(
     private var templatesScrollY: Float = 0f
     private val templatesActionRect = RectF()
 
+    private val panelTransition = PanelTransitionState(state.activePanel)
+    // Main-thread ValueAnimator; started/replaced in syncPanelTransition() and cancelled in snapPanelTransition()/onDetachedFromWindow().
+    private var panelTransitionAnimator: ValueAnimator? = null
+    private var lastVisibleVoiceUiState: VoiceUiState = VoiceUiState()
+
     private var activeVoiceTarget: VoiceTarget? = null
-    private var innerVoiceAmp: Float = 0f
-    private var outerVoiceAmp: Float = 0f
+    private val voicePulseVisualizer = VoicePulseVisualizer()
     private var lastPulseFrameMs: Long = 0L
     private var breathRadians: Float = 0f
     private var cachedVoicePhase: VoicePhase? = null
@@ -248,37 +266,37 @@ class KeyboardView(
     private val keyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val pillBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = Theme.POPUP_SELECTED_BG
+        color = palette.accentPillBorder
     }
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Theme.TEXT_PRIMARY
+        color = palette.textPrimary
         textAlign = Paint.Align.CENTER
         typeface = Typeface.SANS_SERIF
     }
     private val leftTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Theme.TEXT_PRIMARY
+        color = palette.textPrimary
         textAlign = Paint.Align.LEFT
         typeface = Typeface.SANS_SERIF
     }
     private val suggestionTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Theme.TEXT_PRIMARY
+        color = palette.textPrimary
         textAlign = Paint.Align.CENTER
         typeface = Typeface.SANS_SERIF
     }
     private val typefaceMedium: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Theme.TEXT_HINT
+        color = palette.textHint
         textAlign = Paint.Align.RIGHT
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
     private val iconStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Theme.TEXT_PRIMARY
+        color = palette.textPrimary
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
     private val iconFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Theme.TEXT_PRIMARY
+        color = palette.textPrimary
         style = Paint.Style.FILL
     }
     private val drawRectF = RectF()
@@ -289,107 +307,121 @@ class KeyboardView(
     private val shaderMatrix = Matrix()
     private val capsuleBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = Theme.SUGGESTION_DIVIDER
+        color = palette.toolbarBorderColor
     }
     private val capsuleShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = 0x55000000
     }
-    private val overlayBackdropShader = LinearGradient(
-        0f,
-        0f,
-        1f,
-        0f,
-        intArrayOf(
-            Theme.BG_COLOR and 0x00FFFFFF,
-            (Theme.BG_COLOR and 0x00FFFFFF) or (0xEB shl 24),
-            Theme.BG_COLOR,
-        ),
-        floatArrayOf(0f, 0.26f, 1f),
-        Shader.TileMode.CLAMP,
-    )
+    private var overlayBackdropShader: LinearGradient = buildOverlayBackdropShader(palette)
     private val overlayBackdropPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         shader = overlayBackdropShader
     }
-    private val capsulePocketFadeShader = LinearGradient(
-        0f,
-        0f,
-        1f,
-        0f,
-        Theme.KEY_MOD_BG and 0x00FFFFFF,
-        Theme.KEY_MOD_BG,
-        Shader.TileMode.CLAMP,
-    )
+    private var capsulePocketFadeShader: LinearGradient = buildCapsulePocketFadeShader(palette)
     private val capsulePocketFadePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         shader = capsulePocketFadeShader
     }
-    private val edgeFadeShader = LinearGradient(
-        0f,
-        0f,
-        1f,
-        0f,
-        Theme.BG_COLOR,
-        Theme.BG_COLOR and 0x00FFFFFF,
-        Shader.TileMode.CLAMP,
-    )
+    private var edgeFadeShader: LinearGradient = buildEdgeFadeShader(palette)
     private val edgeFadePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         shader = edgeFadeShader
     }
-    private val spaceEdgeFadeShader = LinearGradient(
-        0f,
-        0f,
-        1f,
-        0f,
-        Theme.KEY_SPACE_PRESSED_BG,
-        Theme.KEY_SPACE_PRESSED_BG and 0x00FFFFFF,
-        Shader.TileMode.CLAMP,
-    )
+    private var spaceEdgeFadeShader: LinearGradient = buildSpaceEdgeFadeShader(palette)
     private val spaceEdgeFadePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         shader = spaceEdgeFadeShader
     }
 
-    private val voiceGlowShader = RadialGradient(
-        0f,
-        0f,
-        1f,
-        intArrayOf(
-            0xE06B94FF.toInt(),
-            0xBF4169E1.toInt(),
-            0x664169E1,
-            Theme.VOICE_HALO_OUTER,
-            Theme.KEY_ENTER_BG and 0x00FFFFFF,
-        ),
-        floatArrayOf(0f, 0.46f, 0.68f, 0.84f, 1f),
-        Shader.TileMode.CLAMP,
-    )
+    private var voiceGlowShader: RadialGradient = buildVoiceGlowShader(palette)
     private val voiceGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
         style = Paint.Style.FILL
         shader = voiceGlowShader
     }
     // Feathered soft-edged radial wave crest that rides outward on speech bursts without hard rings
-    private val voiceWaveShader = RadialGradient(
-        0f,
-        0f,
-        1f,
-        intArrayOf(
-            Theme.KEY_ENTER_BG and 0x00FFFFFF,
-            Theme.KEY_ENTER_BG and 0x00FFFFFF,
-            0x6B7AA2FF,
-            Theme.VOICE_HALO_OUTER,
-            Theme.KEY_ENTER_BG and 0x00FFFFFF,
-        ),
-        floatArrayOf(0f, 0.56f, 0.78f, 0.90f, 1f),
-        Shader.TileMode.CLAMP,
-    )
+    private var voiceWaveShader: RadialGradient = buildVoiceWaveShader(palette)
     private val voiceWavePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
         style = Paint.Style.FILL
         shader = voiceWaveShader
     }
 
+    private fun buildOverlayBackdropShader(p: KeyboardPalette): LinearGradient = LinearGradient(
+        0f,
+        0f,
+        1f,
+        0f,
+        intArrayOf(
+            p.bgColor and 0x00FFFFFF,
+            (p.bgColor and 0x00FFFFFF) or (0xEB shl 24),
+            p.bgColor,
+        ),
+        floatArrayOf(0f, 0.26f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+
+    private fun buildCapsulePocketFadeShader(p: KeyboardPalette): LinearGradient = LinearGradient(
+        0f,
+        0f,
+        1f,
+        0f,
+        p.toolbarSurfaceBg and 0x00FFFFFF,
+        p.toolbarSurfaceBg,
+        Shader.TileMode.CLAMP,
+    )
+
+    private fun buildEdgeFadeShader(p: KeyboardPalette): LinearGradient = LinearGradient(
+        0f,
+        0f,
+        1f,
+        0f,
+        p.bgColor,
+        p.bgColor and 0x00FFFFFF,
+        Shader.TileMode.CLAMP,
+    )
+
+    private fun buildSpaceEdgeFadeShader(p: KeyboardPalette): LinearGradient = LinearGradient(
+        0f,
+        0f,
+        1f,
+        0f,
+        p.trackpadBg,
+        p.trackpadBg and 0x00FFFFFF,
+        Shader.TileMode.CLAMP,
+    )
+
+    private fun buildVoiceGlowShader(p: KeyboardPalette): RadialGradient = RadialGradient(
+        0f,
+        0f,
+        1f,
+        intArrayOf(
+            p.voiceGlowCenter,
+            p.voiceGlowMid,
+            p.voiceGlowEdge,
+            p.voiceHaloOuter,
+            p.actionAccentBg and 0x00FFFFFF,
+        ),
+        floatArrayOf(0f, 0.46f, 0.68f, 0.84f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+
+    private fun buildVoiceWaveShader(p: KeyboardPalette): RadialGradient = RadialGradient(
+        0f,
+        0f,
+        1f,
+        intArrayOf(
+            p.actionAccentBg and 0x00FFFFFF,
+            p.actionAccentBg and 0x00FFFFFF,
+            p.voiceHaloOuter,
+            p.voiceWaveCrest,
+            p.voiceHaloOuter,
+            p.actionAccentBg and 0x00FFFFFF,
+        ),
+        floatArrayOf(0f, 0.70f, 0.80f, 0.88f, 0.95f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+
+    // Main-thread ValueAnimator; started/cancelled in syncVoiceAnimator() and cancelled+reset in onDetachedFromWindow().
     private val pulseAnimator = ValueAnimator.ofFloat(0f, (Math.PI * 2.0).toFloat()).apply {
         duration = 1_800L
         repeatCount = ValueAnimator.INFINITE
@@ -400,17 +432,14 @@ class KeyboardView(
             val dtMs = if (lastPulseFrameMs > 0L) (nowMs - lastPulseFrameMs).toFloat().coerceIn(1f, 64f) else 16f
             lastPulseFrameMs = nowMs
 
-            // Expressive pow(0.70) curve + dt-independent asymmetric envelopes:
-            // snappy inner core dips cleanly between words while outer aura trails softly
-            val normCeiling = if (currentMetrics().isTablet) 0.14f else 0.24f
-            val gated = ((state.voiceUiState.amplitude - 0.010f) / normCeiling).coerceIn(0f, 1f)
-            val targetAmp = gated.pow(0.70f)
-            val innerTau = if (targetAmp > innerVoiceAmp) 45f else 155f
-            innerVoiceAmp += (targetAmp - innerVoiceAmp) * (1f - exp(-dtMs / innerTau))
-
-            val outerTarget = maxOf(targetAmp, innerVoiceAmp)
-            val outerTau = if (outerTarget > outerVoiceAmp) 85f else 420f
-            outerVoiceAmp += (outerTarget - outerVoiceAmp) * (1f - exp(-dtMs / outerTau))
+            val ui = state.voiceUiState
+            val canSpawnRipples = ui.phase == VoicePhase.LISTENING || ui.phase == VoicePhase.CONNECTING
+            voicePulseVisualizer.step(
+                dtMs = dtMs,
+                rawAmplitude = if (canSpawnRipples) ui.amplitude else 0f,
+                canSpawnRipples = canSpawnRipples,
+                isTablet = currentMetrics().isTablet,
+            )
             invalidate()
         }
     }
@@ -424,6 +453,30 @@ class KeyboardView(
         pickerUnlockedMove = false
         hapticEngine.perform(HapticEvent.LONG_PRESS)
         popupOverlay.showPicker(this, key.drawRect, popup, pickerOriginY)
+        invalidate()
+    }
+
+    // Main-thread View Handler timer; cancelled in cancelTimers(), ACTION_UP/CANCEL, resetTouchState(), and detach.
+    private val aiLongPressRunnable = Runnable {
+        val anchor = aiLongPressAnchorRect ?: return@Runnable
+        if (!inTopBarGesture ||
+            activeTopBarTarget != TopBarTarget.TOOL_AI ||
+            state.aiProofreadUiState != AiProofreadUiState.READY
+        ) {
+            return@Runnable
+        }
+        inAiTranslatePicker = true
+        pickerOriginX = lastTouchX
+        pickerOriginY = lastTouchY
+        pickerUnlockedMove = false
+        hapticEngine.perform(HapticEvent.LONG_PRESS)
+        popupOverlay.showPicker(
+            anchor = this,
+            keyRect = anchor,
+            spec = AI_TRANSLATE_POPUP_SPEC,
+            originYInAnchor = pickerOriginY,
+            isTextChipPicker = true,
+        )
         invalidate()
     }
 
@@ -464,11 +517,40 @@ class KeyboardView(
     }
 
     init {
-        setBackgroundColor(Theme.BG_COLOR)
+        setBackgroundColor(palette.bgColor)
+        popupOverlay.applyThemePalette(palette)
         isHapticFeedbackEnabled = true
     }
 
-    fun refreshLayout() {
+    fun applyThemePreset(preset: KeyboardThemePreset = state.themePreset) {
+        if (preset == appliedThemePreset) return
+        appliedThemePreset = preset
+        palette = Theme.resolvePalette(preset)
+        setBackgroundColor(palette.bgColor)
+        pillBorderPaint.color = palette.accentPillBorder
+        capsuleBorderPaint.color = palette.toolbarBorderColor
+        hintPaint.color = palette.textHint
+        overlayBackdropShader = buildOverlayBackdropShader(palette)
+        overlayBackdropPaint.shader = overlayBackdropShader
+        capsulePocketFadeShader = buildCapsulePocketFadeShader(palette)
+        capsulePocketFadePaint.shader = capsulePocketFadeShader
+        edgeFadeShader = buildEdgeFadeShader(palette)
+        edgeFadePaint.shader = edgeFadeShader
+        spaceEdgeFadeShader = buildSpaceEdgeFadeShader(palette)
+        spaceEdgeFadePaint.shader = spaceEdgeFadeShader
+        voiceGlowShader = buildVoiceGlowShader(palette)
+        voiceGlowPaint.shader = voiceGlowShader
+        voiceWaveShader = buildVoiceWaveShader(palette)
+        voiceWavePaint.shader = voiceWaveShader
+        popupOverlay.applyThemePalette(palette)
+        invalidate()
+    }
+
+    fun refreshLayout(animatePanelTransition: Boolean = true) {
+        applyThemePreset(state.themePreset)
+        if (state.voiceUiState.visible) {
+            lastVisibleVoiceUiState = state.voiceUiState
+        }
         val w = width.toFloat()
         val h = height.toFloat()
         val m = refreshCachedMetrics()
@@ -484,12 +566,6 @@ class KeyboardView(
             computeClipboardPanelBounds(w, h)
             computeVoicePanelBounds(w, h)
         }
-        if (!state.clipboardPanelVisible) {
-            clipboardScrollY = 0f
-        }
-        if (!state.templatesPanelVisible) {
-            templatesScrollY = 0f
-        }
         if (state.page != KeyboardPage.LETTERS && shiftPointerId != MotionEvent.INVALID_POINTER_ID) {
             shiftPointerId = MotionEvent.INVALID_POINTER_ID
             inShiftDrag = false
@@ -502,6 +578,7 @@ class KeyboardView(
             symbolsPointerId = MotionEvent.INVALID_POINTER_ID
             inSymbolsDrag = false
         }
+        syncPanelTransition(animate = animatePanelTransition)
         syncToolbarExpandAnimation(animate = false)
         syncVoiceAnimator()
         syncAiAnimator()
@@ -509,6 +586,17 @@ class KeyboardView(
     }
 
     fun onTypingUiChanged() {
+        if (state.aiProofreadUiState != AiProofreadUiState.READY && (inAiTranslatePicker || aiLongPressAnchorRect != null)) {
+            removeCallbacks(aiLongPressRunnable)
+            if (inAiTranslatePicker) {
+                inAiTranslatePicker = false
+                popupOverlay.hide()
+            }
+            if (activeTopBarTarget == TopBarTarget.TOOL_AI) {
+                activeTopBarTarget = null
+            }
+            aiLongPressAnchorRect = null
+        }
         if (width > 0) {
             computeTopBarBounds(width.toFloat())
         }
@@ -517,8 +605,22 @@ class KeyboardView(
         invalidate()
     }
 
-    fun onVoiceUiUpdated() {
+    fun onVoiceUiUpdated(animatePanelTransition: Boolean = true) {
+        if (state.voiceUiState.visible) {
+            lastVisibleVoiceUiState = state.voiceUiState
+        } else if (width > 0) {
+            computeTopBarBounds(width.toFloat())
+        }
+        syncPanelTransition(animate = animatePanelTransition)
         syncVoiceAnimator()
+        invalidate()
+    }
+
+    fun snapPanelTransition() {
+        cancelPanelTransitionAnimatorOnly()
+        panelTransition.snapTo(state.activePanel)
+        resetInactivePanelScrolls()
+        notifyVoiceTransitionActiveIfChanged()
         invalidate()
     }
 
@@ -558,6 +660,8 @@ class KeyboardView(
         activeVoiceTarget = null
         inTopBarGesture = false
         activeTopBarTarget = null
+        inAiTranslatePicker = false
+        aiLongPressAnchorRect = null
         isScrollingSuggestions = false
         canScrollSuggestionGesture = false
         inClipboardPanelGesture = false
@@ -614,7 +718,7 @@ class KeyboardView(
         touchSlopPx = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
         cachedVoicePhase = null
         requestLayout()
-        refreshLayout()
+        refreshLayout(animatePanelTransition = false)
     }
 
     override fun onAttachedToWindow() {
@@ -625,34 +729,89 @@ class KeyboardView(
 
     override fun onDetachedFromWindow() {
         pulseAnimator.cancel()
+        lastPulseFrameMs = 0L
+        voicePulseVisualizer.reset()
         aiPulseAnimator.cancel()
         cancelToolbarExpandAnimation()
+        cancelPanelTransitionAnimatorOnly()
+        panelTransition.snapTo(state.activePanel)
+        resetInactivePanelScrolls()
+        notifyVoiceTransitionActiveIfChanged()
         super.onDetachedFromWindow()
         resetTouchState()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        canvas.drawColor(Theme.BG_COLOR)
+        canvas.drawColor(palette.bgColor)
 
-        if (state.voiceUiState.visible) {
+        if (!panelTransition.isTransitioning) {
+            drawSettledPanel(canvas, state.activePanel)
+            return
+        }
+
+        val outgoing = panelTransition.outgoing ?: run {
+            drawSettledPanel(canvas, state.activePanel)
+            return
+        }
+        val incoming = panelTransition.current
+        val outAlpha = panelTransition.outgoingAlpha
+        val inAlpha = panelTransition.incomingAlpha
+        val inOffsetY = (1f - panelTransition.incomingEased) * PANEL_TRANSITION_SHIFT_DP * density
+
+        if (panelTransition.involvesVoice) {
+            drawFullPanelWithAlpha(canvas, outgoing, outAlpha, offsetY = 0f)
+            drawFullPanelWithAlpha(canvas, incoming, inAlpha, offsetY = inOffsetY)
+        } else {
+            drawTopBar(canvas)
+            val bodyTop = currentMetrics().topBarHeightDp * density
+            drawBodyPanelWithAlpha(canvas, outgoing, outAlpha, bodyTop, offsetY = 0f)
+            drawBodyPanelWithAlpha(canvas, incoming, inAlpha, bodyTop, offsetY = inOffsetY)
+        }
+    }
+
+    private fun drawSettledPanel(canvas: Canvas, panel: ImePanel) {
+        if (panel == ImePanel.VOICE) {
             drawVoicePanel(canvas)
             return
         }
+        drawTopBar(canvas, panel)
+        drawBodyPanel(canvas, panel)
+    }
 
-        drawTopBar(canvas)
-
-        if (state.clipboardPanelVisible) {
-            drawClipboardPanel(canvas)
-            return
+    private fun drawBodyPanel(canvas: Canvas, panel: ImePanel) {
+        when (panel) {
+            ImePanel.CLIPBOARD -> drawClipboardPanel(canvas)
+            ImePanel.TEMPLATES -> drawTemplatesPanel(canvas)
+            ImePanel.KEYPAD -> drawKeypad(canvas)
+            ImePanel.VOICE -> drawVoicePanel(canvas)
         }
+    }
 
-        if (state.templatesPanelVisible) {
-            drawTemplatesPanel(canvas)
-            return
+    private fun drawFullPanelWithAlpha(canvas: Canvas, panel: ImePanel, alpha: Int, offsetY: Float) {
+        if (alpha <= 0 || width <= 0 || height <= 0) return
+        val saveCount = canvas.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), alpha)
+        if (offsetY != 0f) {
+            canvas.translate(0f, offsetY)
         }
+        drawSettledPanel(canvas, panel)
+        canvas.restoreToCount(saveCount)
+    }
 
-        drawKeypad(canvas)
+    private fun drawBodyPanelWithAlpha(
+        canvas: Canvas,
+        panel: ImePanel,
+        alpha: Int,
+        bodyTop: Float,
+        offsetY: Float,
+    ) {
+        if (alpha <= 0 || width <= 0 || height <= 0) return
+        val saveCount = canvas.saveLayerAlpha(0f, bodyTop, width.toFloat(), height.toFloat(), alpha)
+        if (offsetY != 0f) {
+            canvas.translate(0f, offsetY)
+        }
+        drawBodyPanel(canvas, panel)
+        canvas.restoreToCount(saveCount)
     }
 
     private fun drawKeypad(canvas: Canvas) {
@@ -670,15 +829,22 @@ class KeyboardView(
                 (symbolsHeldVisual && key.spec.action == KeyAction.SwitchToLetters) ||
                 (inSpaceTrackpad && key.spec.style == KeyStyle.SPACE) ||
                 (inBackspaceSwipe && key.spec.action == KeyAction.Backspace)
-            keyPaint.color = resolveKeyBackground(key.spec.style, pressed)
+            val bgColor = if (inSpaceTrackpad && pressed && key.spec.style == KeyStyle.SPACE) {
+                palette.trackpadBg
+            } else {
+                resolveKeyBackground(key.spec.style, pressed)
+            }
             val contentColor = resolveKeyContentColor(key.spec.style)
-            drawRectF.set(
-                key.drawRect.left,
-                key.drawRect.top,
-                key.drawRect.right,
-                key.drawRect.bottom,
-            )
-            canvas.drawRoundRect(drawRectF, radius, radius, keyPaint)
+            if (bgColor != 0) {
+                keyPaint.color = bgColor
+                drawRectF.set(
+                    key.drawRect.left,
+                    key.drawRect.top,
+                    key.drawRect.right,
+                    key.drawRect.bottom,
+                )
+                canvas.drawRoundRect(drawRectF, radius, radius, keyPaint)
+            }
 
             if (inSpaceTrackpad && pressed && key.spec.style == KeyStyle.SPACE) {
                 drawSpaceTrackpadRuler(canvas, key.drawRect, radius, d)
@@ -740,11 +906,11 @@ class KeyboardView(
                     val isMajor = k.mod(5) == 0
                     val halfH = if (isMajor) 5.5f * d else 3.1f * d
                     if (spaceTrackpadSelectMode) {
-                        iconStrokePaint.color = if (isMajor) Theme.KEY_ENTER_BG else Theme.TEXT_SPACE
+                        iconStrokePaint.color = if (isMajor) palette.actionAccentBg else palette.accentPillText
                         iconStrokePaint.alpha = if (isMajor) 255 else 165
                         iconStrokePaint.strokeWidth = if (isMajor) 1.7f * d else 1.25f * d
                     } else {
-                        iconStrokePaint.color = if (isMajor) Theme.TEXT_SPACE else Theme.TEXT_MOD
+                        iconStrokePaint.color = if (isMajor) palette.accentPillText else palette.suggestionLiteralText
                         iconStrokePaint.alpha = if (isMajor) 225 else 150
                         iconStrokePaint.strokeWidth = if (isMajor) 1.5f * d else 1.2f * d
                     }
@@ -767,11 +933,11 @@ class KeyboardView(
             rect.right - halfStroke,
             rect.bottom - halfStroke,
         )
-        pillBorderPaint.color = if (spaceTrackpadSelectMode) Theme.KEY_ENTER_BG else Theme.POPUP_SELECTED_BG
+        pillBorderPaint.color = if (spaceTrackpadSelectMode) palette.actionAccentBg else palette.accentPillBorder
         pillBorderPaint.strokeWidth = (if (spaceTrackpadSelectMode) 1.25f else 1f) * d
         pillBorderPaint.alpha = 255
         canvas.drawRoundRect(drawRectF, radius, radius, pillBorderPaint)
-        pillBorderPaint.color = Theme.POPUP_SELECTED_BG
+        pillBorderPaint.color = palette.accentPillBorder
     }
 
     private fun resolveHintTextSizeDp(hint: String, metrics: KeyboardMetrics): Float = when (hint) {
@@ -836,11 +1002,25 @@ class KeyboardView(
         }
 
         val panelOpen = state.clipboardPanelVisible || state.templatesPanelVisible
+        val showSelection = state.isSelectionActionsVisible && slotCount == 0
         val inlineAvailable = inlineAutofillController.hasSuggestions &&
             !state.voiceUiState.visible &&
             !panelOpen &&
-            slotCount == 0
+            slotCount == 0 &&
+            !showSelection
         val quickPasteAvail = !panelOpen && clipboardController.isQuickPasteVisible()
+
+        val copyPillWidthPx: Float
+        val cutPillWidthPx: Float
+        if (showSelection) {
+            leftTextPaint.textSize = m.textTopBarChipDp * d
+            val chromePx = (11.5f * 2f + 13.5f + 5.5f) * d
+            copyPillWidthPx = chromePx + leftTextPaint.measureText(state.language.copyLabel)
+            cutPillWidthPx = chromePx + leftTextPaint.measureText(state.language.cutLabel)
+        } else {
+            copyPillWidthPx = 0f
+            cutPillWidthPx = 0f
+        }
 
         val resolved = LayoutEngine.resolveTopBarLayout(
             totalWidthPx = w,
@@ -851,6 +1031,9 @@ class KeyboardView(
             templatesPanelVisible = state.templatesPanelVisible,
             templatesAvailable = state.templatesAvailable,
             addWordAvailable = state.isAddWordToDictionaryVisible,
+            selectionActionsVisible = showSelection,
+            copyPillWidthPx = copyPillWidthPx,
+            cutPillWidthPx = cutPillWidthPx,
             quickPasteAvailable = quickPasteAvail,
             voiceInputAvailable = state.isVoiceInputAvailable,
             aiState = state.aiProofreadUiState,
@@ -884,8 +1067,9 @@ class KeyboardView(
         }
 
         if (resolved.showCompactPaste) {
-            val leftEdge = resolved.pinnedLeftAiRect?.let { it.right + 2f * d }
-                ?: (m.topBarEdgeMarginDp * d)
+            val leftEdge = resolved.pinnedLeftAiRect?.let {
+                it.right + (if (resolved.showSelectionActions) 4f else 2f) * d
+            } ?: (m.topBarEdgeMarginDp * d)
             val box = LayoutEngine.computeCompactPasteRect(d, m, leftEdgePx = leftEdge)
             topBarPasteRect.set(box.left, box.top, box.right, box.bottom)
             topBarPasteHitRect.set(
@@ -936,31 +1120,50 @@ class KeyboardView(
         topBarPasteIconOnly = iconOnly
     }
 
-    private fun drawTopBar(canvas: Canvas) {
+    private fun drawTopBar(canvas: Canvas, activePanel: ImePanel = state.activePanel) {
         val d = density
         val m = currentMetrics()
         val barH = m.topBarHeightDp * d
         val cy = m.topBarVisualCenterYDp * d
         val layout = currentTopBarLayout ?: return
 
-        // Layer 1: Optional far-left pinned AI LOADING / UNDO_AVAILABLE during active suggestions
+        // Layer 1: Optional far-left pinned AI button (LOADING/UNDO during suggestions, or READY/LOADING/UNDO during selection)
         val pinnedAi = layout.pinnedLeftAiRect
         if (pinnedAi != null) {
+            if (layout.showSelectionActions && state.aiProofreadUiState == AiProofreadUiState.READY) {
+                val pillTop = m.topBarVisualTopDp * d
+                val pillBottom = pillTop + m.topBarPillHeightDp * d
+                val pillRadius = (pillBottom - pillTop) * 0.5f
+                drawRectF.set(pinnedAi.left, pillTop, pinnedAi.right, pillBottom)
+                keyPaint.color = if (activeTopBarTarget == TopBarTarget.TOOL_AI) {
+                    palette.toolbarSurfacePressedBg
+                } else {
+                    palette.toolbarSurfaceBg
+                }
+                keyPaint.alpha = 255
+                canvas.drawRoundRect(drawRectF, pillRadius, pillRadius, keyPaint)
+                if (palette.toolbarBorderColor != 0) {
+                    capsuleBorderPaint.strokeWidth = 1f * d
+                    capsuleBorderPaint.alpha = 255
+                    canvas.drawRoundRect(drawRectF, pillRadius, pillRadius, capsuleBorderPaint)
+                }
+            }
             drawAiToolGlyph(
                 canvas = canvas,
                 cx = pinnedAi.centerX,
                 cy = cy,
-                pressed = activeTopBarTarget == TopBarTarget.TOOL_AI,
+                pressed = activeTopBarTarget == TopBarTarget.TOOL_AI &&
+                    !(layout.showSelectionActions && state.aiProofreadUiState == AiProofreadUiState.READY),
                 inCapsule = false,
                 alpha = 255,
             )
         }
 
-        // Layer 2: Left-side Quick-Paste Sapphire pill (full capsule when idle, compact icon pill when typing)
+        // Layer 2: Left-side Quick-Paste pill (full capsule when idle, compact icon pill when typing)
         if (topBarPasteVisible && !topBarPasteRect.isEmpty) {
             val pillRadius = topBarPasteRect.height() * 0.5f
             val pastePressed = activeTopBarTarget == TopBarTarget.QUICK_PASTE
-            keyPaint.color = if (pastePressed) Theme.KEY_SPACE_PRESSED_BG else Theme.KEY_SPACE_BG
+            keyPaint.color = if (pastePressed) palette.accentPillPressedBg else palette.accentPillBg
             keyPaint.alpha = 255
             canvas.drawRoundRect(topBarPasteRect, pillRadius, pillRadius, keyPaint)
 
@@ -975,11 +1178,11 @@ class KeyboardView(
                     cx = topBarPasteRect.centerX(),
                     cy = pillCy,
                     scale = 0.96f,
-                    color = Theme.TEXT_SPACE,
+                    color = palette.accentPillText,
                 )
             } else {
                 val label = state.language.pasteLabel
-                leftTextPaint.color = Theme.TEXT_SPACE
+                leftTextPaint.color = palette.accentPillText
                 leftTextPaint.alpha = 255
                 leftTextPaint.textSize = m.textTopBarChipDp * d
                 val iconCx = topBarPasteRect.left + 12.5f * d + 6.5f * d
@@ -988,7 +1191,7 @@ class KeyboardView(
                     cx = iconCx,
                     cy = pillCy,
                     scale = 0.90f,
-                    color = Theme.TEXT_SPACE,
+                    color = palette.accentPillText,
                 )
                 leftTextPaint.getFontMetrics(fm)
                 val baseline = pillCy - (fm.ascent + fm.descent) * 0.5f
@@ -997,12 +1200,16 @@ class KeyboardView(
             }
         }
 
-        // Layer 3: Word Suggestion Strip (with Overlay Glide 14 dp parallax & gentle dim as capsule opens)
+        // Layer 3: Word Suggestion Strip OR Active Selection Actions (with Overlay Glide 14 dp parallax & gentle dim)
         val p = if (layout.isCollapsible) toolbarExpandProgress.coerceIn(0f, 1f) else 1f
         if (topBarSuggestionCount > 0) {
             val parallaxPx = if (layout.isCollapsible) -Theme.TOP_BAR_OVERLAY_PARALLAX_DP * d * p else 0f
             val dimAlpha = if (layout.isCollapsible) (1f - 0.48f * p).coerceIn(0.45f, 1f) else 1f
             drawSuggestionStrip(canvas, barH, parallaxPx = parallaxPx, dimAlpha = dimAlpha)
+        } else if (layout.showSelectionActions) {
+            val parallaxPx = if (layout.isCollapsible) -Theme.TOP_BAR_OVERLAY_PARALLAX_DP * d * p else 0f
+            val dimAlpha = if (layout.isCollapsible) (1f - 0.48f * p).coerceIn(0.45f, 1f) else 1f
+            drawSelectionActionPills(canvas, barH, layout, parallaxPx = parallaxPx, dimAlpha = dimAlpha)
         }
 
         // Layer 4: Right-anchored Tools Capsule (with Overlay Glide backdrop & shadow when sliding over suggestions)
@@ -1036,7 +1243,7 @@ class KeyboardView(
         }
 
         capsuleRectF.set(capLeft, capTop, capRight, capBottom)
-        keyPaint.color = Theme.KEY_MOD_BG
+        keyPaint.color = palette.toolbarSurfaceBg
         keyPaint.alpha = 255
         canvas.drawRoundRect(capsuleRectF, capRadius, capRadius, keyPaint)
 
@@ -1071,7 +1278,7 @@ class KeyboardView(
                     when (placed.tool) {
                         ToolbarTool.SETTINGS -> {
                             if (activeTopBarTarget == TopBarTarget.TOOL_SETTINGS) {
-                                keyPaint.color = Theme.KEY_PUNCT_BG
+                                keyPaint.color = palette.toolbarToolHoverBg
                                 keyPaint.alpha = alpha
                                 drawCircle(cx, capCy, capHighlightR, keyPaint)
                             }
@@ -1080,13 +1287,13 @@ class KeyboardView(
                                 cx = cx,
                                 cy = capCy,
                                 scale = 1.04f * iconPopScale,
-                                color = Theme.TEXT_MOD,
+                                color = palette.toolbarIconColor,
                                 alpha = alpha,
                             )
                         }
                         ToolbarTool.ADD_TO_DICTIONARY -> {
                             if (activeTopBarTarget == TopBarTarget.TOOL_ADD_WORD) {
-                                keyPaint.color = Theme.KEY_PUNCT_BG
+                                keyPaint.color = palette.toolbarToolHoverBg
                                 keyPaint.alpha = alpha
                                 drawCircle(cx, capCy, capHighlightR, keyPaint)
                             }
@@ -1095,7 +1302,7 @@ class KeyboardView(
                                 cx = cx,
                                 cy = capCy,
                                 scale = 1.04f * iconPopScale,
-                                color = Theme.TEXT_MOD,
+                                color = palette.toolbarIconColor,
                                 alpha = alpha,
                             )
                         }
@@ -1111,17 +1318,22 @@ class KeyboardView(
                             )
                         }
                         ToolbarTool.CLIPBOARD_HISTORY -> {
+                            val clipActive = activePanel == ImePanel.CLIPBOARD
                             val clipPressed = activeTopBarTarget == TopBarTarget.TOOL_CLIPBOARD
-                            if (state.clipboardPanelVisible || clipPressed) {
-                                keyPaint.color = if (state.clipboardPanelVisible) {
-                                    if (clipPressed) Theme.KEY_SPACE_PRESSED_BG else Theme.KEY_SPACE_BG
+                            if (clipActive || clipPressed) {
+                                keyPaint.color = if (clipActive) {
+                                    if (clipPressed) palette.activeCapsulePressedBg else palette.activeCapsuleBg
                                 } else {
-                                    Theme.KEY_PUNCT_BG
+                                    palette.toolbarToolHoverBg
                                 }
                                 keyPaint.alpha = alpha
                                 drawCircle(cx, capCy, capHighlightR, keyPaint)
                             }
-                            val clipIconColor = if (state.clipboardPanelVisible) Theme.TEXT_SPACE else Theme.TEXT_MOD
+                            val clipIconColor = if (clipActive) {
+                                palette.activeCapsuleIconColor
+                            } else {
+                                palette.toolbarIconColor
+                            }
                             drawClipboardIcon(
                                 this,
                                 cx,
@@ -1132,17 +1344,22 @@ class KeyboardView(
                             )
                         }
                         ToolbarTool.TEMPLATES -> {
+                            val tmplActive = activePanel == ImePanel.TEMPLATES
                             val tmplPressed = activeTopBarTarget == TopBarTarget.TOOL_TEMPLATES
-                            if (state.templatesPanelVisible || tmplPressed) {
-                                keyPaint.color = if (state.templatesPanelVisible) {
-                                    if (tmplPressed) Theme.KEY_SPACE_PRESSED_BG else Theme.KEY_SPACE_BG
+                            if (tmplActive || tmplPressed) {
+                                keyPaint.color = if (tmplActive) {
+                                    if (tmplPressed) palette.activeCapsulePressedBg else palette.activeCapsuleBg
                                 } else {
-                                    Theme.KEY_PUNCT_BG
+                                    palette.toolbarToolHoverBg
                                 }
                                 keyPaint.alpha = alpha
                                 drawCircle(cx, capCy, capHighlightR, keyPaint)
                             }
-                            val tmplIconColor = if (state.templatesPanelVisible) Theme.TEXT_SPACE else Theme.TEXT_MOD
+                            val tmplIconColor = if (tmplActive) {
+                                palette.activeCapsuleIconColor
+                            } else {
+                                palette.toolbarIconColor
+                            }
                             drawTemplatesIcon(
                                 canvas = this,
                                 cx = cx,
@@ -1154,7 +1371,7 @@ class KeyboardView(
                         }
                         ToolbarTool.VOICE_INPUT -> {
                             if (activeTopBarTarget == TopBarTarget.TOOL_VOICE) {
-                                keyPaint.color = Theme.KEY_PUNCT_BG
+                                keyPaint.color = palette.toolbarToolHoverBg
                                 keyPaint.alpha = alpha
                                 drawCircle(cx, capCy, capHighlightR, keyPaint)
                             }
@@ -1163,7 +1380,7 @@ class KeyboardView(
                                 cx = cx,
                                 cy = capCy,
                                 scale = 1.18f * iconPopScale,
-                                color = Theme.TEXT_MOD,
+                                color = palette.toolbarIconColor,
                                 alpha = alpha,
                             )
                         }
@@ -1171,7 +1388,7 @@ class KeyboardView(
                 }
             }
 
-            // Soft #1D2026 fade lip next to the chevron pocket so icons emerge & tuck back smoothly
+            // Soft capsule-color fade lip next to the chevron pocket so icons emerge & tuck back smoothly
             if (layout.isCollapsible && toggleBox != null) {
                 val pocketFadeStrength = when {
                     p <= 0.01f || p >= 0.99f -> 0f
@@ -1193,7 +1410,7 @@ class KeyboardView(
                     val divX = toggleBox.left - 1f * d
                     val divH = 16f * d
                     val divTop = capCy - divH * 0.5f
-                    iconStrokePaint.color = Theme.KEY_PUNCT_BG
+                    iconStrokePaint.color = palette.toolbarToolHoverBg
                     iconStrokePaint.alpha = (255f * divAlpha).roundToInt().coerceIn(0, 255)
                     iconStrokePaint.strokeWidth = 1f * d
                     drawLine(divX, divTop, divX, divTop + divH, iconStrokePaint)
@@ -1201,7 +1418,7 @@ class KeyboardView(
 
                 val toggleCx = toggleBox.centerX
                 if (activeTopBarTarget == TopBarTarget.TOGGLE_TOOLBAR) {
-                    keyPaint.color = Theme.KEY_PUNCT_BG
+                    keyPaint.color = palette.toolbarToolHoverBg
                     keyPaint.alpha = 255
                     drawCircle(toggleCx, capCy, 15.5f * d, keyPaint)
                 }
@@ -1210,16 +1427,18 @@ class KeyboardView(
                         canvas = this,
                         cx = toggleCx,
                         cy = capCy,
-                        color = Theme.TEXT_MOD,
+                        color = palette.toolbarIconColor,
                     )
                 }
             }
         }
 
-        // Crisp 1 dp capsule border
-        capsuleBorderPaint.strokeWidth = 1f * d
-        capsuleBorderPaint.alpha = 255
-        canvas.drawRoundRect(capsuleRectF, capRadius, capRadius, capsuleBorderPaint)
+        // Crisp 1 dp capsule border (Sapphire only; Slate uses borderless capsule)
+        if (palette.toolbarBorderColor != 0) {
+            capsuleBorderPaint.strokeWidth = 1f * d
+            capsuleBorderPaint.alpha = 255
+            canvas.drawRoundRect(capsuleRectF, capRadius, capRadius, capsuleBorderPaint)
+        }
 
         // Reset shared paint alphas
         keyPaint.alpha = 255
@@ -1243,15 +1462,19 @@ class KeyboardView(
             AiProofreadUiState.HIDDEN -> Unit
             AiProofreadUiState.READY -> {
                 if (pressed) {
-                    keyPaint.color = Theme.KEY_SPACE_PRESSED_BG
+                    keyPaint.color = if (inCapsule) {
+                        palette.activeCapsulePressedBg
+                    } else {
+                        palette.accentPillPressedBg
+                    }
                     keyPaint.alpha = alpha
                     canvas.drawCircle(cx, cy, highlightR, keyPaint)
                 }
-                drawAiSparklesIcon(canvas, cx, cy, scale = iconScale, color = Theme.TEXT_SPACE, alpha = alpha)
+                drawAiSparklesIcon(canvas, cx, cy, scale = iconScale, color = palette.accentPillText, alpha = alpha)
             }
             AiProofreadUiState.LOADING -> {
                 val pulse = 0.5f + 0.5f * sin(aiPulseRadians)
-                keyPaint.color = Theme.VOICE_HALO_INNER
+                keyPaint.color = palette.voiceHaloInner
                 keyPaint.alpha = ((0x4D * alpha) / 255).coerceIn(0, 0x4D)
                 canvas.drawCircle(cx, cy, ((if (inCapsule) 12.5f else 14.0f) + 3.4f * pulse) * d, keyPaint)
                 drawAiSparklesIcon(
@@ -1259,19 +1482,19 @@ class KeyboardView(
                     cx = cx,
                     cy = cy,
                     scale = iconScale * (0.92f + 0.12f * pulse),
-                    color = Theme.TEXT_PRIMARY,
+                    color = palette.textPrimary,
                     alpha = alpha,
                 )
             }
             AiProofreadUiState.UNDO_AVAILABLE -> {
                 val badgeR = if (inCapsule) 15.0f * d else 16.5f * d
-                keyPaint.color = if (pressed) Theme.KEY_SPACE_PRESSED_BG else Theme.KEY_SPACE_BG
+                keyPaint.color = if (pressed) palette.accentPillPressedBg else palette.accentPillBg
                 keyPaint.alpha = alpha
                 canvas.drawCircle(cx, cy, badgeR, keyPaint)
                 pillBorderPaint.strokeWidth = 1f * d
                 pillBorderPaint.alpha = alpha
                 canvas.drawCircle(cx, cy, badgeR, pillBorderPaint)
-                drawUndoArrowIcon(canvas, cx, cy, Theme.TEXT_SPACE, alpha = alpha)
+                drawUndoArrowIcon(canvas, cx, cy, palette.accentPillText, alpha = alpha)
             }
         }
     }
@@ -1324,9 +1547,9 @@ class KeyboardView(
                 cx = w * 0.5f,
                 cy = midY - 14f * d,
                 scale = 1.6f,
-                color = Theme.TEXT_HINT,
+                color = palette.textHint,
             )
-            labelPaint.color = Theme.TEXT_HINT
+            labelPaint.color = palette.textHint
             labelPaint.textSize = 14.8f * d
             canvas.drawText(state.language.clipboardEmptyLabel, w * 0.5f, midY + 18f * d, labelPaint)
         } else {
@@ -1351,7 +1574,7 @@ class KeyboardView(
                         activeClipboardTarget == ClipboardPanelTarget.CARD_DELETE &&
                         activeClipboardCardIndex == i
 
-                    keyPaint.color = if (cardPressed) Theme.KEY_CHAR_BG else Theme.KEY_DIGIT_BG
+                    keyPaint.color = if (cardPressed) palette.panelCardPressedBg else palette.panelCardBg
                     drawRectF.set(cardLeft, top, cardRight, bottom)
                     drawRoundRect(drawRectF, cardR, cardR, keyPaint)
 
@@ -1370,10 +1593,10 @@ class KeyboardView(
                     val delCx = cardRight - deleteZoneW * 0.5f
                     val delCy = (top + bottom) * 0.5f
                     if (deletePressed) {
-                        keyPaint.color = Theme.KEY_MOD_BG
+                        keyPaint.color = palette.panelCardDeletePressedBg
                         drawCircle(delCx, delCy, 15f * d, keyPaint)
                     }
-                    iconStrokePaint.color = if (deletePressed) Theme.TEXT_PRIMARY else Theme.TEXT_HINT
+                    iconStrokePaint.color = if (deletePressed) palette.textPrimary else palette.textHint
                     iconStrokePaint.strokeWidth = 1.75f * d
                     val r = 4.3f * d
                     drawLine(delCx - r, delCy - r, delCx + r, delCy + r, iconStrokePaint)
@@ -1388,20 +1611,21 @@ class KeyboardView(
 
         // Bottom bar: Return to keyboard (left), count hint (center), Clear (right)
         val btnRadius = cornerRadiusPx
-        keyPaint.color = resolveKeyBackground(
-            KeyStyle.MODIFIER,
-            pressed = activeClipboardTarget == ClipboardPanelTarget.CLOSE,
-        )
+        keyPaint.color = if (activeClipboardTarget == ClipboardPanelTarget.CLOSE) {
+            palette.toolbarSurfacePressedBg
+        } else {
+            palette.toolbarSurfaceBg
+        }
         canvas.drawRoundRect(clipboardCloseRect, btnRadius, btnRadius, keyPaint)
         drawKeyboardReturnIcon(
             canvas = canvas,
             cx = clipboardCloseRect.centerX(),
             cy = clipboardCloseRect.centerY(),
-            color = Theme.TEXT_MOD,
+            color = palette.toolbarIconColor,
         )
 
         if (entries.isNotEmpty()) {
-            labelPaint.color = Theme.TEXT_HINT
+            labelPaint.color = palette.textHint
             labelPaint.textSize = 12.2f * d
             labelPaint.getFontMetrics(fm)
             val countBaseline = clipboardCloseRect.centerY() - (fm.ascent + fm.descent) * 0.5f
@@ -1412,12 +1636,13 @@ class KeyboardView(
                 labelPaint,
             )
 
-            keyPaint.color = resolveKeyBackground(
-                KeyStyle.MODIFIER,
-                pressed = activeClipboardTarget == ClipboardPanelTarget.CLEAR_ALL,
-            )
+            keyPaint.color = if (activeClipboardTarget == ClipboardPanelTarget.CLEAR_ALL) {
+                palette.toolbarSurfacePressedBg
+            } else {
+                palette.toolbarSurfaceBg
+            }
             canvas.drawRoundRect(clipboardClearRect, btnRadius, btnRadius, keyPaint)
-            labelPaint.color = Theme.TEXT_MOD
+            labelPaint.color = palette.toolbarIconColor
             labelPaint.textSize = 14.2f * d
             labelPaint.getFontMetrics(fm)
             val baseline = clipboardClearRect.centerY() - (fm.ascent + fm.descent) * 0.5f
@@ -1454,7 +1679,7 @@ class KeyboardView(
         val contentH = viewportH + maxScroll
         val thumbH = (viewportH * (viewportH / contentH)).coerceAtLeast(20f * d)
         val thumbTop = clipboardListTop + (viewportH - thumbH) * (scrollY / maxScroll)
-        keyPaint.color = Theme.KEY_CHAR_BG
+        keyPaint.color = palette.panelScrollThumb
         drawRectF.set(w - 4.5f * d, thumbTop, w - 2.0f * d, thumbTop + thumbH)
         canvas.drawRoundRect(drawRectF, 1.5f * d, 1.5f * d, keyPaint)
     }
@@ -1476,9 +1701,9 @@ class KeyboardView(
                 cx = w * 0.5f,
                 cy = midY - 14f * d,
                 scale = 1.6f,
-                color = Theme.TEXT_HINT,
+                color = palette.textHint,
             )
-            labelPaint.color = Theme.TEXT_HINT
+            labelPaint.color = palette.textHint
             labelPaint.textSize = 14.8f * d
             canvas.drawText(state.language.templatesEmptyLabel, w * 0.5f, midY + 18f * d, labelPaint)
         } else {
@@ -1499,7 +1724,7 @@ class KeyboardView(
                         activeTemplatesTarget == TemplatesPanelTarget.CARD &&
                         activeTemplatesCardIndex == i
 
-                    keyPaint.color = if (cardPressed) Theme.KEY_CHAR_BG else Theme.KEY_DIGIT_BG
+                    keyPaint.color = if (cardPressed) palette.panelCardPressedBg else palette.panelCardBg
                     drawRectF.set(cardLeft, top, cardRight, bottom)
                     drawRoundRect(drawRectF, cardR, cardR, keyPaint)
 
@@ -1522,20 +1747,21 @@ class KeyboardView(
 
         // Bottom bar: Return to keyboard (left), count hint (center), + Add / Manage (right)
         val btnRadius = cornerRadiusPx
-        keyPaint.color = resolveKeyBackground(
-            KeyStyle.MODIFIER,
-            pressed = activeTemplatesTarget == TemplatesPanelTarget.CLOSE,
-        )
+        keyPaint.color = if (activeTemplatesTarget == TemplatesPanelTarget.CLOSE) {
+            palette.toolbarSurfacePressedBg
+        } else {
+            palette.toolbarSurfaceBg
+        }
         canvas.drawRoundRect(clipboardCloseRect, btnRadius, btnRadius, keyPaint)
         drawKeyboardReturnIcon(
             canvas = canvas,
             cx = clipboardCloseRect.centerX(),
             cy = clipboardCloseRect.centerY(),
-            color = Theme.TEXT_MOD,
+            color = palette.toolbarIconColor,
         )
 
         if (entries.isNotEmpty()) {
-            labelPaint.color = Theme.TEXT_HINT
+            labelPaint.color = palette.textHint
             labelPaint.textSize = 12.2f * d
             labelPaint.getFontMetrics(fm)
             val countBaseline = clipboardCloseRect.centerY() - (fm.ascent + fm.descent) * 0.5f
@@ -1547,12 +1773,13 @@ class KeyboardView(
             )
         }
 
-        keyPaint.color = resolveKeyBackground(
-            KeyStyle.MODIFIER,
-            pressed = activeTemplatesTarget == TemplatesPanelTarget.ACTION_MANAGE,
-        )
+        keyPaint.color = if (activeTemplatesTarget == TemplatesPanelTarget.ACTION_MANAGE) {
+            palette.toolbarSurfacePressedBg
+        } else {
+            palette.toolbarSurfaceBg
+        }
         canvas.drawRoundRect(templatesActionRect, btnRadius, btnRadius, keyPaint)
-        labelPaint.color = Theme.TEXT_MOD
+        labelPaint.color = palette.toolbarIconColor
         labelPaint.textSize = 14.2f * d
         labelPaint.getFontMetrics(fm)
         val baseline = templatesActionRect.centerY() - (fm.ascent + fm.descent) * 0.5f
@@ -1586,9 +1813,9 @@ class KeyboardView(
         val m = currentMetrics()
         val lineHalfGap = 8.8f * d
 
-        // Line 1: Optional Sapphire overline title (visual label only, never inserted)
+        // Line 1: Optional overline title (visual label only, never inserted)
         leftTextPaint.typeface = typefaceMedium
-        leftTextPaint.color = Theme.TEXT_SPACE
+        leftTextPaint.color = palette.templateTitleText
         leftTextPaint.textSize = (m.textClipboardItemDp - 1.8f) * d
         leftTextPaint.getFontMetrics(fm)
         val titleCenterOffset = -(fm.ascent + fm.descent) * 0.5f
@@ -1597,7 +1824,7 @@ class KeyboardView(
 
         // Line 2: Single-line preview of the inserted template body
         leftTextPaint.typeface = Typeface.SANS_SERIF
-        leftTextPaint.color = Theme.TEXT_PRIMARY
+        leftTextPaint.color = palette.textPrimary
         leftTextPaint.textSize = m.textClipboardItemDp * d
         leftTextPaint.getFontMetrics(fm)
         val bodyCenterOffset = -(fm.ascent + fm.descent) * 0.5f
@@ -1626,7 +1853,7 @@ class KeyboardView(
         val m = currentMetrics()
         val snippet = formatClipboardPreview(rawText)
         leftTextPaint.typeface = Typeface.SANS_SERIF
-        leftTextPaint.color = Theme.TEXT_PRIMARY
+        leftTextPaint.color = palette.textPrimary
         leftTextPaint.textSize = m.textClipboardItemDp * d
         leftTextPaint.getFontMetrics(fm)
         val textCenterOffset = -(fm.ascent + fm.descent) * 0.5f
@@ -1650,7 +1877,7 @@ class KeyboardView(
         val lineHalfGap = 8.8f * d
         canvas.drawText(line1, left, centerY - lineHalfGap + textCenterOffset, leftTextPaint)
         if (line2.isNotEmpty()) {
-            leftTextPaint.color = Theme.TEXT_DIGIT
+            leftTextPaint.color = palette.panelCardSecondaryText
             canvas.drawText(line2, left, centerY + lineHalfGap + textCenterOffset, leftTextPaint)
         }
     }
@@ -1765,7 +1992,7 @@ class KeyboardView(
                             startPointerOnKey(event.getPointerId(idx), newX, newY)
                         } else {
                             clearKeyGestureState()
-                            releaseHeldShiftIfNeeded(cancelled = false)
+                            releaseHeldShiftIfNeeded(cancelled = false, allowSelectionCaseCycle = false)
                             startPointerOnKey(event.getPointerId(idx), newX, newY)
                         }
                     }
@@ -1813,6 +2040,13 @@ class KeyboardView(
             }
 
             MotionEvent.ACTION_MOVE -> {
+                if (shiftPointerId != MotionEvent.INVALID_POINTER_ID) {
+                    val shiftIdx = event.findPointerIndex(shiftPointerId)
+                    if (shiftIdx >= 0) {
+                        shiftLastX = event.getX(shiftIdx)
+                        shiftLastY = event.getY(shiftIdx)
+                    }
+                }
                 val idx = event.findPointerIndex(activePointerId)
                 if (idx < 0) return true
                 val x = event.getX(idx)
@@ -1923,6 +2157,8 @@ class KeyboardView(
                     finishActivePointer(commit = true)
                 }
                 if (pointerId == shiftPointerId) {
+                    shiftLastX = event.getX(idx)
+                    shiftLastY = event.getY(idx)
                     if (inSpaceTrackpad && spaceTrackpadSelectMode) {
                         spaceTrackpadSelectMode = false
                         val bounds = listener.onSpaceTrackpadSelectModeChanged(false)
@@ -1945,6 +2181,13 @@ class KeyboardView(
             }
 
             MotionEvent.ACTION_UP -> {
+                if (shiftPointerId != MotionEvent.INVALID_POINTER_ID) {
+                    val shiftIdx = event.findPointerIndex(shiftPointerId)
+                    if (shiftIdx >= 0) {
+                        shiftLastX = event.getX(shiftIdx)
+                        shiftLastY = event.getY(shiftIdx)
+                    }
+                }
                 finishActivePointer(commit = true)
                 releaseHeldShiftIfNeeded(cancelled = false)
                 releaseHeldSymbolsIfNeeded(cancelled = false)
@@ -1967,8 +2210,12 @@ class KeyboardView(
                 cancelTimers()
                 popupOverlay.hide()
                 inTopBarGesture = true
+                inAiTranslatePicker = false
+                aiLongPressAnchorRect = null
                 isScrollingSuggestions = false
                 activePointerId = event.getPointerId(0)
+                lastTouchX = event.x
+                lastTouchY = event.y
                 val target = findTopBarTargetAt(event.x, event.y)
                 activeTopBarTarget = target
                 val isSuggestionHit = target == TopBarTarget.SUGGESTION_0 ||
@@ -1981,6 +2228,12 @@ class KeyboardView(
                 if (target != null) {
                     hapticEngine.perform(HapticEvent.MODIFIER_TAP)
                 }
+                if (target == TopBarTarget.TOOL_AI && state.aiProofreadUiState == AiProofreadUiState.READY) {
+                    aiLongPressAnchorRect = resolveAiToolAnchorRect()
+                    if (aiLongPressAnchorRect != null) {
+                        postDelayed(aiLongPressRunnable, Theme.LONG_PRESS_DELAY_MS)
+                    }
+                }
                 invalidate()
                 return true
             }
@@ -1990,6 +2243,21 @@ class KeyboardView(
                 if (idx < 0) return true
                 val x = event.getX(idx)
                 val y = event.getY(idx)
+                lastTouchX = x
+                lastTouchY = y
+                if (inAiTranslatePicker) {
+                    if (!pickerUnlockedMove &&
+                        hypot(x - pickerOriginX, y - pickerOriginY) >= touchSlopPx * 0.5f
+                    ) {
+                        pickerUnlockedMove = true
+                    }
+                    if (pickerUnlockedMove) {
+                        if (popupOverlay.updateSelection(x, y)) {
+                            hapticEngine.perform(HapticEvent.PICKER_STEP)
+                        }
+                    }
+                    return true
+                }
                 if (canScrollSuggestionGesture) {
                     if (!isScrollingSuggestions && abs(x - suggestionTouchDownX) > touchSlopPx * 0.7f) {
                         isScrollingSuggestions = true
@@ -2008,6 +2276,8 @@ class KeyboardView(
                 if (activeTopBarTarget != null) {
                     val current = findTopBarTargetAt(x, y)
                     if (current != activeTopBarTarget) {
+                        removeCallbacks(aiLongPressRunnable)
+                        aiLongPressAnchorRect = null
                         activeTopBarTarget = null
                         invalidate()
                     }
@@ -2021,13 +2291,30 @@ class KeyboardView(
                 ) {
                     return true
                 }
-                val target = if (isScrollingSuggestions) null else activeTopBarTarget
+                removeCallbacks(aiLongPressRunnable)
+                val wasTranslatePicker = inAiTranslatePicker
+                val pickedLabel = if (wasTranslatePicker) popupOverlay.selectedText() else null
+                val target = if (isScrollingSuggestions || wasTranslatePicker) null else activeTopBarTarget
                 inTopBarGesture = false
+                inAiTranslatePicker = false
+                aiLongPressAnchorRect = null
                 isScrollingSuggestions = false
                 canScrollSuggestionGesture = false
                 activeTopBarTarget = null
                 activePointerId = MotionEvent.INVALID_POINTER_ID
+                if (wasTranslatePicker) {
+                    popupOverlay.hide()
+                }
                 invalidate()
+                if (wasTranslatePicker) {
+                    val chosen = pickedLabel?.let { label ->
+                        AiTranslateTarget.entries.firstOrNull { it.label == label }
+                    }
+                    if (chosen != null) {
+                        listener.onAiTranslateSelected(chosen)
+                    }
+                    return true
+                }
                 when (target) {
                     TopBarTarget.TOGGLE_TOOLBAR -> listener.onToggleToolbarExpanded()
                     TopBarTarget.DISMISS_EXPANDED_TOOLBAR -> listener.onCollapseToolbar()
@@ -2040,6 +2327,8 @@ class KeyboardView(
                     TopBarTarget.SUGGESTION_0 -> listener.onSuggestionTapped(0)
                     TopBarTarget.SUGGESTION_1 -> listener.onSuggestionTapped(1)
                     TopBarTarget.SUGGESTION_2 -> listener.onSuggestionTapped(2)
+                    TopBarTarget.SELECTION_COPY -> listener.onSelectionCopyTapped()
+                    TopBarTarget.SELECTION_CUT -> listener.onSelectionCutTapped()
                     TopBarTarget.QUICK_PASTE -> listener.onQuickPasteTapped()
                     null -> Unit
                 }
@@ -2047,7 +2336,13 @@ class KeyboardView(
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(aiLongPressRunnable)
+                if (inAiTranslatePicker) {
+                    popupOverlay.hide()
+                }
                 inTopBarGesture = false
+                inAiTranslatePicker = false
+                aiLongPressAnchorRect = null
                 isScrollingSuggestions = false
                 canScrollSuggestionGesture = false
                 activeTopBarTarget = null
@@ -2057,6 +2352,20 @@ class KeyboardView(
             }
         }
         return true
+    }
+
+    private fun resolveAiToolAnchorRect(): RectBox? {
+        val layout = currentTopBarLayout ?: return null
+        val d = density
+        val m = currentMetrics()
+        val pillTop = m.topBarVisualTopDp * d
+        val pillBottom = pillTop + m.topBarPillHeightDp * d
+        val pinned = layout.pinnedLeftAiRect
+        if (pinned != null) {
+            return RectBox(pinned.left, pillTop, pinned.right, pillBottom)
+        }
+        val tool = layout.capsuleTools.firstOrNull { it.tool == ToolbarTool.AI_PROOFREAD } ?: return null
+        return RectBox(tool.rect.left, pillTop, tool.rect.right, pillBottom)
     }
 
     private fun findTopBarTargetAt(x: Float, y: Float): TopBarTarget? {
@@ -2109,6 +2418,19 @@ class KeyboardView(
         // Tapping back on dimmed suggestions (or empty area to the left of the expanded capsule) hides tools!
         if (layout.isCollapsible && state.toolbarExpanded) {
             return TopBarTarget.DISMISS_EXPANDED_TOOLBAR
+        }
+
+        // Active selection Copy / Cut pills when collapsed
+        if (layout.showSelectionActions) {
+            val pad = 3f * d
+            val copy = layout.copyRect
+            if (copy != null && x >= copy.left - pad && x <= copy.right + pad) {
+                return TopBarTarget.SELECTION_COPY
+            }
+            val cut = layout.cutRect
+            if (cut != null && x >= cut.left - pad && x <= cut.right + pad) {
+                return TopBarTarget.SELECTION_CUT
+            }
         }
 
         // Active word suggestion slots when collapsed
@@ -2184,7 +2506,7 @@ class KeyboardView(
                         slotRight - pillInsetX,
                         pillBottom,
                     )
-                    keyPaint.color = if (pressed) Theme.KEY_SPACE_PRESSED_BG else Theme.KEY_SPACE_BG
+                    keyPaint.color = if (pressed) palette.accentPillPressedBg else palette.accentPillBg
                     keyPaint.alpha = alphaInt
                     drawRoundRect(drawRectF, pillRadius, pillRadius, keyPaint)
                     pillBorderPaint.strokeWidth = 1f * d
@@ -2197,7 +2519,7 @@ class KeyboardView(
                         slotRight - pillInsetX,
                         pillBottom,
                     )
-                    keyPaint.color = Theme.KEY_MOD_BG
+                    keyPaint.color = palette.toolbarSurfaceBg
                     keyPaint.alpha = alphaInt
                     drawRoundRect(drawRectF, pillRadius, pillRadius, keyPaint)
                 }
@@ -2209,10 +2531,10 @@ class KeyboardView(
                     Typeface.SANS_SERIF
                 }
                 suggestionTextPaint.color = when {
-                    cand.isAutoCorrect -> Theme.TEXT_PRIMARY
-                    cand.isLiteralKeep -> Theme.TEXT_MOD
-                    isPrimary -> Theme.TEXT_PRIMARY
-                    else -> Theme.TEXT_PUNCT
+                    cand.isAutoCorrect -> palette.textPrimary
+                    cand.isLiteralKeep -> palette.suggestionLiteralText
+                    isPrimary -> palette.textPrimary
+                    else -> palette.suggestionFlankText
                 }
                 suggestionTextPaint.alpha = alphaInt
                 suggestionTextPaint.textSize = textSizePx
@@ -2226,7 +2548,7 @@ class KeyboardView(
                     if (!cand.isAutoCorrect && !nextCand.isAutoCorrect) {
                         val divH = 16f * d
                         val divTop = visualCy - divH * 0.5f
-                        iconStrokePaint.color = Theme.SUGGESTION_DIVIDER
+                        iconStrokePaint.color = palette.suggestionDivider
                         iconStrokePaint.alpha = alphaInt
                         iconStrokePaint.strokeWidth = 1f * d
                         drawLine(slotRight, divTop, slotRight, divTop + divH, iconStrokePaint)
@@ -2249,6 +2571,110 @@ class KeyboardView(
         pillBorderPaint.alpha = 255
         suggestionTextPaint.alpha = 255
         iconStrokePaint.alpha = 255
+    }
+
+    private fun drawSelectionActionPills(
+        canvas: Canvas,
+        barH: Float,
+        layout: LayoutEngine.TopBarLayoutResult,
+        parallaxPx: Float = 0f,
+        dimAlpha: Float = 1f,
+    ) {
+        val copyBox = layout.copyRect ?: return
+        val cutBox = layout.cutRect ?: return
+        val d = density
+        val m = currentMetrics()
+        val alphaInt = (255f * dimAlpha).roundToInt().coerceIn(0, 255)
+        val stripLeft = layout.stripRect.left
+        val stripRight = layout.stripRect.right
+        if (stripRight <= stripLeft) return
+
+        canvas.withClip(stripLeft, 0f, stripRight, barH) {
+            drawSelectionPill(
+                canvas = this,
+                box = copyBox,
+                label = state.language.copyLabel,
+                pressed = activeTopBarTarget == TopBarTarget.SELECTION_COPY,
+                isCopy = true,
+                parallaxPx = parallaxPx,
+                alphaInt = alphaInt,
+                metrics = m,
+            )
+            drawSelectionPill(
+                canvas = this,
+                box = cutBox,
+                label = state.language.cutLabel,
+                pressed = activeTopBarTarget == TopBarTarget.SELECTION_CUT,
+                isCopy = false,
+                parallaxPx = parallaxPx,
+                alphaInt = alphaInt,
+                metrics = m,
+            )
+        }
+        keyPaint.alpha = 255
+        capsuleBorderPaint.alpha = 255
+        leftTextPaint.alpha = 255
+        iconStrokePaint.alpha = 255
+        iconFillPaint.alpha = 255
+    }
+
+    private fun drawSelectionPill(
+        canvas: Canvas,
+        box: RectBox,
+        label: String,
+        pressed: Boolean,
+        isCopy: Boolean,
+        parallaxPx: Float,
+        alphaInt: Int,
+        metrics: KeyboardMetrics,
+    ) {
+        val d = density
+        val left = box.left + parallaxPx
+        val right = box.right + parallaxPx
+        val pillW = (right - left).coerceAtLeast(1f)
+        val radius = box.height * 0.5f
+
+        drawRectF.set(left, box.top, right, box.bottom)
+        keyPaint.color = if (pressed) palette.toolbarSurfacePressedBg else palette.toolbarSurfaceBg
+        keyPaint.alpha = alphaInt
+        canvas.drawRoundRect(drawRectF, radius, radius, keyPaint)
+
+        if (palette.toolbarBorderColor != 0) {
+            capsuleBorderPaint.strokeWidth = 1f * d
+            capsuleBorderPaint.alpha = alphaInt
+            canvas.drawRoundRect(drawRectF, radius, radius, capsuleBorderPaint)
+        }
+
+        val cy = box.centerY
+        leftTextPaint.color = palette.textPrimary
+        leftTextPaint.alpha = alphaInt
+        leftTextPaint.textSize = metrics.textTopBarChipDp * d
+        val rawTextW = leftTextPaint.measureText(label)
+        val iconSpan = 13.5f * d
+        val iconGap = 5.5f * d
+        val hPad = 11.5f * d
+        val fullContentW = iconSpan + iconGap + rawTextW
+
+        if (hPad * 2f + fullContentW <= pillW + 1f) {
+            val contentLeft = left + (pillW - fullContentW) * 0.5f
+            val iconCx = contentLeft + iconSpan * 0.5f
+            if (isCopy) {
+                drawCopyIcon(canvas, iconCx, cy, scale = 0.90f, color = palette.toolbarIconColor, alpha = alphaInt)
+            } else {
+                drawCutIcon(canvas, iconCx, cy, scale = 0.90f, color = palette.toolbarIconColor, alpha = alphaInt)
+            }
+            leftTextPaint.getFontMetrics(fm)
+            val baseline = cy - (fm.ascent + fm.descent) * 0.5f
+            canvas.drawText(label, contentLeft + iconSpan + iconGap, baseline, leftTextPaint)
+        } else {
+            // Ultra-narrow viewport fallback: icon-only pill so text never clips awkwardly
+            val iconCx = (left + right) * 0.5f
+            if (isCopy) {
+                drawCopyIcon(canvas, iconCx, cy, scale = 0.96f, color = palette.toolbarIconColor, alpha = alphaInt)
+            } else {
+                drawCutIcon(canvas, iconCx, cy, scale = 0.96f, color = palette.toolbarIconColor, alpha = alphaInt)
+            }
+        }
     }
 
     private fun handleClipboardPanelTouch(event: MotionEvent): Boolean {
@@ -2603,6 +3029,8 @@ class KeyboardView(
                 spaceTrackpadShiftEngagedMidScrub = false
                 shiftDownX = x
                 shiftDownY = y
+                shiftLastX = x
+                shiftLastY = y
             }
             KeyAction.SwitchToSymbols1 -> {
                 popupOverlay.hide()
@@ -2755,14 +3183,23 @@ class KeyboardView(
         invalidate()
     }
 
-    private fun releaseHeldShiftIfNeeded(cancelled: Boolean) {
+    private fun releaseHeldShiftIfNeeded(
+        cancelled: Boolean,
+        allowSelectionCaseCycle: Boolean = true,
+    ) {
         if (shiftPointerId == MotionEvent.INVALID_POINTER_ID) return
         val wasMidScrub = spaceTrackpadShiftEngagedMidScrub
+        val wasShiftDrag = inShiftDrag
+        val endedOnShift = !cancelled &&
+            LayoutEngine.findKeyAt(placedKeys, shiftLastX, shiftLastY)?.spec?.action == KeyAction.Shift
         shiftPointerId = MotionEvent.INVALID_POINTER_ID
         inShiftDrag = false
         spaceTrackpadShiftEngagedMidScrub = false
         if (!wasMidScrub) {
-            listener.onShiftReleased(cancelled = cancelled)
+            listener.onShiftReleased(
+                cancelled = cancelled,
+                allowSelectionCaseCycle = allowSelectionCaseCycle && !cancelled && !wasShiftDrag && endedOnShift,
+            )
         }
         invalidate()
     }
@@ -2967,8 +3404,67 @@ class KeyboardView(
         if (voiceMicRadius <= 0f && width > 0) {
             computeVoicePanelBounds(width.toFloat(), height.toFloat())
         }
-        val ui = state.voiceUiState
+        val ui = if (state.voiceUiState.visible) state.voiceUiState else lastVisibleVoiceUiState
         val radius = cornerRadiusPx
+
+        // Dynamic voice visualization drawn behind status captions and buttons so wide ripples
+        // sweep freely across the panel without washing over text or controls.
+        val isVoiceActive = state.voiceUiState.visible && (
+            ui.phase == VoicePhase.CONNECTING ||
+                ui.phase == VoicePhase.LISTENING ||
+                ui.phase == VoicePhase.FINISHING
+            )
+        val isTablet = currentMetrics().isTablet
+        if (isVoiceActive) {
+            val breath = 0.055f * (0.5f + 0.5f * sin(breathRadians))
+            val auraLevel = (voicePulseVisualizer.auraLevel + breath).coerceIn(0f, 1f)
+            val coreLevel = (voicePulseVisualizer.coreLevel + breath * 0.65f).coerceIn(0f, 1f)
+            val outerTravel = if (isTablet) 68f else 58f
+            val innerTravel = if (isTablet) 44f else 36f
+
+            // Soft ambient glow backdrop
+            drawRadialVoiceLayer(
+                canvas = canvas,
+                shader = voiceGlowShader,
+                paint = voiceGlowPaint,
+                radius = voiceMicRadius + (14f + outerTravel * auraLevel) * d,
+                alpha = (55f + 95f * auraLevel).roundToInt().coerceIn(0, 255),
+            )
+
+            // Outward-propagating sonic ripples spanning up to ~96% of vertical half-height
+            val verticalHalfSpan = minOf(voiceMicCy, height - voiceMicCy)
+            val maxRippleRadius = minOf(width * 0.48f, verticalHalfSpan * 0.96f)
+            val startRadius = voiceMicRadius * 1.02f
+            for (i in 0 until voicePulseVisualizer.rippleCapacity) {
+                if (!voicePulseVisualizer.isRippleActive(i)) continue
+                val strength = voicePulseVisualizer.rippleStrength(i)
+                val eased = voicePulseVisualizer.rippleEasedProgress(i)
+                val reach = 0.78f + 0.22f * strength
+                val endRadius = maxOf(startRadius + 40f * d, maxRippleRadius * reach)
+                val waveRadius = startRadius + (endRadius - startRadius) * eased
+                val waveAlpha = (235f * voicePulseVisualizer.rippleAlphaFraction(i))
+                    .roundToInt()
+                    .coerceIn(0, 255)
+                if (waveAlpha > 0) {
+                    drawRadialVoiceLayer(
+                        canvas = canvas,
+                        shader = voiceWaveShader,
+                        paint = voiceWavePaint,
+                        radius = waveRadius,
+                        alpha = waveAlpha,
+                    )
+                }
+            }
+
+            // Snappy syllable-reactive inner bloom
+            drawRadialVoiceLayer(
+                canvas = canvas,
+                shader = voiceGlowShader,
+                paint = voiceGlowPaint,
+                radius = voiceMicRadius + (8f + innerTravel * coreLevel) * d,
+                alpha = (115f + 135f * coreLevel).roundToInt().coerceIn(0, 255),
+            )
+        }
 
         // Status title & secondary hint (cached per phase/error so pulseAnimator does 0 string lookups)
         if (cachedVoicePhase != ui.phase || cachedVoiceError != ui.errorKind) {
@@ -2984,72 +3480,30 @@ class KeyboardView(
             }
         }
         labelPaint.color = if (ui.phase == VoicePhase.ERROR) {
-            Theme.VOICE_ERROR_TEXT
+            palette.voiceErrorText
         } else {
-            Theme.TEXT_PRIMARY
+            palette.textPrimary
         }
         labelPaint.textSize = 16.5f * d
         canvas.drawText(cachedVoiceStatusText, width * 0.5f, 34f * d, labelPaint)
 
         val hintText = cachedVoiceHintText
         if (hintText != null) {
-            labelPaint.color = Theme.TEXT_HINT
+            labelPaint.color = palette.textHint
             labelPaint.textSize = 12.8f * d
             canvas.drawText(hintText, width * 0.5f, 54f * d, labelPaint)
         }
 
-        // Smooth radial voice glow: wide trailing aura + feathered sonic wave crest + snappy inner bloom
-        val isVoiceActive = ui.phase == VoicePhase.CONNECTING ||
-            ui.phase == VoicePhase.LISTENING ||
-            ui.phase == VoicePhase.FINISHING
-        val isTablet = currentMetrics().isTablet
-        if (isVoiceActive) {
-            val breath = 0.07f * (0.5f + 0.5f * sin(breathRadians))
-            val outerLevel = (outerVoiceAmp + breath).coerceIn(0f, 1f)
-            val innerLevel = (innerVoiceAmp + breath * 0.6f).coerceIn(0f, 1f)
-            val outerTravel = if (isTablet) 54f else 48f
-            val innerTravel = if (isTablet) 32f else 27f
-
-            drawRadialVoiceLayer(
-                canvas = canvas,
-                shader = voiceGlowShader,
-                paint = voiceGlowPaint,
-                radius = voiceMicRadius + (14f + outerTravel * outerLevel) * d,
-                alpha = (95f + 160f * outerLevel).roundToInt().coerceIn(0, 255),
-            )
-            if (outerVoiceAmp > 0.02f) {
-                // Soft feathered wave crest expands smoothly with speech energy and dissolves in pauses
-                val waveRadius = voiceMicRadius + (10f + (outerTravel + 6f) * outerVoiceAmp) * d
-                val waveAlpha = (210f * outerVoiceAmp * (1f - 0.25f * outerVoiceAmp))
-                    .roundToInt()
-                    .coerceIn(0, 255)
-                drawRadialVoiceLayer(
-                    canvas = canvas,
-                    shader = voiceWaveShader,
-                    paint = voiceWavePaint,
-                    radius = waveRadius,
-                    alpha = waveAlpha,
-                )
-            }
-            drawRadialVoiceLayer(
-                canvas = canvas,
-                shader = voiceGlowShader,
-                paint = voiceGlowPaint,
-                radius = voiceMicRadius + (7f + innerTravel * innerLevel) * d,
-                alpha = (145f + 110f * innerLevel).roundToInt().coerceIn(0, 255),
-            )
-        }
-
-        // Center microphone circle with subtle elastic voice swell
+        // Center microphone circle with elastic syllable swell
         val micPressed = activeVoiceTarget == VoiceTarget.MIC
         keyPaint.color = if (ui.phase == VoicePhase.ERROR) {
-            if (micPressed) Theme.KEY_CHAR_PRESSED_BG else Theme.KEY_CHAR_BG
+            if (micPressed) palette.voiceErrorMicPressedBg else palette.voiceErrorMicBg
         } else {
-            if (micPressed) Theme.KEY_ENTER_PRESSED_BG else Theme.KEY_ENTER_BG
+            if (micPressed) palette.actionAccentPressedBg else palette.actionAccentBg
         }
-        val maxBtnSwell = if (isTablet) 4.0f else 3.2f
+        val maxBtnSwell = if (isTablet) 5.0f else 4.2f
         val activeMicRadius = if (isVoiceActive) {
-            voiceMicRadius + (maxBtnSwell * innerVoiceAmp) * d
+            voiceMicRadius + (maxBtnSwell * voicePulseVisualizer.coreLevel) * d
         } else {
             voiceMicRadius
         }
@@ -3059,40 +3513,43 @@ class KeyboardView(
             cx = voiceMicCx,
             cy = voiceMicCy,
             scale = if (isTablet) 2.0f else 1.75f,
-            color = Theme.TEXT_ENTER,
+            color = if (ui.phase == VoicePhase.ERROR) palette.textEnter else palette.voiceMicActiveIconColor,
         )
 
         // Bottom-left: Return to keyboard button
-        keyPaint.color = resolveKeyBackground(
-            KeyStyle.MODIFIER,
-            pressed = activeVoiceTarget == VoiceTarget.CLOSE,
-        )
+        keyPaint.color = if (activeVoiceTarget == VoiceTarget.CLOSE) {
+            palette.toolbarSurfacePressedBg
+        } else {
+            palette.toolbarSurfaceBg
+        }
         canvas.drawRoundRect(voiceCloseRect, radius, radius, keyPaint)
         drawKeyboardReturnIcon(
             canvas = canvas,
             cx = voiceCloseRect.centerX(),
             cy = voiceCloseRect.centerY(),
-            color = Theme.TEXT_MOD,
+            color = palette.toolbarIconColor,
         )
 
         // Bottom-right: Backspace + Contextual Enter
-        keyPaint.color = resolveKeyBackground(
-            KeyStyle.MODIFIER,
-            pressed = activeVoiceTarget == VoiceTarget.BACKSPACE,
-        )
+        keyPaint.color = if (activeVoiceTarget == VoiceTarget.BACKSPACE) {
+            palette.toolbarSurfacePressedBg
+        } else {
+            palette.toolbarSurfaceBg
+        }
         canvas.drawRoundRect(voiceBackspaceRect, radius, radius, keyPaint)
-        iconStrokePaint.color = Theme.TEXT_MOD
-        iconFillPaint.color = Theme.TEXT_MOD
+        iconStrokePaint.color = palette.toolbarIconColor
+        iconFillPaint.color = palette.toolbarIconColor
         val iconSc = currentMetrics().iconScale
         drawBackspaceIcon(canvas, voiceBackspaceRect.centerX(), voiceBackspaceRect.centerY(), iconSc)
 
-        keyPaint.color = resolveKeyBackground(
-            KeyStyle.ENTER,
-            pressed = activeVoiceTarget == VoiceTarget.ENTER,
-        )
+        keyPaint.color = if (activeVoiceTarget == VoiceTarget.ENTER) {
+            palette.voiceEnterPressedBg
+        } else {
+            palette.voiceEnterBg
+        }
         canvas.drawRoundRect(voiceEnterRect, radius, radius, keyPaint)
-        iconStrokePaint.color = Theme.TEXT_ENTER
-        iconFillPaint.color = Theme.TEXT_ENTER
+        iconStrokePaint.color = palette.textEnter
+        iconFillPaint.color = palette.textEnter
         drawEnterIcon(canvas, voiceEnterRect.centerX(), voiceEnterRect.centerY(), state.enterAction, iconSc)
     }
 
@@ -3123,9 +3580,75 @@ class KeyboardView(
         }
     }
 
+    private fun cancelPanelTransitionAnimatorOnly() {
+        val prev = panelTransitionAnimator
+        panelTransitionAnimator = null
+        prev?.cancel()
+    }
+
+    private fun resetInactivePanelScrolls() {
+        if (panelTransition.current != ImePanel.CLIPBOARD && panelTransition.outgoing != ImePanel.CLIPBOARD) {
+            clipboardScrollY = 0f
+        }
+        if (panelTransition.current != ImePanel.TEMPLATES && panelTransition.outgoing != ImePanel.TEMPLATES) {
+            templatesScrollY = 0f
+        }
+    }
+
+    private fun notifyVoiceTransitionActiveIfChanged() {
+        val active = panelTransition.isTransitioning && panelTransition.involvesVoice
+        if (active != lastNotifiedVoiceTransitionActive) {
+            lastNotifiedVoiceTransitionActive = active
+            onVoiceTransitionActiveChanged?.invoke(active)
+        }
+    }
+
+    private fun syncPanelTransition(animate: Boolean) {
+        val target = state.activePanel
+        val canAnimate = animate && isAttachedToWindow && ValueAnimator.areAnimatorsEnabled()
+        if (target == panelTransition.current && canAnimate) {
+            return
+        }
+        cancelPanelTransitionAnimatorOnly()
+        val shouldAnimate = panelTransition.transitionTo(target, animate = canAnimate)
+        resetInactivePanelScrolls()
+        notifyVoiceTransitionActiveIfChanged()
+        if (!shouldAnimate) {
+            return
+        }
+        val startProgress = panelTransition.progress
+        val durationMs = panelTransition.remainingDurationMs(Theme.PANEL_TRANSITION_DURATION_MS)
+        val animator = ValueAnimator.ofFloat(startProgress, 1f).apply {
+            duration = durationMs
+            interpolator = LinearInterpolator()
+            addUpdateListener { anim ->
+                if (panelTransitionAnimator !== anim) return@addUpdateListener
+                panelTransition.onProgress(anim.animatedValue as Float)
+                if (!panelTransition.isTransitioning) {
+                    resetInactivePanelScrolls()
+                    notifyVoiceTransitionActiveIfChanged()
+                }
+                invalidate()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (panelTransitionAnimator !== animation) return
+                    panelTransitionAnimator = null
+                    panelTransition.onProgress(1f)
+                    resetInactivePanelScrolls()
+                    notifyVoiceTransitionActiveIfChanged()
+                    invalidate()
+                }
+            })
+        }
+        panelTransitionAnimator = animator
+        animator.start()
+    }
+
     private fun syncVoiceAnimator() {
         val ui = state.voiceUiState
         val shouldAnimate = isAttachedToWindow &&
+            ValueAnimator.areAnimatorsEnabled() &&
             ui.visible &&
             (ui.phase == VoicePhase.CONNECTING ||
                 ui.phase == VoicePhase.LISTENING ||
@@ -3140,8 +3663,7 @@ class KeyboardView(
                 pulseAnimator.cancel()
             }
             lastPulseFrameMs = 0L
-            innerVoiceAmp = 0f
-            outerVoiceAmp = 0f
+            voicePulseVisualizer.reset()
         }
     }
 
@@ -3227,25 +3749,26 @@ class KeyboardView(
 
     private fun cancelTimers() {
         removeCallbacks(longPressRunnable)
+        removeCallbacks(aiLongPressRunnable)
         removeCallbacks(backspaceRepeatRunnable)
     }
 
     private fun resolveKeyBackground(style: KeyStyle, pressed: Boolean): Int = when (style) {
-        KeyStyle.CHARACTER -> if (pressed) Theme.KEY_CHAR_PRESSED_BG else Theme.KEY_CHAR_BG
-        KeyStyle.DIGIT -> if (pressed) Theme.KEY_DIGIT_PRESSED_BG else Theme.KEY_DIGIT_BG
-        KeyStyle.PUNCTUATION -> if (pressed) Theme.KEY_PUNCT_PRESSED_BG else Theme.KEY_PUNCT_BG
-        KeyStyle.SPACE -> if (pressed) Theme.KEY_SPACE_PRESSED_BG else Theme.KEY_SPACE_BG
-        KeyStyle.MODIFIER -> if (pressed) Theme.KEY_MOD_PRESSED_BG else Theme.KEY_MOD_BG
-        KeyStyle.ENTER -> if (pressed) Theme.KEY_ENTER_PRESSED_BG else Theme.KEY_ENTER_BG
+        KeyStyle.CHARACTER -> if (pressed) palette.keyCharPressedBg else palette.keyCharBg
+        KeyStyle.DIGIT -> if (pressed) palette.keyDigitPressedBg else palette.keyDigitBg
+        KeyStyle.PUNCTUATION -> if (pressed) palette.keyPunctPressedBg else palette.keyPunctBg
+        KeyStyle.SPACE -> if (pressed) palette.keySpacePressedBg else palette.keySpaceBg
+        KeyStyle.MODIFIER -> if (pressed) palette.keyModPressedBg else palette.keyModBg
+        KeyStyle.ENTER -> if (pressed) palette.keyEnterPressedBg else palette.keyEnterBg
     }
 
     private fun resolveKeyContentColor(style: KeyStyle): Int = when (style) {
-        KeyStyle.CHARACTER -> Theme.TEXT_PRIMARY
-        KeyStyle.DIGIT -> Theme.TEXT_DIGIT
-        KeyStyle.PUNCTUATION -> Theme.TEXT_PUNCT
-        KeyStyle.SPACE -> Theme.TEXT_SPACE
-        KeyStyle.MODIFIER -> Theme.TEXT_MOD
-        KeyStyle.ENTER -> Theme.TEXT_ENTER
+        KeyStyle.CHARACTER -> palette.textPrimary
+        KeyStyle.DIGIT -> palette.textDigit
+        KeyStyle.PUNCTUATION -> palette.textPunct
+        KeyStyle.SPACE -> palette.textSpace
+        KeyStyle.MODIFIER -> palette.textMod
+        KeyStyle.ENTER -> palette.textEnter
     }
 
     private fun drawKeyIcon(canvas: Canvas, icon: KeyIcon, rect: RectBox, scale: Float) {
@@ -3318,7 +3841,7 @@ class KeyboardView(
         cx: Float,
         cy: Float,
         scale: Float,
-        color: Int = Theme.TEXT_MOD,
+        color: Int = palette.toolbarIconColor,
         alpha: Int = 255,
     ) {
         val s = density * scale
@@ -3516,6 +4039,62 @@ class KeyboardView(
             path = iconPath,
             rectF = drawRectF,
         )
+    }
+
+    private fun drawCopyIcon(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        scale: Float,
+        color: Int,
+        alpha: Int = 255,
+    ) {
+        val s = density * scale
+        iconStrokePaint.color = color
+        iconStrokePaint.alpha = alpha
+        iconStrokePaint.strokeWidth = 1.55f * s
+
+        val r = 1.7f * s
+        // Front page (bottom-right)
+        drawRectF.set(cx - 2.3f * s, cy - 3.0f * s, cx + 5.7f * s, cy + 6.4f * s)
+        canvas.drawRoundRect(drawRectF, r, r, iconStrokePaint)
+
+        // Back page L-outline (top-left) so strokes don't clutter the interior
+        iconPath.reset()
+        iconPath.moveTo(cx - 2.5f * s, cy + 3.2f * s)
+        iconPath.lineTo(cx - 4.1f * s, cy + 3.2f * s)
+        iconPath.quadTo(cx - 5.7f * s, cy + 3.2f * s, cx - 5.7f * s, cy + 1.6f * s)
+        iconPath.lineTo(cx - 5.7f * s, cy - 4.8f * s)
+        iconPath.quadTo(cx - 5.7f * s, cy - 6.4f * s, cx - 4.1f * s, cy - 6.4f * s)
+        iconPath.lineTo(cx + 1.5f * s, cy - 6.4f * s)
+        iconPath.quadTo(cx + 3.0f * s, cy - 6.4f * s, cx + 3.0f * s, cy - 4.9f * s)
+        canvas.drawPath(iconPath, iconStrokePaint)
+    }
+
+    private fun drawCutIcon(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        scale: Float,
+        color: Int,
+        alpha: Int = 255,
+    ) {
+        val s = density * scale
+        iconStrokePaint.color = color
+        iconStrokePaint.alpha = alpha
+        iconStrokePaint.strokeWidth = 1.55f * s
+
+        val handleR = 2.4f * s
+        val h1Cx = cx - 3.6f * s
+        val h1Cy = cy - 3.6f * s
+        val h2Cx = cx - 3.6f * s
+        val h2Cy = cy + 3.6f * s
+        canvas.drawCircle(h1Cx, h1Cy, handleR, iconStrokePaint)
+        canvas.drawCircle(h2Cx, h2Cy, handleR, iconStrokePaint)
+
+        // Crossing scissor blades
+        canvas.drawLine(h1Cx + 1.9f * s, h1Cy + 1.5f * s, cx + 5.7f * s, cy + 4.4f * s, iconStrokePaint)
+        canvas.drawLine(h2Cx + 1.9f * s, h2Cy - 1.5f * s, cx + 5.7f * s, cy - 4.4f * s, iconStrokePaint)
     }
 
     private fun drawMicrophoneIcon(
@@ -3763,5 +4342,13 @@ class KeyboardView(
             rectF.set(cx - tabHalf, cy - 8.3f * s, cx + tabHalf, cy - 4.7f * s)
             canvas.drawRoundRect(rectF, 1.3f * s, 1.3f * s, strokePaint)
         }
+
+        private const val PANEL_TRANSITION_SHIFT_DP: Float = 8f
+
+        private val AI_TRANSLATE_POPUP_SPEC = PopupSpec(
+            rows = listOf(AiTranslateTarget.entries.map { it.label }),
+            defaultRow = 0,
+            defaultCol = 0,
+        )
     }
 }

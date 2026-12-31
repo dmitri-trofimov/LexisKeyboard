@@ -13,7 +13,12 @@
     <string name="test_keyboard_hint">Type or tap the microphone to dictate…</string>
     <string name="action_clear_test_text">Clear</string>
     <string name="action_close_test_keyboard">Close keyboard test</string>
+    <string name="settings_section_appearance">Appearance &amp; feedback</string>
     <string name="settings_section_typing">Typing &amp; suggestions</string>
+    <string name="settings_theme_title">Keyboard theme</string>
+    <string name="settings_theme_summary">Choose key style and dark color palette</string>
+    <string name="settings_theme_sapphire">Sapphire</string>
+    <string name="settings_theme_slate">Slate</string>
     <string name="settings_height_title">Keyboard height</string>
     <string name="settings_height_summary">Adaptive baseline for phone and tablet</string>
     <string name="settings_height_compact">Compact</string>
@@ -110,7 +115,6 @@
     <string name="settings_api_key_label">API key</string>
     <string name="settings_api_key_placeholder">AIza…</string>
     <string name="settings_mic_title">Microphone access</string>
-    <string name="settings_mic_granted">Microphone permission granted</string>
     <string name="settings_mic_missing">Required to capture speech during voice dictation</string>
     <string name="settings_mic_grant_button">Grant microphone access</string>
     <string name="action_show_api_key">Show API key</string>

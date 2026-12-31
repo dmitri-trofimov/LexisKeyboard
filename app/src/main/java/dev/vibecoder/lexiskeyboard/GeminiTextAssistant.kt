@@ -198,6 +198,37 @@ class GeminiTextAssistant(
         )
     }
 
+    /**
+     * Translates [text] into [target] (`Eesti`, `English`, or `Русский`) using the shared
+     * `proofreadSlot` so proofread and translate calls are mutually exclusive and cancel cleanly.
+     */
+    fun translateText(
+        apiKey: String,
+        text: String,
+        target: AiTranslateTarget,
+        onSuccess: (String) -> Unit,
+        onError: () -> Unit,
+    ) {
+        val trimmedKey = apiKey.trim()
+        if (trimmedKey.isEmpty() || text.isBlank() || text.length > MAX_PROOFREAD_CHARS) {
+            postToMain(onError)
+            return
+        }
+
+        enqueueGenerateContent(
+            slot = proofreadSlot,
+            model = PROOFREAD_MODEL,
+            apiKey = trimmedKey,
+            bodyJson = buildTranslateRequestJson(text, target),
+            logLabel = "AI translate (${target.name})",
+            onResponseBody = { rawBody ->
+                val translated = rawBody?.let { parseProofreadResponse(it, text) }
+                if (!translated.isNullOrEmpty()) onSuccess(translated) else onError()
+            },
+            onFailureOnUi = onError,
+        )
+    }
+
     companion object {
         private const val TAG = "LexisGeminiText"
         const val CONTINUATION_MODEL = "gemini-3.1-flash-lite"
@@ -302,6 +333,28 @@ class GeminiTextAssistant(
             )
         }
 
+        internal fun buildTranslateRequestJson(text: String, target: AiTranslateTarget): String {
+            val targetRules = when (target) {
+                AiTranslateTarget.ET ->
+                    "natural, idiomatic Estonian with proper diacritics (õ, ä, ö, ü, š, ž), natural case inflection, and proper noun capitalization"
+                AiTranslateTarget.EN ->
+                    "natural, idiomatic English"
+                AiTranslateTarget.RU ->
+                    "natural, idiomatic Russian with proper 'ё' where unambiguous"
+            }
+            val systemText = "You are a precision keyboard translator. " +
+                "Translate the user's text into $targetRules. " +
+                "Strictly preserve tone and formality/register (e.g. casual vs polite), line breaks, emojis, numbers, URLs, @mentions, and formatting. " +
+                "If the text is already partially or fully in ${target.promptLanguageName}, polish typos and diacritics and translate any remaining foreign parts so the entire output is clean natural ${target.promptLanguageName}. " +
+                "Output ONLY the translated text itself with no quotes, markdown fences, or explanations."
+            return buildGenerateRequestJson(
+                systemText = systemText,
+                userText = text,
+                temperature = 0.15,
+                maxOutputTokens = 4096,
+            )
+        }
+
         internal fun parseContinuationsResponse(rawJson: String, contextBeforeCursor: String): List<String> =
             runCatching {
                 val candText = extractFirstCandidateText(rawJson)?.trim() ?: return emptyList()
@@ -330,17 +383,14 @@ class GeminiTextAssistant(
 
         internal fun parseProofreadResponse(rawJson: String, originalText: String): String? =
             runCatching {
+                if (originalText.isBlank()) return null
                 var text = extractFirstCandidateText(rawJson, requireStopFinish = true) ?: return null
                 text = stripCodeFences(text)
-                if (!originalText.endsWith("\n") && !originalText.endsWith("\r")) {
-                    text = text.trimEnd('\n', '\r')
-                }
-                if (originalText.endsWith(" ") && !text.endsWith(" ")) {
-                    text += " "
-                } else if (!originalText.endsWith(" ") && text.endsWith(" ")) {
-                    text = text.trimEnd(' ')
-                }
-                text.takeIf { it.isNotBlank() }
+                val leadingWs = originalText.takeWhile { it == ' ' || it == '\t' || it == '\n' || it == '\r' }
+                val trailingWs = originalText.takeLastWhile { it == ' ' || it == '\t' || it == '\n' || it == '\r' }
+                val core = text.trim { it == ' ' || it == '\t' || it == '\n' || it == '\r' }
+                if (core.isBlank()) return null
+                leadingWs + core + trailingWs
             }.getOrNull()
 
         private fun extractFirstCandidateText(

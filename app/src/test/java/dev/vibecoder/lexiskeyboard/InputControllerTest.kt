@@ -3,6 +3,7 @@ package dev.vibecoder.lexiskeyboard
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -643,5 +644,45 @@ class InputControllerTest {
     fun computeDeleteLengthDoesNotOverDeletePrecedingCharOnNonEmojiZwj() {
         // Under UAX #29 GB9, "a\u200D" is already a single cluster before "b"; deleting must keep 'x'
         assertEquals(3, InputController.computeDeleteLength("xa\u200Db"))
+    }
+
+    @Test
+    fun cycleSelectionCaseHandlesSingleWordMultiWordDiacriticsAndGuards() {
+        // Single-word 3-step ring across RU (ё), ET (diacritics), and EN
+        assertEquals("Слово", InputController.cycleSelectionCase("слово"))
+        assertEquals("СЛОВО", InputController.cycleSelectionCase("Слово"))
+        assertEquals("слово", InputController.cycleSelectionCase("СЛОВО"))
+
+        assertEquals("Ёж", InputController.cycleSelectionCase("ёж"))
+        assertEquals("ЁЖ", InputController.cycleSelectionCase("Ёж"))
+        assertEquals("ёж", InputController.cycleSelectionCase("ЁЖ"))
+
+        assertEquals("Õismäe", InputController.cycleSelectionCase("õismäe"))
+        assertEquals("ÕISMÄE", InputController.cycleSelectionCase("Õismäe"))
+        assertEquals("õismäe", InputController.cycleSelectionCase("ÕISMÄE"))
+
+        // Multi-word 4-step ring: lowercase -> Sentence case -> Title Case -> UPPERCASE -> lowercase
+        assertEquals("Доброе утро", InputController.cycleSelectionCase("доброе утро"))
+        assertEquals("Доброе Утро", InputController.cycleSelectionCase("Доброе утро"))
+        assertEquals("ДОБРОЕ УТРО", InputController.cycleSelectionCase("Доброе Утро"))
+        assertEquals("доброе утро", InputController.cycleSelectionCase("ДОБРОЕ УТРО"))
+
+        // Multi-sentence & opening quote/wrapper support + internal apostrophe preservation in Title Case
+        assertEquals("«Привет». Как дела?", InputController.cycleSelectionCase("«привет». как дела?"))
+        assertEquals("Don't Stop", InputController.cycleSelectionCase("Don't stop"))
+        assertEquals("Don't", InputController.cycleSelectionCase("don't"))
+
+        // Mixed-case input starts cleanly from lowercase
+        assertEquals("iphone", InputController.cycleSelectionCase("iPhone"))
+        assertEquals("привет", InputController.cycleSelectionCase("ПрИвЕт"))
+
+        // Guards: empty, non-cased, or oversized (> 1,000 chars) return null
+        assertNull(InputController.cycleSelectionCase(""))
+        assertNull(InputController.cycleSelectionCase("12345 — !?"))
+        assertNull(InputController.cycleSelectionCase("a".repeat(InputController.MAX_CASE_CYCLE_CHARS + 1)))
+        assertEquals(
+            "A" + "a".repeat(InputController.MAX_CASE_CYCLE_CHARS - 1),
+            InputController.cycleSelectionCase("a".repeat(InputController.MAX_CASE_CYCLE_CHARS)),
+        )
     }
 }

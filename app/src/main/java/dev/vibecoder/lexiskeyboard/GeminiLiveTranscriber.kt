@@ -868,7 +868,12 @@ class GeminiLiveTranscriber(
                 val finalObj = sc.optJSONObject("inputTranscription")
                     ?: sc.optJSONObject("input_transcription")
                 if (finalObj != null && finalObj.has("text")) {
-                    out += ServerEvent.FinalTranscript(finalObj.optString("text", ""))
+                    val text = finalObj.optString("text", "")
+                    if (finalObj.has("finished") && !finalObj.optBoolean("finished", true)) {
+                        out += ServerEvent.InterimTranscript(text)
+                    } else {
+                        out += ServerEvent.FinalTranscript(text)
+                    }
                 }
                 if (sc.optBoolean("turnComplete", false) || sc.optBoolean("turn_complete", false)) {
                     out += ServerEvent.TurnComplete

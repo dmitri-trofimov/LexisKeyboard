@@ -59,6 +59,17 @@ enum class HapticFeedbackPreset(val wireValue: String) {
     }
 }
 
+enum class KeyboardThemePreset(val wireValue: String) {
+    SAPPHIRE("SAPPHIRE"),
+    SLATE("SLATE"),
+    ;
+
+    companion object {
+        fun fromStorage(raw: String?): KeyboardThemePreset =
+            entries.firstOrNull { it.wireValue.equals(raw, ignoreCase = true) } ?: SAPPHIRE
+    }
+}
+
 object KeyboardSettings {
 
     private const val PREFS_NAME = "lexis_keyboard_prefs"
@@ -100,6 +111,9 @@ object KeyboardSettings {
 
     const val KEY_HAPTIC_FEEDBACK_PRESET = "haptic_feedback_preset"
     val DEFAULT_HAPTIC_FEEDBACK_PRESET = HapticFeedbackPreset.CRISP
+
+    const val KEY_KEYBOARD_THEME_PRESET = "keyboard_theme_preset"
+    val DEFAULT_KEYBOARD_THEME_PRESET = KeyboardThemePreset.SAPPHIRE
 
     const val KEY_GEMINI_API_KEY_ENC = "gemini_api_key_enc"
 
@@ -198,6 +212,12 @@ object KeyboardSettings {
                         ce.getString(KEY_HAPTIC_FEEDBACK_PRESET, null),
                     ).wireValue,
                 )
+                putString(
+                    KEY_KEYBOARD_THEME_PRESET,
+                    KeyboardThemePreset.fromStorage(
+                        ce.getString(KEY_KEYBOARD_THEME_PRESET, null),
+                    ).wireValue,
+                )
             }
             devicePrefsSynced = true
         }
@@ -291,6 +311,15 @@ object KeyboardSettings {
 
     fun setHapticFeedbackPreset(context: Context, preset: HapticFeedbackPreset) {
         editNonSensitive(context) { putString(KEY_HAPTIC_FEEDBACK_PRESET, preset.wireValue) }
+    }
+
+    fun getKeyboardThemePreset(context: Context): KeyboardThemePreset =
+        KeyboardThemePreset.fromStorage(
+            readableNonSensitivePrefs(context)?.getString(KEY_KEYBOARD_THEME_PRESET, null),
+        )
+
+    fun setKeyboardThemePreset(context: Context, preset: KeyboardThemePreset) {
+        editNonSensitive(context) { putString(KEY_KEYBOARD_THEME_PRESET, preset.wireValue) }
     }
 
     fun getGeminiApiKey(context: Context): String {

@@ -160,6 +160,12 @@ object LayoutEngine {
         val pinnedLeftAiRect: RectBox?,
         /** True when word suggestions are active (rendered beneath the sliding overlay when expanded). */
         val showSuggestions: Boolean,
+        /** True when active selection Copy / Cut pills are shown in the center strip. */
+        val showSelectionActions: Boolean = false,
+        /** Bounds of the active selection Copy pill when [showSelectionActions] is true. */
+        val copyRect: RectBox? = null,
+        /** Bounds of the active selection Cut pill when [showSelectionActions] is true. */
+        val cutRect: RectBox? = null,
         /** True when compact left-side Quick-Paste icon pill should show alongside suggestions. */
         val showCompactPaste: Boolean,
         /** True when full left-side Quick-Paste capsule should show while idle. */
@@ -182,6 +188,9 @@ object LayoutEngine {
         templatesPanelVisible: Boolean = false,
         templatesAvailable: Boolean = true,
         addWordAvailable: Boolean = false,
+        selectionActionsVisible: Boolean = false,
+        copyPillWidthPx: Float = 0f,
+        cutPillWidthPx: Float = 0f,
         quickPasteAvailable: Boolean,
         voiceInputAvailable: Boolean,
         aiState: AiProofreadUiState,
@@ -203,8 +212,10 @@ object LayoutEngine {
         val panelOpen = clipboardPanelVisible || templatesPanelVisible
         val count = textWidthsAtMaxPx.size.coerceAtMost(textWidthsAtMinPx.size).coerceAtMost(3)
         val hasSuggestions = !panelOpen && wordSuggestionsVisible && count > 0
-        val aiPinnedLeft = hasSuggestions &&
-            (aiState == AiProofreadUiState.LOADING || aiState == AiProofreadUiState.UNDO_AVAILABLE)
+        val showSelection = !panelOpen && !hasSuggestions && selectionActionsVisible
+        val aiPinnedLeft = (hasSuggestions &&
+            (aiState == AiProofreadUiState.LOADING || aiState == AiProofreadUiState.UNDO_AVAILABLE)) ||
+            (showSelection && aiState != AiProofreadUiState.HIDDEN)
 
         // Build right-anchored capsule tools in consistent left-to-right order
         val capsuleToolTypes = ArrayList<ToolbarTool>(6)
@@ -225,9 +236,9 @@ object LayoutEngine {
 
         val capsuleRight = totalWidthPx - edge
 
-        // Mode 1: Idle (no active word suggestions and no inline autofill) or sub-panel open
+        // Mode 1: Idle (no active word suggestions, selection actions, or inline autofill) or sub-panel open
         // Tools capsule stays permanently open on the right; idle Quick-Paste docks on the left.
-        if (!hasSuggestions && !inlineAutofillVisible) {
+        if (!hasSuggestions && !inlineAutofillVisible && !showSelection) {
             val capsuleW = hPad * 2f + capsuleToolTypes.size * toolW
             val capsuleLeft = (capsuleRight - capsuleW).coerceAtLeast(edge)
             val capsuleRect = RectBox(capsuleLeft, pillTop, capsuleRight, pillBottom)
@@ -245,6 +256,9 @@ object LayoutEngine {
                 capsuleTools = placedTools,
                 pinnedLeftAiRect = null,
                 showSuggestions = false,
+                showSelectionActions = false,
+                copyRect = null,
+                cutRect = null,
                 showCompactPaste = false,
                 showIdlePaste = !panelOpen && quickPasteAvailable,
                 stripRect = strip,
@@ -256,7 +270,7 @@ object LayoutEngine {
             )
         }
 
-        // Collapsible capsule geometry (shared by Inline Autofill and Word Suggestions modes)
+        // Collapsible capsule geometry (shared by Selection Actions, Inline Autofill, and Word Suggestions)
         val collapsedLeft = (capsuleRight - toggleW).coerceAtLeast(edge)
         val collapsedRect = RectBox(collapsedLeft, pillTop, capsuleRight, pillBottom)
         val toggleRect = RectBox(collapsedLeft, 0f, capsuleRight, barH)
@@ -269,7 +283,70 @@ object LayoutEngine {
             PlacedTopBarTool(tool, RectBox(tLeft, 0f, tLeft + toolW, barH))
         }
 
-        // Mode 2: System Inline Autofill active (no word suggestions)
+        // Mode 2A: Active text selection — Copy / Cut pills centered between optional left ✨/Paste and ( ‹ )
+        if (showSelection) {
+            val pinnedAiRect = if (aiPinnedLeft) {
+                RectBox(edge, 0f, edge + toggleW, barH)
+            } else {
+                null
+            }
+            val showCompactPaste = quickPasteAvailable
+            val stripLeft = when {
+                pinnedAiRect != null && showCompactPaste -> {
+                    val pasteBox = computeCompactPasteRect(density, metrics, leftEdgePx = pinnedAiRect.right + 4f * density)
+                    pasteBox.right + 6f * density
+                }
+                pinnedAiRect != null -> pinnedAiRect.right + 6f * density
+                showCompactPaste -> {
+                    val pasteBox = computeCompactPasteRect(density, metrics, leftEdgePx = edge)
+                    pasteBox.right + 6f * density
+                }
+                else -> edge
+            }
+            val stripRight = (collapsedLeft - 6f * density).coerceAtLeast(stripLeft)
+            val strip = RectBox(stripLeft, 0f, stripRight, barH)
+            val pillGap = 6f * density
+            val availW = strip.width.coerceAtLeast(0f)
+            val rawCopyW = copyPillWidthPx.coerceAtLeast(48f * density)
+            val rawCutW = cutPillWidthPx.coerceAtLeast(48f * density)
+            val copyW: Float
+            val cutW: Float
+            if (rawCopyW + pillGap + rawCutW <= availW) {
+                copyW = rawCopyW
+                cutW = rawCutW
+            } else {
+                val usable = (availW - pillGap).coerceAtLeast(0f)
+                val ratio = rawCopyW / (rawCopyW + rawCutW).coerceAtLeast(1f)
+                copyW = usable * ratio
+                cutW = usable - copyW
+            }
+            val groupW = copyW + pillGap + cutW
+            val groupLeft = stripLeft + ((availW - groupW) * 0.5f).coerceAtLeast(0f)
+            val copyBox = RectBox(groupLeft, pillTop, groupLeft + copyW, pillBottom)
+            val cutBox = RectBox(copyBox.right + pillGap, pillTop, copyBox.right + pillGap + cutW, pillBottom)
+            return TopBarLayoutResult(
+                capsuleCollapsedRect = collapsedRect,
+                capsuleExpandedRect = expandedRect,
+                isCollapsible = true,
+                toggleRect = toggleRect,
+                capsuleTools = placedTools,
+                pinnedLeftAiRect = pinnedAiRect,
+                showSuggestions = false,
+                showSelectionActions = true,
+                copyRect = copyBox,
+                cutRect = cutBox,
+                showCompactPaste = showCompactPaste,
+                showIdlePaste = false,
+                stripRect = strip,
+                resolvedTextSizeDp = metrics.textSuggestionDp,
+                slotLeftsPx = EMPTY_FLOATS,
+                slotRightsPx = EMPTY_FLOATS,
+                defaultScrollXPx = 0f,
+                maxScrollXPx = 0f,
+            )
+        }
+
+        // Mode 2B: System Inline Autofill active (no word suggestions)
         if (!hasSuggestions) {
             val strip = computeTopBarAutofillStrip(totalWidthPx, density, metrics)
             return TopBarLayoutResult(

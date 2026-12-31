@@ -55,12 +55,14 @@ class InlineAutofillController {
         clipboardPanelVisible: Boolean,
         templatesPanelVisible: Boolean = false,
         wordSuggestionsVisible: Boolean = false,
+        selectionActionsVisible: Boolean = false,
         toolbarExpanded: Boolean = false,
     ): Boolean = hasSuggestions &&
         !voicePanelVisible &&
         !clipboardPanelVisible &&
         !templatesPanelVisible &&
         !wordSuggestionsVisible &&
+        !selectionActionsVisible &&
         !toolbarExpanded
 
     companion object {
@@ -137,6 +139,7 @@ class InlineAutofillController {
             centerStripWidthPx: Float,
             density: Float,
             pillHeightDp: Float = Theme.TOP_BAR_PILL_HEIGHT_DP,
+            themePreset: KeyboardThemePreset = KeyboardSettings.DEFAULT_KEYBOARD_THEME_PRESET,
         ): InlineSuggestionsRequest? {
             val advertised = uiExtras.getStringArrayList(KEY_INLINE_UI_VERSIONS)
             if (!supportsVersionV1(advertised)) {
@@ -144,7 +147,7 @@ class InlineAutofillController {
             }
 
             val bounds = computeChipBounds(centerStripWidthPx, density, pillHeightDp)
-            val styleBundle = buildV1StylesBundle(context, density)
+            val styleBundle = buildV1StylesBundle(context, density, themePreset)
             val minSize = Size(bounds.minWidthPx, bounds.heightPx)
             val maxSize = Size(bounds.maxWidthPx, bounds.heightPx)
 
@@ -161,7 +164,17 @@ class InlineAutofillController {
         private fun buildV1StylesBundle(
             context: Context,
             density: Float,
+            themePreset: KeyboardThemePreset,
         ): Bundle {
+            val palette = Theme.resolvePalette(themePreset)
+            val chipBgRes = when (themePreset) {
+                KeyboardThemePreset.SAPPHIRE -> R.drawable.bg_inline_autofill_chip
+                KeyboardThemePreset.SLATE -> R.drawable.bg_inline_autofill_chip_slate
+            }
+            val iconChipBgRes = when (themePreset) {
+                KeyboardThemePreset.SAPPHIRE -> R.drawable.bg_inline_autofill_icon_chip
+                KeyboardThemePreset.SLATE -> R.drawable.bg_inline_autofill_icon_chip_slate
+            }
             fun dp(value: Float): Int = (value * density).roundToInt()
 
             fun viewStyle(bgRes: Int, padH: Float) = Bundle().apply {
@@ -191,13 +204,13 @@ class InlineAutofillController {
 
             val styleV1 = Bundle().apply {
                 putBoolean(KEY_STYLE_V1, true)
-                putBundle("chip_style", viewStyle(R.drawable.bg_inline_autofill_chip, 11f))
-                putBundle("single_icon_chip_style", viewStyle(R.drawable.bg_inline_autofill_icon_chip, 6f))
-                putBundle("single_icon_chip_icon_style", imageStyle(18f, Theme.TEXT_MOD))
-                putBundle("start_icon_style", imageStyle(18f, Theme.TEXT_SPACE, marginEndDp = 2f))
-                putBundle("title_style", textStyle(Theme.TEXT_PRIMARY, 13.5f, 3f, 3f))
-                putBundle("subtitle_style", textStyle(Theme.TEXT_MOD, 12.0f, 2f, 3f))
-                putBundle("end_icon_style", imageStyle(16f, Theme.TEXT_MOD, marginStartDp = 2f))
+                putBundle("chip_style", viewStyle(chipBgRes, 11f))
+                putBundle("single_icon_chip_style", viewStyle(iconChipBgRes, 6f))
+                putBundle("single_icon_chip_icon_style", imageStyle(18f, palette.toolbarIconColor))
+                putBundle("start_icon_style", imageStyle(18f, palette.accentPillText, marginEndDp = 2f))
+                putBundle("title_style", textStyle(palette.textPrimary, 13.5f, 3f, 3f))
+                putBundle("subtitle_style", textStyle(palette.suggestionLiteralText, 12.0f, 2f, 3f))
+                putBundle("end_icon_style", imageStyle(16f, palette.suggestionLiteralText, marginStartDp = 2f))
             }
 
             return Bundle().apply {

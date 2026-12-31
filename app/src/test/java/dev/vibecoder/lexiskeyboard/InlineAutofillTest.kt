@@ -183,5 +183,15 @@ class InlineAutofillTest {
         assertTrue(InlineAutofillController.shouldDockPinnedSeparately(unpinnedCount = 2, pinnedCount = 1))
         assertFalse(InlineAutofillController.shouldDockPinnedSeparately(unpinnedCount = 0, pinnedCount = 1))
         assertFalse(InlineAutofillController.shouldDockPinnedSeparately(unpinnedCount = 2, pinnedCount = 0))
+
+        // Active selection actions hide inline autofill surfaces cleanly
+        assertFalse(
+            autofill.isStripVisible(
+                voicePanelVisible = false,
+                clipboardPanelVisible = false,
+                wordSuggestionsVisible = false,
+                selectionActionsVisible = true,
+            ),
+        )
     }
 }

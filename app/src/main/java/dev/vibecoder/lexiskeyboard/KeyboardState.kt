@@ -1,5 +1,115 @@
 package dev.vibecoder.lexiskeyboard
 
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+internal enum class ImePanel {
+    KEYPAD,
+    CLIPBOARD,
+    TEMPLATES,
+    VOICE,
+}
+
+internal class PanelTransitionState(initialPanel: ImePanel = ImePanel.KEYPAD) {
+    var current: ImePanel = initialPanel
+        private set
+    var outgoing: ImePanel? = null
+        private set
+    var progress: Float = 1f
+        private set
+
+    val isTransitioning: Boolean
+        get() = outgoing != null && progress < 1f
+
+    val involvesVoice: Boolean
+        get() = current == ImePanel.VOICE || outgoing == ImePanel.VOICE
+
+    /**
+     * Eased `[0..1]` entrance progress for the incoming panel (Material fade-through:
+     * starts at 25% of the transition so the outgoing panel clears first without muddying).
+     */
+    val incomingEased: Float
+        get() {
+            if (!isTransitioning) return 1f
+            val t = ((progress - INCOMING_START) / (1f - INCOMING_START)).coerceIn(0f, 1f)
+            val inv = 1f - t
+            return 1f - inv * inv * inv
+        }
+
+    val incomingAlpha: Int
+        get() = (incomingEased * 255f).roundToInt().coerceIn(0, 255)
+
+    val outgoingAlpha: Int
+        get() {
+            if (outgoing == null) return 0
+            val t = (progress / OUTGOING_END).coerceIn(0f, 1f)
+            val smooth = t * t * (3f - 2f * t)
+            return ((1f - smooth) * 255f).roundToInt().coerceIn(0, 255)
+        }
+
+    fun transitionTo(target: ImePanel, animate: Boolean): Boolean {
+        if (target == current) {
+            if (!animate) {
+                outgoing = null
+                progress = 1f
+            }
+            return false
+        }
+        if (!animate) {
+            current = target
+            outgoing = null
+            progress = 1f
+            return false
+        }
+        val activeOutgoing = outgoing
+        if (activeOutgoing != null && progress < 1f) {
+            if (target == activeOutgoing) {
+                val reversedProgress = (1f - progress).coerceIn(0f, 1f)
+                if (reversedProgress >= 0.995f) {
+                    current = target
+                    outgoing = null
+                    progress = 1f
+                    return false
+                }
+                outgoing = current
+                current = target
+                progress = reversedProgress
+            } else {
+                outgoing = if (progress < 0.5f) activeOutgoing else current
+                current = target
+                progress = 0f
+            }
+        } else {
+            outgoing = current
+            current = target
+            progress = 0f
+        }
+        return true
+    }
+
+    fun remainingDurationMs(fullDurationMs: Long): Long =
+        ((1f - progress.coerceIn(0f, 1f)) * fullDurationMs).roundToLong().coerceAtLeast(1L)
+
+    fun onProgress(value: Float) {
+        val clamped = value.coerceIn(0f, 1f)
+        progress = clamped
+        if (clamped >= 1f) {
+            outgoing = null
+        }
+    }
+
+    fun snapTo(target: ImePanel = current) {
+        current = target
+        outgoing = null
+        progress = 1f
+    }
+
+    private companion object {
+        const val OUTGOING_END: Float = 0.40f
+        const val INCOMING_START: Float = 0.25f
+    }
+}
+
 class KeyboardState(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     autoCapitalizationEnabled: Boolean = KeyboardSettings.DEFAULT_AUTO_CAPITALIZATION,
@@ -33,6 +143,9 @@ class KeyboardState(
     var heightPreset: KeyboardHeightPreset = KeyboardSettings.DEFAULT_KEYBOARD_HEIGHT_PRESET
         private set
 
+    var themePreset: KeyboardThemePreset = KeyboardSettings.DEFAULT_KEYBOARD_THEME_PRESET
+        private set
+
     var voiceUiState: VoiceUiState = VoiceUiState()
         private set
 
@@ -41,6 +154,14 @@ class KeyboardState(
 
     var templatesPanelVisible: Boolean = false
         private set
+
+    internal val activePanel: ImePanel
+        get() = when {
+            voiceUiState.visible -> ImePanel.VOICE
+            clipboardPanelVisible -> ImePanel.CLIPBOARD
+            templatesPanelVisible -> ImePanel.TEMPLATES
+            else -> ImePanel.KEYPAD
+        }
 
     var toolbarExpanded: Boolean = false
         private set
@@ -57,11 +178,22 @@ class KeyboardState(
     var addWordToDictionaryAvailable: Boolean = false
         private set
 
+    var hasActiveSelection: Boolean = false
+        private set
+
     val isPasswordField: Boolean
         get() = isPasswordInputType(inputType)
 
     val isVoiceInputAvailable: Boolean
         get() = voiceInputEnabled && !isPasswordField && page != KeyboardPage.NUMPAD
+
+    val isSelectionActionsVisible: Boolean
+        get() = hasActiveSelection &&
+            !isPasswordField &&
+            !voiceUiState.visible &&
+            !clipboardPanelVisible &&
+            !templatesPanelVisible &&
+            !hasActiveComposingWord
 
     val isAddWordToDictionaryVisible: Boolean
         get() = addWordToDictionaryAvailable &&
@@ -81,12 +213,14 @@ class KeyboardState(
         hasComposing: Boolean,
         proofreadState: AiProofreadUiState,
         canAddWord: Boolean = false,
+        hasSelection: Boolean = hasActiveSelection,
     ) {
         suggestionEvaluation = evaluation
         hasActiveComposingWord = hasComposing
         aiProofreadUiState = proofreadState
         addWordToDictionaryAvailable = canAddWord
-        if (evaluation.isEmpty) {
+        hasActiveSelection = hasSelection && !isPasswordField
+        if (evaluation.isEmpty && !isSelectionActionsVisible) {
             toolbarExpanded = false
         }
     }
@@ -96,7 +230,7 @@ class KeyboardState(
             !voiceUiState.visible &&
             !clipboardPanelVisible &&
             !templatesPanelVisible &&
-            (!suggestionEvaluation.isEmpty || hasInlineAutofill)
+            (!suggestionEvaluation.isEmpty || hasInlineAutofill || isSelectionActionsVisible)
     }
 
     fun toggleToolbarExpanded(hasInlineAutofill: Boolean = false) {
@@ -112,6 +246,9 @@ class KeyboardState(
     private var shiftHeld: Boolean = false
     private var shiftHoldUsed: Boolean = false
     private var shiftDownFromCapsLock: Boolean = false
+    private var shiftDownPrevState: ShiftState? = null
+    private var shiftDownPrevAutoShifted: Boolean = false
+    private var shiftDownPrevAutoCapsSuppressed: Boolean = false
     private var symbolsHeld: Boolean = false
     private var symbolsHoldUsed: Boolean = false
     private var lastShiftDownMs: Long = Long.MIN_VALUE
@@ -130,6 +267,10 @@ class KeyboardState(
 
     fun setHeightPreset(preset: KeyboardHeightPreset) {
         heightPreset = preset
+    }
+
+    fun setThemePreset(preset: KeyboardThemePreset) {
+        themePreset = preset
     }
 
     fun setAutoCapitalizationEnabled(enabled: Boolean) {
@@ -214,6 +355,7 @@ class KeyboardState(
         hasActiveComposingWord = false
         aiProofreadUiState = AiProofreadUiState.HIDDEN
         addWordToDictionaryAvailable = false
+        hasActiveSelection = false
         val inputClass = inputType and TYPE_MASK_CLASS
         page = if (inputClass == TYPE_CLASS_NUMBER || inputClass == TYPE_CLASS_PHONE) {
             KeyboardPage.NUMPAD
@@ -225,6 +367,9 @@ class KeyboardState(
         shiftHeld = false
         shiftHoldUsed = false
         shiftDownFromCapsLock = false
+        shiftDownPrevState = null
+        shiftDownPrevAutoShifted = false
+        shiftDownPrevAutoCapsSuppressed = false
         symbolsHeld = false
         symbolsHoldUsed = false
         lastShiftDownMs = Long.MIN_VALUE
@@ -237,6 +382,9 @@ class KeyboardState(
 
     fun onShiftPressed() {
         val now = clockMs()
+        shiftDownPrevState = shiftState
+        shiftDownPrevAutoShifted = isAutoShifted
+        shiftDownPrevAutoCapsSuppressed = autoCapsSuppressedForCursor
         shiftHoldUsed = false
         shiftDownFromCapsLock = false
         when (shiftState) {
@@ -304,6 +452,7 @@ class KeyboardState(
     fun onShiftTrackpadSelectStarted(): Boolean {
         if (!shiftHeld && !shiftDownFromCapsLock) return false
         shiftHoldUsed = true
+        shiftDownPrevState = null
         lastShiftDownMs = Long.MIN_VALUE
         lastShiftReleaseMs = Long.MIN_VALUE
         autoCapsSuppressedForCursor = false
@@ -325,6 +474,7 @@ class KeyboardState(
         if (!shiftHeld) return false
         shiftHoldUsed = true
         shiftDownFromCapsLock = false
+        shiftDownPrevState = null
         lastShiftDownMs = Long.MIN_VALUE
         lastShiftReleaseMs = Long.MIN_VALUE
         if (shiftState == ShiftState.LOWER) {
@@ -334,6 +484,39 @@ class KeyboardState(
             return true
         }
         return false
+    }
+
+    /**
+     * Returns `true` when releasing the active Shift touch should cycle the active selection's
+     * case instead of toggling Shift/Caps Lock.
+     */
+    fun canCycleSelectionOnShiftRelease(cancelled: Boolean): Boolean =
+        !cancelled &&
+            !shiftHoldUsed &&
+            hasActiveSelection &&
+            !isPasswordField &&
+            shiftDownPrevState != null
+
+    /**
+     * Completes a Shift tap that cycled the active selection's case: restores the pre-tap
+     * [ShiftState] and clears double-tap Caps Lock arming so rapid taps keep cycling cleanly.
+     * Returns `true` if [shiftState] changed and the keyboard layout should refresh.
+     */
+    fun onSelectionCaseCycled(): Boolean {
+        val prev = shiftDownPrevState
+        val oldState = shiftState
+        shiftHeld = false
+        shiftHoldUsed = false
+        shiftDownFromCapsLock = false
+        shiftDownPrevState = null
+        lastShiftDownMs = Long.MIN_VALUE
+        lastShiftReleaseMs = Long.MIN_VALUE
+        if (prev != null) {
+            shiftState = prev
+            isAutoShifted = shiftDownPrevAutoShifted
+            autoCapsSuppressedForCursor = shiftDownPrevAutoCapsSuppressed
+        }
+        return shiftState != oldState
     }
 
     /**
@@ -348,6 +531,7 @@ class KeyboardState(
         shiftHeld = false
         shiftHoldUsed = false
         shiftDownFromCapsLock = false
+        shiftDownPrevState = null
         lastShiftDownMs = Long.MIN_VALUE
 
         if (cancelled || wasHoldUsed) {
