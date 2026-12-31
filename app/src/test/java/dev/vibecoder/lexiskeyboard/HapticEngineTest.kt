@@ -9,8 +9,11 @@ class HapticEngineTest {
 
     private class FakeBackend(
         override val hasVibrator: Boolean = true,
+        var systemVibrationEnabled: Boolean = true,
     ) : HapticEngine.Backend {
         val played = mutableListOf<Pair<HapticFeedbackPreset, HapticEvent>>()
+
+        override fun isSystemVibrationEnabled(): Boolean = systemVibrationEnabled
 
         override fun play(preset: HapticFeedbackPreset, event: HapticEvent) {
             played.add(preset to event)
@@ -105,5 +108,56 @@ class HapticEngineTest {
         assertEquals(HapticFeedbackPreset.CRISP, HapticFeedbackPreset.fromStorage("CRISP"))
         assertEquals(HapticFeedbackPreset.CRISP, HapticFeedbackPreset.fromStorage(null))
         assertEquals(HapticFeedbackPreset.CRISP, HapticFeedbackPreset.fromStorage("unknown"))
+    }
+
+    @Test
+    fun disabledSystemVibrationSuppressesPerformAndPreviewWithoutAdvancingThrottle() {
+        var nowMs = 1_000L
+        val backend = FakeBackend(hasVibrator = true, systemVibrationEnabled = false)
+        val engine = HapticEngine(
+            backend = backend,
+            initialPreset = HapticFeedbackPreset.CRISP,
+            clockMs = { nowMs },
+        )
+
+        HapticEvent.entries.forEach { engine.perform(it) }
+        engine.preview(HapticFeedbackPreset.LIGHT)
+        engine.preview(HapticFeedbackPreset.CRISP)
+        assertTrue(backend.played.isEmpty())
+
+        // Re-enabling system vibration immediately allows events at the same timestamp
+        backend.systemVibrationEnabled = true
+        engine.perform(HapticEvent.SCRUB_TICK)
+        engine.perform(HapticEvent.BACKSPACE_REPEAT)
+        engine.preview(HapticFeedbackPreset.CRISP)
+        assertEquals(
+            listOf(
+                HapticFeedbackPreset.CRISP to HapticEvent.SCRUB_TICK,
+                HapticFeedbackPreset.CRISP to HapticEvent.BACKSPACE_REPEAT,
+                HapticFeedbackPreset.CRISP to HapticEvent.KEY_TAP,
+            ),
+            backend.played,
+        )
+    }
+
+    @Test
+    fun systemVibrationPolicyRespectsGlobalTouchAndKeyboardToggles() {
+        fun eval(values: Map<String, Int>): Boolean =
+            HapticEngine.isSystemVibrationEnabled { key, defaultValue -> values[key] ?: defaultValue }
+
+        // Absent keys default to enabled
+        assertTrue(eval(emptyMap()))
+        assertTrue(
+            eval(
+                mapOf(
+                    HapticEngine.SETTING_VIBRATE_ON to 1,
+                    HapticEngine.SETTING_HAPTIC_FEEDBACK_ENABLED to 1,
+                    HapticEngine.SETTING_KEYBOARD_VIBRATION_ENABLED to 1,
+                ),
+            ),
+        )
+        assertFalse(eval(mapOf(HapticEngine.SETTING_VIBRATE_ON to 0)))
+        assertFalse(eval(mapOf(HapticEngine.SETTING_HAPTIC_FEEDBACK_ENABLED to 0)))
+        assertFalse(eval(mapOf(HapticEngine.SETTING_KEYBOARD_VIBRATION_ENABLED to 0)))
     }
 }

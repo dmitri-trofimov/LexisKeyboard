@@ -8,6 +8,7 @@ import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.Settings
 
 enum class HapticEvent {
     KEY_TAP,
@@ -35,6 +36,7 @@ class HapticEngine(
 ) {
     interface Backend {
         val hasVibrator: Boolean
+        fun isSystemVibrationEnabled(): Boolean = true
         fun play(preset: HapticFeedbackPreset, event: HapticEvent)
     }
 
@@ -49,7 +51,12 @@ class HapticEngine(
 
     fun perform(event: HapticEvent) {
         val activePreset = preset
-        if (activePreset == HapticFeedbackPreset.OFF || !backend.hasVibrator) return
+        if (activePreset == HapticFeedbackPreset.OFF ||
+            !backend.hasVibrator ||
+            !backend.isSystemVibrationEnabled()
+        ) {
+            return
+        }
 
         val now = clockMs()
         when (event) {
@@ -74,13 +81,28 @@ class HapticEngine(
 
     /** Plays a live sample click for [samplePreset] (used in Settings on preset selection). */
     fun preview(samplePreset: HapticFeedbackPreset) {
-        if (samplePreset == HapticFeedbackPreset.OFF || !backend.hasVibrator) return
+        if (samplePreset == HapticFeedbackPreset.OFF ||
+            !backend.hasVibrator ||
+            !backend.isSystemVibrationEnabled()
+        ) {
+            return
+        }
         backend.play(samplePreset, HapticEvent.KEY_TAP)
     }
 
     companion object {
         const val SCRUB_TICK_MIN_INTERVAL_MS: Long = 14L
         const val BACKSPACE_REPEAT_MIN_INTERVAL_MS: Long = 35L
+        internal const val SETTING_VIBRATE_ON: String = "vibrate_on"
+        internal const val SETTING_HAPTIC_FEEDBACK_ENABLED: String = "haptic_feedback_enabled"
+        internal const val SETTING_KEYBOARD_VIBRATION_ENABLED: String = "keyboard_vibration_enabled"
+
+        internal fun isSystemVibrationEnabled(readSystemInt: (String, Int) -> Int): Boolean {
+            if (readSystemInt(SETTING_VIBRATE_ON, 1) == 0) return false
+            if (readSystemInt(SETTING_HAPTIC_FEEDBACK_ENABLED, 1) == 0) return false
+            if (readSystemInt(SETTING_KEYBOARD_VIBRATION_ENABLED, 1) == 0) return false
+            return true
+        }
 
         val NO_OP_BACKEND: Backend = object : Backend {
             override val hasVibrator: Boolean = false
@@ -111,14 +133,21 @@ class HapticEngine(
     }
 
     private class AndroidBackend(context: Context) : Backend {
+        private val contentResolver = context.contentResolver
         private val vibrator: Vibrator? = resolveVibrator(context)
         override val hasVibrator: Boolean =
             runCatching { vibrator?.hasVibrator() == true }.getOrDefault(false)
 
-        private val hardwareAttributes: VibrationAttributes? =
+        override fun isSystemVibrationEnabled(): Boolean =
+            isSystemVibrationEnabled { key, defaultValue ->
+                runCatching { Settings.System.getInt(contentResolver, key, defaultValue) }
+                    .getOrDefault(defaultValue)
+            }
+
+        private val touchAttributes: VibrationAttributes? =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 VibrationAttributes.Builder()
-                    .setUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK)
+                    .setUsage(VibrationAttributes.USAGE_TOUCH)
                     .build()
             } else {
                 null
@@ -160,7 +189,7 @@ class HapticEngine(
 
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    val attrs = hardwareAttributes
+                    val attrs = touchAttributes
                     if (attrs != null) {
                         vib.vibrate(effect, attrs)
                     } else {
